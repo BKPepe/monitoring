@@ -2413,6 +2413,14 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: '1 = hlásit hned při první neúspěšné kontrole. Jedna neúspěšná kontrola bývá zopakované spojení, pomalá odpověď DNS nebo zahozený paket. Každá se zapíše do historie i tak, čeká jen verdikt.',
     en: '1 = alert on the first failed check. One failed check is often a retried connection, a slow DNS answer or a dropped packet. Every one is recorded either way; only the verdict waits.',
   },
+  'settings.confirm_recoveries_label': {
+    cs: 'Potvrdit obnovení až po N úspěšných kontrolách',
+    en: 'Confirm a recovery only after N passing checks',
+  },
+  'settings.confirm_recoveries_hint': {
+    cs: '1 = ukončit výpadek hned při první úspěšné kontrole. Když server padá a vrací se, jedna úspěšná kontrola uzavře incident a další neúspěšná otevře nový, pokaždé se dvěma upozorněními. Vyšší číslo z nich udělá jeden výpadek. Do historie se zapíše každá kontrola.',
+    en: '1 = end an outage on the first passing check. When a server keeps dropping off and coming back, one passing check closes the incident and the next failure opens a new one, with two notices each time. A higher number keeps them one outage. Every check is recorded either way.',
+  },
   'proctop.hint': {
     cs: 'Průměr a špička za období, ne jen poslední hlášení. Průměr je přes všechny minuty období; minuta, kdy proces nebyl mezi deseti největšími, se počítá jako nula, takže krátká špička nepředběhne celodenní zátěž.',
     en: 'The average and the peak over the window, not just the last report. The average is over every minute of the window; a minute the process was not among the ten largest counts as zero, so a short spike does not outrank a load that lasted all day.',

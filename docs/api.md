@@ -1226,7 +1226,7 @@ A node downloads the list of monitors to check and posts results back with its
 A posted result only adds a row to `monitor_logs`, with `source = 'probe'`
 (set by the server, never taken from the post). The monitor's status,
 `last_checked` and `last_details` stay with cron, which applies maintenance,
-`alert_confirm_failures`, notifications and the incident lifecycle; a result's
+`alert_confirm_failures` and `alert_confirm_recoveries`, notifications and the incident lifecycle. A result's
 `details` are ignored. A result whose `status` is not `up` or `down` is not stored (a probe measures only those: its `warning` would reach the public failure list, its `maintenance` or `unknown` would turn measured time into time nobody measured), and neither is
 one for a monitor in maintenance (`is_in_maintenance`, as cron applies it):
 cron logs the window as `maintenance` rows, and a probe's `down` in it (the
@@ -1243,7 +1243,7 @@ measurement: it counts in availability (`uptime_windows`, `daily_uptime`,
 `sla_report`'s `uptimePct` and `outageMinutes`, the badge), the history
 (`action=events`, latency series, the CSV export) and `action=regions`. It
 never confirms an outage, splits one or gives it its reason: it is not in the
-`alert_confirm_failures` streak or the latency alert's window, does not start,
+`alert_confirm_failures` or `alert_confirm_recoveries` streak or the latency alert's window, does not start,
 end or split `lastOutage` and `mttrSec` in `action=sla_report` or a change in
 the monitor timeline, is never `statusChange` or its `fromStatus` in
 `action=events`, and a failed probe check there is `isDown` false with no

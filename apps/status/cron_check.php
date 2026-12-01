@@ -553,6 +553,9 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
     if ($state['unconfirmed'] !== null) {
         echo "výpadek nepotvrzen ({$state['unconfirmed'][0]}/{$state['unconfirmed'][1]})... ";
     }
+    if ($state['unconfirmed_recovery'] !== null) {
+        echo "obnovení nepotvrzeno ({$state['unconfirmed_recovery'][0]}/{$state['unconfirmed_recovery'][1]})... ";
+    }
     $new_status = $state['status'];
     $rt_text = $response_time === null ? 'neměřeno' : "{$response_time}ms";
     foreach ($state['notify'] as [$n_status, $n_message]) {

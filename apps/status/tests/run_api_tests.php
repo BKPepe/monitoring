@@ -4256,6 +4256,37 @@ try {
         }
     }
 
+    // alert_confirm_recoveries = 2: one passing check does not end an outage,
+    // the second does. A probe's row neither counts nor breaks the streak,
+    // and a failure in between starts it again.
+    $cm_recover = $pdo->query("SELECT key_value FROM settings WHERE key_name = 'alert_confirm_recoveries'")->fetchColumn();
+    bk_setting_set($pdo, 'alert_confirm_recoveries', '2');
+    try {
+        $pdo->exec("UPDATE monitors SET status = 'down' WHERE id = 950");
+        $pdo->exec("DELETE FROM monitor_logs WHERE monitor_id = 950");
+        $pdo->exec("INSERT INTO monitor_logs (monitor_id, status, error_message, source) VALUES
+            (950, 'down', 'Spojení odmítnuto', 'cron'), (950, 'up', NULL, 'probe')");
+        $out = $cm_run(950, $cm_check([1 => $cm_up(120.0)]));
+        check('cron: jedna úspěšná kontrola výpadek neukončí, ani se sondou před ní',
+            [$cm_status(950), $cm_notes, str_contains($out, 'obnovení nepotvrzeno (1/2)'), $cm_last_log(950)['status']],
+            ['down', [], true, 'up']);
+        $pdo->exec("INSERT INTO monitor_logs (monitor_id, status, error_message, source) VALUES (950, 'down', 'Timeout ze sondy', 'probe')");
+        $cm_run(950, $cm_check([1 => $cm_up(120.0)]));
+        check('cron: druhá ano, down sondy mezi nimi řadu nepřeruší', [$cm_status(950), $cm_notes], ['up', [[950, 'up']]]);
+        $pdo->exec("UPDATE monitors SET status = 'down' WHERE id = 950");
+        $cm_run(950, $cm_check([1 => $cm_down('Spojení odmítnuto'), 2 => $cm_down('Spojení odmítnuto')]));
+        $out = $cm_run(950, $cm_check([1 => $cm_up(120.0)]));
+        check('cron: neúspěch mezi nimi počítá znovu od jedné',
+            [$cm_status(950), $cm_notes, str_contains($out, 'obnovení nepotvrzeno (1/2)')], ['down', [], true]);
+    } finally {
+        if ($cm_recover === false) {
+            $pdo->exec("DELETE FROM settings WHERE key_name = 'alert_confirm_recoveries'");
+            unset($GLOBALS['system_settings']['alert_confirm_recoveries']);
+        } else {
+            bk_setting_set($pdo, 'alert_confirm_recoveries', (string)$cm_recover);
+        }
+    }
+
     // Every other row the loop writes names its writer too: the maintenance
     // window, a silent agent_service and a silent VPS agent are cron's, a
     // heartbeat monitor's row is 'heartbeat'. Ids of their own, outside

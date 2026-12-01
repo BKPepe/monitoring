@@ -924,6 +924,8 @@ function bk_settings_keys(): array {
         'agent_offline_timeout', 'agent_notifications_enabled', 'agent_notify_admin_only',
         // How many consecutive failures declare an outage. 1 = alert on the first.
         'alert_confirm_failures',
+        // How many consecutive passing checks end it. 1 = recover on the first.
+        'alert_confirm_recoveries',
         'discord_webhook_url', 'telegram_bot_token', 'telegram_chat_id', 'slack_webhook_url',
         'oauth_github_client_id', 'oauth_github_client_secret',
         'oauth_google_client_id', 'oauth_google_client_secret',
@@ -972,6 +974,7 @@ function bk_settings_defaults(): array {
         'agent_notifications_enabled' => '1',
         'agent_notify_admin_only' => '1',
         'alert_confirm_failures' => '1',
+        'alert_confirm_recoveries' => '1',
         'sla_goal_pct' => '99.95',
         'ssl_alert_days' => '14',
         'escalation_enabled' => '0',

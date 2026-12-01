@@ -790,6 +790,17 @@ export function SettingsPage() {
                 )}
                 className="max-w-xs"
               />
+              <FieldInput
+                ctx={fieldCtx}
+                k="alert_confirm_recoveries"
+                label={t('settings.confirm_recoveries_label', 'Potvrdit obnovení až po N úspěšných kontrolách')}
+                placeholder="1"
+                hint={t(
+                  'settings.confirm_recoveries_hint',
+                  '1 = ukončit výpadek hned při první úspěšné kontrole. Když server padá a vrací se, jedna úspěšná kontrola uzavře incident a další neúspěšná otevře nový, pokaždé se dvěma upozorněními. Vyšší číslo z nich udělá jeden výpadek. Do historie se zapíše každá kontrola.'
+                )}
+                className="max-w-xs"
+              />
               {/*
                   There used to be a fourth toggle here, "Send email warnings when
                   an outdated agent version is detected", on by default. It was

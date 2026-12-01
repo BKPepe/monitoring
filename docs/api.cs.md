@@ -1204,7 +1204,7 @@ plní `action=regions`.
 Poslaný výsledek jen přidá řádek do `monitor_logs`, se `source = 'probe'`
 (nastaví ho server, z poslaných dat se nikdy nebere). Stav monitoru,
 `last_checked` a `last_details` zůstávají cronu, který uplatní údržbu,
-`alert_confirm_failures`, notifikace a životní cyklus incidentu; `details`
+`alert_confirm_failures` a `alert_confirm_recoveries`, notifikace a životní cyklus incidentu. `details`
 výsledku se ignorují. Výsledek, jehož `status` není `up` ani `down`, se neuloží (sonda měří jen tyhle dva: její `warning` by se dostal do veřejného seznamu selhání, její `maintenance` nebo `unknown` by z naměřeného času udělal čas, který nikdo neměřil), a stejně tak výsledek
 pro monitor v údržbě (`is_in_maintenance`, jak ji uplatňuje cron): cron zapisuje
 okno jako řádky `maintenance` a `down` sondy v něm (503 plánované práce) by byl
@@ -1220,8 +1220,8 @@ za mlčícího agenta), `heartbeat` (vyhodnocení heartbeat monitoru cronem),
 měření: počítá se do dostupnosti (`uptime_windows`, `daily_uptime`,
 `uptimePct` a `outageMinutes` v `sla_report`, odznak), do historie
 (`action=events`, řady latence, export CSV) i do `action=regions`. Výpadek ale
-nikdy nepotvrdí, nerozdělí ani mu nedá důvod: nepatří do řady pro
-`alert_confirm_failures` ani do okna upozornění na pomalou odezvu, nezačne,
+nikdy nepotvrdí, nerozdělí ani mu nedá důvod: nepatří do řad pro
+`alert_confirm_failures` a `alert_confirm_recoveries` ani do okna upozornění na pomalou odezvu, nezačne,
 neukončí ani nerozdělí `lastOutage` a `mttrSec` v `action=sla_report` ani změnu
 v časové ose monitoru, v `action=events` nikdy není `statusChange` ani jeho
 `fromStatus` a neúspěšná kontrola sondy tam má `isDown` false a žádný konec

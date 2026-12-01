@@ -4930,7 +4930,8 @@ if ($action === 'sla_report') {
         // minutes): a window's rows end an outage and are not one, but a
         // 'down' row logged inside a window is an
         // outage until the window's next row, as it is in availability. The
-        // incident stays open over a window and closes at the next 'up'.
+        // incident stays open over a window and closes at the 'up' that
+        // alert_confirm_recoveries accepts, which can be a few rows later.
         // Unlike availability, the outage is cron's: a remote probe's row
         // (source 'probe') neither starts it with a 'down' nor ends or splits
         // it with an 'up'. A row from before schema r024 has no source and

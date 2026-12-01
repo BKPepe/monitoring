@@ -4059,6 +4059,63 @@ function bk_down_is_confirmed(int $consecutive, int $required): bool {
 }
 
 /**
+ * Whether a passing check may end an outage yet, the mirror of
+ * bk_down_is_confirmed. One passing check between two failing ones used to
+ * close the incident and open a new one a minute later, and each of them
+ * sends an outage and a recovery notice. On 30. 11. four monitors opened 21
+ * incidents in two hours this way, 19 of them on two websites.
+ *
+ * @param int $consecutive Passing checks in a row INCLUDING the one just measured.
+ * @param int $required How many are needed, 1 keeps the old behaviour.
+ */
+function bk_recovery_is_confirmed(int $consecutive, int $required): bool {
+    return $consecutive >= max(1, $required);
+}
+
+/**
+ * The state a check result leaves the monitor in, once both confirmations
+ * had their say. Pure.
+ *
+ * With alert_confirm_failures = N a monitor goes down only after N failures
+ * in a row, and with alert_confirm_recoveries = M it comes back only after M
+ * passing checks in a row. Until then the state stays where it was, so no
+ * notice goes out, no incident opens or closes and the status page does not
+ * flap. The log records every check either way. A warning counts as passing:
+ * the target answered.
+ *
+ * @param list<string> $recent Statuses of the monitor's latest log rows, newest
+ *        first, the one just measured included and a remote probe's left out.
+ * @return array{status: string, unconfirmed: ?array{0: int, 1: int},
+ *               unconfirmed_recovery: ?array{0: int, 1: int}}
+ */
+function bk_confirmed_status(string $old_status, string $status, array $recent,
+                             int $confirm_failures, int $confirm_recoveries): array {
+    $streak = static function (array $counted) use ($recent): int {
+        $n = 0;
+        foreach ($recent as $recent_status) {
+            if (!in_array($recent_status, $counted, true)) {
+                break;
+            }
+            $n++;
+        }
+        return $n;
+    };
+    if ($status === 'down' && $old_status !== 'down' && $confirm_failures > 1) {
+        $n = $streak(['down']);
+        if (!bk_down_is_confirmed($n, $confirm_failures)) {
+            return ['status' => $old_status, 'unconfirmed' => [$n, $confirm_failures], 'unconfirmed_recovery' => null];
+        }
+    }
+    if ($old_status === 'down' && in_array($status, ['up', 'warning'], true) && $confirm_recoveries > 1) {
+        $n = $streak(['up', 'warning']);
+        if (!bk_recovery_is_confirmed($n, $confirm_recoveries)) {
+            return ['status' => 'down', 'unconfirmed' => null, 'unconfirmed_recovery' => [$n, $confirm_recoveries]];
+        }
+    }
+    return ['status' => $status, 'unconfirmed' => null, 'unconfirmed_recovery' => null];
+}
+
+/**
  * The one writer of a check result: cron's active checks, the heartbeat,
  * an agent's report and its agent-side service checks all end here, so the
  * five things every result needs happen the same way in the same order.
@@ -4069,9 +4126,10 @@ function bk_down_is_confirmed(int $consecutive, int $required): bool {
  *    the announcement does not depend on who comes first; the details it
  *    carries (an agent's metrics) are still stored.
  * 2. The log row, with its source ('cron', 'heartbeat', 'agent').
- * 3. Confirmation (alert_confirm_failures), only where $opts['confirm'] asks
- *    for it: active checks and agent-side services. A heartbeat has its grace
- *    and a silent agent its timeout; neither waits for a second failure.
+ * 3. Confirmation (alert_confirm_failures, alert_confirm_recoveries), only
+ *    where $opts['confirm'] asks for it: active checks and agent-side
+ *    services. A heartbeat has its grace and a silent agent its timeout,
+ *    and neither waits for a second failure.
  * 4. The monitor's state, last_status_change on a change, last_checked when
  *    something was measured and last_details when the caller has them.
  * 5. Which notices are due (bk_should_notify_status_change). They are
@@ -4083,7 +4141,8 @@ function bk_down_is_confirmed(int $consecutive, int $required): bool {
  * keeps the time of the last real data).
  *
  * @return array{status: string, logged: bool, changed: bool,
- *               unconfirmed: ?array{0: int, 1: int}, notify: list<array{0: string, 1: ?string}>}
+ *               unconfirmed: ?array{0: int, 1: int}, unconfirmed_recovery: ?array{0: int, 1: int},
+ *               notify: list<array{0: string, 1: ?string}>}
  */
 function bk_apply_check_result(PDO $pdo, array $monitor, string $status, ?int $response_time, ?string $error,
                                string $source, array $opts = []): array {
@@ -4099,7 +4158,8 @@ function bk_apply_check_result(PDO $pdo, array $monitor, string $status, ?int $r
                 $pdo->prepare("UPDATE monitors SET last_checked = NOW(), last_details = ? WHERE id = ?")
                     ->execute([$opts['details'], $id]);
             }
-            return ['status' => $old_status, 'logged' => false, 'changed' => false, 'unconfirmed' => null, 'notify' => []];
+            return ['status' => $old_status, 'logged' => false, 'changed' => false, 'unconfirmed' => null,
+                'unconfirmed_recovery' => null, 'notify' => []];
         }
         // Nothing was checked, so nothing was measured: NULL, not a 0 ms point
         // in every latency chart for the length of the window.
@@ -4124,34 +4184,31 @@ function bk_apply_check_result(PDO $pdo, array $monitor, string $status, ?int $r
     $pdo->prepare("INSERT INTO monitor_logs (" . implode(', ', array_keys($cols)) . ")"
         . " VALUES (?" . str_repeat(', ?', count($cols) - 1) . ")")->execute(array_values($cols));
 
-    // Outage confirmation: with alert_confirm_failures = N, a monitor goes down
-    // only after N consecutive failures. One failed check is one failed check -
-    // a retried connection, a slow DNS answer, a dropped packet - and alerting
-    // on the first one is how a monitoring system teaches people to ignore it.
-    // A remote probe's row (node_api.php) is no check of cron's: its 'down'
-    // does not add to the streak and its 'up' does not break it.
+    // Confirmation (bk_confirmed_status): a failure waits for
+    // alert_confirm_failures in a row, a recovery for alert_confirm_recoveries.
+    // A remote probe's row (node_api.php) is no check of cron's: it neither
+    // adds to a streak nor breaks one. The rows are read only when the result
+    // would change the state.
     $new_status = $status;
     $unconfirmed = null;
-    $confirm_required = max(1, (int)get_setting('alert_confirm_failures', '1'));
-    if (!empty($opts['confirm']) && $status === 'down' && $old_status !== 'down' && $confirm_required > 1) {
-        $stmt_recent = $pdo->prepare("
-            SELECT status FROM monitor_logs
-            WHERE monitor_id = ? AND (source IS NULL OR source <> 'probe') ORDER BY id DESC LIMIT " . ($confirm_required + 1)
-        );
-        $stmt_recent->execute([$id]);
-        $consecutive = 0;
-        foreach ($stmt_recent->fetchAll(PDO::FETCH_COLUMN) as $recent_status) {
-            if ($recent_status !== 'down') {
-                break;
-            }
-            $consecutive++;
+    $unconfirmed_recovery = null;
+    if (!empty($opts['confirm']) && $status !== $old_status) {
+        $confirm_failures = max(1, (int)get_setting('alert_confirm_failures', '1'));
+        $confirm_recoveries = max(1, (int)get_setting('alert_confirm_recoveries', '1'));
+        $recent = [];
+        if (max($confirm_failures, $confirm_recoveries) > 1) {
+            $stmt_recent = $pdo->prepare("
+                SELECT status FROM monitor_logs
+                WHERE monitor_id = ? AND (source IS NULL OR source <> 'probe') ORDER BY id DESC LIMIT "
+                . max($confirm_failures, $confirm_recoveries)
+            );
+            $stmt_recent->execute([$id]);
+            $recent = array_map('strval', $stmt_recent->fetchAll(PDO::FETCH_COLUMN));
         }
-        if (!bk_down_is_confirmed($consecutive, $confirm_required)) {
-            // The state stays where it was, so no notification goes out and the
-            // status page does not flap. The failing check is already logged.
-            $new_status = $old_status;
-            $unconfirmed = [$consecutive, $confirm_required];
-        }
+        $confirmed = bk_confirmed_status($old_status, $status, $recent, $confirm_failures, $confirm_recoveries);
+        $new_status = $confirmed['status'];
+        $unconfirmed = $confirmed['unconfirmed'];
+        $unconfirmed_recovery = $confirmed['unconfirmed_recovery'];
     }
 
     $changed = $new_status !== $old_status;
@@ -4181,7 +4238,8 @@ function bk_apply_check_result(PDO $pdo, array $monitor, string $status, ?int $r
             $needs_incident && bk_has_open_incident($pdo, $id))) {
         $notify[] = [$new_status, $error];
     }
-    return ['status' => $new_status, 'logged' => true, 'changed' => $changed, 'unconfirmed' => $unconfirmed, 'notify' => $notify];
+    return ['status' => $new_status, 'logged' => true, 'changed' => $changed, 'unconfirmed' => $unconfirmed,
+        'unconfirmed_recovery' => $unconfirmed_recovery, 'notify' => $notify];
 }
 
 function bk_pagerduty_action(string $status): ?string {

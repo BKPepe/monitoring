@@ -790,6 +790,48 @@ check_true('a víc než dost taky', bk_down_is_confirmed(9, 3));
 check_true('nula požadovaných se chová jako jedna', bk_down_is_confirmed(1, 0));
 check_true('záporná taky', bk_down_is_confirmed(1, -5));
 
+// --- Recovery confirmation (bk_recovery_is_confirmed, bk_confirmed_status) -----
+//
+// The mirror of the above: with the confirmation at M an outage ends only
+// after M passing checks in a row.
+check_true('obnovení při jedné požadované hned', bk_recovery_is_confirmed(1, 1));
+check_false('při třech nestačí jedna úspěšná', bk_recovery_is_confirmed(1, 3));
+check_true('třetí úspěšná v řadě potvrzuje', bk_recovery_is_confirmed(3, 3));
+check_true('nula požadovaných obnovení se chová jako jedna', bk_recovery_is_confirmed(1, 0));
+check('bez potvrzení se stav mění hned', bk_confirmed_status('down', 'up', ['up', 'down'], 1, 1),
+    ['status' => 'up', 'unconfirmed' => null, 'unconfirmed_recovery' => null]);
+check('jedna úspěšná při dvou požadovaných výpadek drží', bk_confirmed_status('down', 'up', ['up', 'down'], 1, 2),
+    ['status' => 'down', 'unconfirmed' => null, 'unconfirmed_recovery' => [1, 2]]);
+check('druhá úspěšná v řadě ho ukončí', bk_confirmed_status('down', 'up', ['up', 'up', 'down'], 1, 2)['status'], 'up');
+check('varování se počítá jako úspěšná kontrola', bk_confirmed_status('down', 'warning', ['warning', 'up', 'down'], 1, 2)['status'],
+    'warning');
+check('údržba výpadek ukončí bez čekání', bk_confirmed_status('down', 'maintenance', ['maintenance', 'down'], 1, 3)['status'],
+    'maintenance');
+check('výpadek dál čeká na svou řadu', bk_confirmed_status('up', 'down', ['down', 'up'], 2, 3),
+    ['status' => 'up', 'unconfirmed' => [1, 2], 'unconfirmed_recovery' => null]);
+check('nastavení obnovení výpadek nezdrží', bk_confirmed_status('up', 'down', ['down', 'up'], 1, 3)['status'], 'down');
+
+// 30. 11.: BloodKings.eu, incidents #49 to #66 as runs of failed and passing
+// checks, one per minute. Each pair is [failed, passing].
+$bk_runs_1130 = [[1, 1], [1, 11], [2, 1], [7, 1], [2, 1], [2, 1], [31, 2], [3, 1], [51, 60]];
+$bk_replay = static function (array $runs, int $failures, int $recoveries): int {
+    $state = 'up';
+    $recent = [];
+    $incidents = 0;
+    foreach ($runs as [$failed, $passing]) {
+        foreach (array_merge(array_fill(0, $failed, 'down'), array_fill(0, $passing, 'up')) as $status) {
+            array_unshift($recent, $status);
+            $next = bk_confirmed_status($state, $status, $recent, $failures, $recoveries)['status'];
+            $incidents += ($next === 'down' && $state !== 'down') ? 1 : 0;
+            $state = $next;
+        }
+    }
+    return $incidents;
+};
+check('30. 11. bez potvrzení: devět incidentů', $bk_replay($bk_runs_1130, 1, 1), 9);
+check('jen potvrzení výpadku dvěma: sedm', $bk_replay($bk_runs_1130, 2, 1), 7);
+check('výpadek dvěma a obnovení třemi: jeden', $bk_replay($bk_runs_1130, 2, 3), 1);
+
 // --- Alert colour class (bk_alert_color_class) ---------------------------------
 //
 // The Discord embed used to be green for "up" and red for everything else, so
@@ -4545,11 +4587,22 @@ foreach ([
     [, $in_got] = bk_install_validate($in_bad + ['host' => 'db.example.com', 'database' => 'd', 'user' => 'u', 'password' => 'p']);
     check('instalátor odmítne ' . json_encode($in_bad), $in_got, $in_code);
 }
-// Chromium reports ICU's legacy names; date_default_timezone_set() takes them.
+// Chromium reports ICU's legacy names. The installer takes exactly what
+// date_default_timezone_set() in config.php takes on this PHP - and whether
+// that includes the legacy names depends on the PHP, not on us: a bundled
+// time zone database has them, a PHP on the system's tzdata only with
+// tzdata-legacy installed (Debian and Ubuntu moved the old names there, and the
+// CI runner lost them on 21 November 2026 and this check went red).
+$in_tz_before = date_default_timezone_get();
 foreach (['Asia/Calcutta', 'Europe/Kiev', 'Europe/Kyiv'] as $in_tz) {
+    $in_php_takes = @date_default_timezone_set($in_tz);
     [$in_cfg, $in_err] = bk_install_validate(['timezone' => $in_tz, 'host' => 'db.example.com', 'database' => 'd', 'user' => 'u', 'password' => 'p']);
-    check('instalátor přijme pásmo z Chrome ' . $in_tz, [$in_err, $in_cfg['timezone'] ?? null], [null, $in_tz]);
+    check('instalátor bere pásmo z Chrome, právě když ho bere PHP: ' . $in_tz, [$in_err, $in_cfg['timezone'] ?? null],
+        $in_php_takes ? [null, $in_tz] : ['invalid_timezone', null]);
 }
+date_default_timezone_set($in_tz_before);
+// The canonical name of today is there on every PHP.
+check('instalátor přijme Europe/Kyiv vždy', bk_install_validate(['timezone' => 'Europe/Kyiv', 'host' => 'db.example.com', 'database' => 'd', 'user' => 'u', 'password' => 'p'])[1], null);
 
 check('krok: bez configu = config', bk_install_step(false, false, null), 'config');
 check('krok: vzorový config, co se nepřipojí = config', bk_install_step(true, true, null), 'config');
