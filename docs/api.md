@@ -69,6 +69,17 @@ Actions that ask a signed-in account for its password count wrong ones toward
 the login's lockout: after five within 15 minutes, by account or address, they
 and the login answer 429 for 15 minutes.
 
+One password covers ten minutes of the sensitive actions: `save_user`,
+`delete_user`, `generate_metrics_token`, `save_settings` when it changes a
+secret, the SMTP server, `site_url`, an OAuth client ID or `trusted_proxies`,
+and the password fields of `update_profile` (a new e-mail), `oauth_link_start`,
+`oauth_unlink` and the 2FA actions when they are sent empty. A sign-in with a
+password opens the window, and so does `POST action=reauth` with
+`{"password": "…"}` (400 for a wrong one). An OAuth sign-in does not. Outside
+the window these actions answer 403 with `code: "reauth_required"`, and /app
+asks for the password and sends the request again. A new password still wants
+the old one every time.
+
 OAuth sign-in is a browser navigation, not a call: `GET
 /status/api.php?action=oauth_start&provider=github` (or `google`, `discord`,
 `gitlab`) sends the browser to the provider. A link to the signed-in account
@@ -142,7 +153,7 @@ and the operator's name.
 |---|---|
 | 400 | A parameter is missing or invalid |
 | 401 | Not logged in |
-| 403 | Without the `admin` role on an admin action. An anonymous caller gets 403 there too, except from `users`, `audit_logs` and the fleet-wide `metrics_history`, which ask for a login first (401). `install_cron` answers 409 `installer_locked` instead, to anyone but an administrator once the install is finished |
+| 403 | Without the `admin` role on an admin action. An anonymous caller gets 403 there too, except from `users` and `audit_logs`, which ask for a login first (401). `install_cron` answers 409 `installer_locked` instead, to anyone but an administrator once the install is finished |
 | 404 | The object does not exist (or must not be revealed - see heartbeat) |
 | 405 | Wrong HTTP method |
 | 500 | Server-side error |
@@ -482,7 +493,6 @@ action nothing in the app calls, unless it names why the action stays
 
 | Endpoint | Access | Description |
 |---|---|---|
-| `action=export_csv&monitor_id=&days=` | assigned monitor | Check history of a monitor as CSV, including the error message of each check |
 | `action=save_annotation` | admin | A note on a chart (`monitor_id`, `metric_key`, `timestamp`, `note`) |
 | `action=annotations&monitor_id=&metric=&hours=` | assigned monitor | Notes for rendering. An anonymous caller and a monitor the account is not assigned to get an empty list, not a 403 - a chart without notes is not an error |
 | `action=delete_annotation` | admin, POST | Deletes a note by `id`. A note is a claim, and a wrong claim next to a chart has to be retractable |
@@ -632,7 +642,6 @@ answers 409.
 | `action=storage_history&monitor_id=&days=` | assigned monitor | Per-disk daily history (temperature, error counters, host writes, wear). `days` is clamped to 1-400; a day nobody measured is `null`, never `0`. See "Router health" below |
 | `action=wan_bottleneck&monitor_id=` | assigned monitor | What limits the internet line of a router, per direction, from its last speed tests. See "Router health" below |
 | `action=speedtest_history&monitor_id=&limit=` | assigned monitor | The router's speed tests (newest first, `limit` 1-200) and 7 / 30 / 365-day averages, split by the line that carried each test. See "Router health" below |
-| `action=metrics_history&monitor_id=&period=` | assigned monitor | Agent metric history |
 | `action=daily_uptime&days=` | public status / assigned | Daily availability in time (see "Availability is measured in time" below): today live, finished days from `uptime_daily`. A day an agent was silent is `down` and its `detail` says for how long. Each day carries its coverage (C-7): `status` is `up`, `warning`, `down`, `maintenance`, `partial` (nothing worse, but under 90 % of the day's time measured) or `nodata` (nothing measured) - never `paused`. `warning` counts as available: `uptimePct` is (up + warning) / measured, with `degradedMin` beside it; `downMin`, `maintenanceMin`, `measuredSecs` and `expectedSecs` (the time the monitor existed that day, today until now) and `coveragePct` (`null` for a day rebuilt from check counts, whose time nobody knows). `day` is the date as `Y-m-d`. A finished day's `avgMs` and check counts come from `uptime_daily` too, which outlives the 30-day log retention, so `days=90` keeps the response curve and the check sentence of days 31-90; the raw logs are read only for today and for days the rollup has not reached yet |
 | `action=uptime_windows` | public status / assigned | Per-monitor availability for 24 h / 7 d / 30 d / 90 d in time; `d1` is the last 24 hours, the others are calendar days with today included. An unmeasured window is `null`, never 100. Each row carries `since`, the first day with data in the 90-day window, and the answer carries `windowStart` (`d7`, `d30`, `d90`: each window's first day); both are server-local `Y-m-d`, so "90 days" over six weeks of history can say where its data starts |
 | `action=check_stages&monitor_id=` | assigned monitor | Check breakdown (DNS/TCP/TLS/HTTP, ServerQuery) |
@@ -643,7 +652,7 @@ answers 409.
 | `action=websites_overview` | assigned monitor | Sites with certificates and availability in the window (`sla7` / `sla30` / `sla365` in time, calendar days with today included; `null` = nothing measured). `sslAlertDays` is the limit cron alerts at (`ssl_alert_days`). A web monitor also carries `httpStatusCode`, the HTTP code cron's latest check recorded (a remote probe's row records none; read fresh, not from the cache; `null` = that check recorded none), and `httpCheckedAt` |
 | `action=monitor_insights&monitor_id=` | assigned monitor | Derived observations for one monitor; `status` is the monitor's state in the shared vocabulary (`key`, `label`, `tone`, `icon`), and the summary sentence is worded per state - maintenance, paused or waiting for data is no longer "currently down". `statusSentence` is the same summary without its top concern and without the all-clear (the state and a pressure line only): the asset page lists the findings right under it. `health` is the monitor's health score with its breakdown (see "Health score" below; `null` = it could not be computed, a `score` of `null` = not enough data). A TeamSpeak monitor's summary quotes `health.score`; the old `healthScore` is TeamSpeak's own area score and stays only for older clients |
 | `action=findings&monitor_id=&limit=&offset=&lang=` (or `&summary=1`) | assigned monitor | One findings feed (C-12): the attention reasons (outage, warning, a silent agent, a private target, a certificate, a metric over its limit, an agent update), the knowledge tips, the insights and the router recommendations in one list. A tip that repeats an attention reason of the same monitor (a CPU/RAM/disk tip next to its metric, the certificate tip) is left out. Each finding: `key`, `source` (`status`, `certificate`, `check`, `metric`, `tip`, `agent`, `insight`, `router`), `kind`, `severity` (`critical`, `warning`, `info`), `monitorId` / `monitorName` / `monitorType`, `title`, `detail`, `action`, `since`, and for a router recommendation the full item in `rec`. A status finding's `detail` is the message of the newest check that found the monitor in its current state since it entered it (`last_status_change`, 120 s earlier for the row that set it; null when there is none), not of a newer row in another state, of an earlier spell of the same state or of a remote probe's row (`monitor_logs.source = 'probe'`). Sorted critical first. Paged by `limit` (1-500, default 50) and `offset`; `total`, `counts` per severity, `devices` (per device: `worst` and counts, over the whole list), `monitorsChecked`, `muted` (router items the owner muted), `canMute`. `monitor_id` = one device. A source that failed is named in `sourceErrors` - the list is then incomplete, not clean. An item there carries `source`, `monitorId` and `error`, one of `attention_unavailable`, `tips_unavailable`, `insights_unavailable` and `router_recommendations_unavailable`. `summary=1` answers only `total`, `counts`, `devicesWithFindings`, `monitorsChecked`, `sourceErrors` and `generatedAt`, for a bell or a badge that polls; the fleet's counts are kept for a minute per viewer (`cachedAt` when they came from there) and cleared by a mute or an archive. The full list is always fresh |
-| `action=ui_config` | public | Appearance settings for the frontend (logo, names) |
+| `action=ui_config` | public | Appearance settings for the frontend (logo, names, the accent colour as `#rrggbb` or null) |
 | `action=alerts_read_state` | logged in | Read-alert watermark (`readUpToId`) |
 | `action=convert_to_agent_check` | admin | Turns an agent-watched process into a monitor of its own |
 
@@ -699,9 +708,8 @@ and is read as a whole measured day split by them.
 
 ### Health score
 
-`action=health` (the network and each monitor), `monitor_insights.health`
-(one monitor) and the legacy `monitor.php` ring score health 0-100 by one
-documented formula (`bk_health_score()`, `formulaVersion` 1), from measured
+`action=health` (the network and each monitor) and `monitor_insights.health`
+(one monitor) score health 0-100 by one documented formula (`bk_health_score()`, `formulaVersion` 1), from measured
 values only. Each component scores 0-100 points by its own curve, or is `null`
 when nothing measured it. The score is the weighted mean over the measured
 components: an unmeasured one drops out and the weights renormalise, it never
@@ -1014,7 +1022,7 @@ LTE backup; that figure is real, it is just not the line speed.
 | `action=generate_metrics_token` | admin | Token for the Prometheus exporter |
 | `action=upload_logo` | admin | Status page logo |
 | `action=send_digest&period=` | admin | Manual digest send |
-| `action=digest_preview&period=` | admin | The weekly (`period=weekly`) or monthly (`period=monthly`) digest as `text/html`, the very page the e-mail carries, in the viewing admin's e-mail language (else the global one). Nothing is sent and the trend snapshot the next real digest compares against is not touched. Any other `period`, a missing one included, is a 400 rather than a weekly digest. The app opens this preview; admin.php's own one shows the same page until the legacy UI goes |
+| `action=digest_preview&period=` | admin | The weekly (`period=weekly`) or monthly (`period=monthly`) digest as `text/html`, the very page the e-mail carries, in the viewing admin's e-mail language (else the global one). Nothing is sent and the trend snapshot the next real digest compares against is not touched. Any other `period`, a missing one included, is a 400 rather than a weekly digest. The app opens this preview; admin.php's twin went with the legacy UI (D1) |
 | `action=trigger_remote_action` | admin | Action on a router (allowed ones only) |
 | `action=discovered_services` / `import_discovered_service` | admin | Service Discovery |
 | `action=get_subscriptions` / `save_subscriptions` | logged in | Alert subscriptions, limited to the monitors the account can see; each value is what the alert really uses (an admin without a row follows the monitor's and the profile's switches). The save replaces all of the account's rows: a monitor left out of the list loses its row (an admin then follows those switches, a `user` gets no alerts about it). Each row may carry `shown`, the values the form loaded, and only the channels that differ from it change; without `shown` the stored values count as shown, with 0 for NULL or a missing row (what clients before `shown` displayed). An untouched channel keeps what was stored (an admin's stays NULL and follows those switches). An admin's changed channel equal to what those switches give is stored as NULL, so it keeps following them. A row that means the same as none is not kept |
@@ -1064,6 +1072,18 @@ performed Remote Action. It carries no telemetry fields, so it is handled before
 their validation. Its `status` is `executed` or `failed`; anything else is
 stored as `failed`. Agents never put it in a full report, and the server does
 not read it there.
+
+**Heartbeat after a refused report** (agent 0.1.15): when the server refuses a
+report whole (400, 413 or 422), the agent follows it with
+`{"agent_key", "agent_type", "version", "uptime", "payload_rejected": true,
+"rejected_http", "payload_len", "suspect_keys"}` and no `cpu`. It is no report:
+no metrics row, no status change and no update offer or action in the answer
+(`{"success": true}`), and `agent_last_seen` stays the last accepted report. It
+goes into `last_details.report_unreadable` (`heartbeat_at`, `agent_http`,
+`agent_version`, `uptime`, `payload_len` and at most 10 `suspect_keys` of
+`[a-z0-9_]{1,64}`, names only), which the collection issue `report_unreadable`
+shows, and it keeps the router out of `agent_offline`, DOWN and `agent_silent`
+while the streak lasts. The next accepted report clears it.
 
 **Registration** (`{"action": "register", "token": "…", "hostname": "…",
 "agent_type": "openwrt"|…}`; the bash and OpenWrt agents send it for
@@ -1212,6 +1232,17 @@ Out of range, negative, fractional or not a number is `null`, never a bound.
   `true` = a PHY inside the module has its own hwmon, i.e. a copper-class
   module; `false` says nothing about fibre). `last_details` only, no series.
   No serial number or EEPROM content is ever sent.
+
+**Agent 0.1.15 (OpenWrt) adds** `collect_errors`: the collectors the run gave
+up on, one `kind:tag[:name]` token each (`timeout:df_root`,
+`stuck:wifi:phy0-ap0`). Kind `stuck` is a call the agent abandoned while the
+kernel still holds it and raises the collection issue `collector_stuck`;
+`timeout`, `skipped` and `budget` mean this run has no value from that
+collector and raise `collector_timeout`; `error` is stored but raises nothing
+yet. The server keeps at most 32 unique tokens of exactly that grammar and
+drops the rest. Every full report replaces the list (`[]` = nothing failed); a
+report without the key stores `null`, and a reduced run keeps the last full
+report's list. `last_details` only, no series.
 
 ### `GET|POST node_api.php?action=get_monitors|post_results`
 

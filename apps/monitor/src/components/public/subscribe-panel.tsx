@@ -74,12 +74,12 @@ export function SubscribePanel({ rssHref }: { rssHref: string }) {
               placeholder={t('pubsub.box_placeholder', 'vas@email.cz')}
               aria-label={t('pubsub.box_title', 'Upozornění na výpadky e-mailem')}
               aria-describedby={hintId}
-              className="bg-inset focus-visible:ring-ring h-9 min-w-0 flex-1 rounded-lg border border-input px-3 text-sm focus-visible:ring-2 focus-visible:outline-none"
+              className="bg-inset focus-visible:ring-ring h-9 min-w-0 flex-1 rounded-lg border border-input px-3 text-sm max-sm:h-11 max-sm:text-base focus-visible:ring-2 focus-visible:outline-none"
             />
             <button
               type="submit"
               disabled={state === 'busy'}
-              className="bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring h-9 shrink-0 rounded-lg px-4 text-xs font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-60"
+              className="bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring h-9 shrink-0 rounded-lg px-4 max-sm:h-11 text-xs font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-60"
             >
               {state === 'busy' ? t('pubsub.box_sending', 'Odesílám…') : t('pubsub.box_subscribe', 'Odebírat')}
             </button>

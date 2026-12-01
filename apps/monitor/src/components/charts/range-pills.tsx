@@ -38,7 +38,8 @@ export function RangePills<T extends string>({
           aria-pressed={value === option}
           title={titles?.[option]}
           className={cn(
-            'focus-visible:ring-ring rounded-md px-2.5 py-1 font-mono text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none',
+            // 40 px tall on a phone, in a 44 px group (touch); the compact pill from sm up.
+            'focus-visible:ring-ring inline-flex min-h-10 items-center rounded-md px-2.5 py-1 font-mono text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none sm:min-h-0',
             value === option
               ? 'bg-card text-foreground font-semibold shadow-sm'
               : 'text-muted-foreground hover:text-foreground'

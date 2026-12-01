@@ -34,7 +34,7 @@ if (count(get_included_files()) === 1) {
  * fails every request that is due to migrate on the redeclaration.
  */
 function bk_schema_migrations_version(): string {
-    return '20261111r215';
+    return '20261115r100';
 }
 
 /**
@@ -883,6 +883,29 @@ function bk_data_fixes(): array {
             } catch (PDOException $e) {
                 error_log('[db] data fix: the Cloudflare location history was not rewritten: ' . $e->getMessage());
             }
+        },
+        // R100 (20261115r100): the profile's SMS switch is the account's
+        // master switch now, and the value it stored was never read - the
+        // monitor's switch, never NULL, came first. An account that gets SMS
+        // today keeps them: the switch goes on where a phone number and the
+        // channel of some monitor not archived already send one, by the rule
+        // bk_alert_audience() follows - an administrator always hears, a user
+        // with a subscription and access. Every other account keeps its value.
+        'sms-profile-switch-keeps-delivery' => static function (PDO $pdo): void {
+            $pdo->exec("
+                UPDATE users SET sms_notifications = 1
+                WHERE COALESCE(sms_notifications, 0) <> 1
+                  AND COALESCE(phone, '') <> ''
+                  AND EXISTS (
+                      SELECT 1 FROM monitors m
+                      LEFT JOIN user_subscriptions s ON s.user_id = users.id AND s.monitor_id = m.id
+                      WHERE m.archived_at IS NULL
+                        AND COALESCE(s.sms_notifications, m.sms_notifications, 0) = 1
+                        AND (users.role = 'admin' OR (s.user_id IS NOT NULL AND EXISTS (
+                            SELECT 1 FROM monitor_users mu WHERE mu.user_id = users.id AND mu.monitor_id = m.id
+                        )))
+                  )
+            ");
         },
     ];
 }

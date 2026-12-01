@@ -44,8 +44,8 @@ function api(overrides: Record<string, Handler> = {}) {
 const never = () => new Promise<Response>(() => {});
 const fail = () => Promise.resolve(json({ error: 'database_unavailable' }, 500));
 
-/** The value of a KPI cell: the mono figure under its label, whatever size the layout gives it. */
-const VALUE = 'p > span.font-mono';
+/** The value of a KPI cell: the figure under its label, whatever size the layout gives it. */
+const VALUE = 'p > span.figure';
 
 /** The KPI tile labelled `label` (C-1: one StatBlock kind). */
 function tile(label: string): HTMLElement {

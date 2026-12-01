@@ -80,7 +80,7 @@ export function UserMenu({
             to="/outgoing-messages"
             title={t('user_menu.outgoing', 'Odchozí zprávy')}
             aria-label={t('user_menu.outgoing', 'Odchozí zprávy')}
-            className="text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 focus-visible:ring-ring grid size-8 shrink-0 place-items-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2"
+            className="text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 focus-visible:ring-ring grid size-8 shrink-0 place-items-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 max-sm:size-10"
           >
             <Mail className="size-4" aria-hidden="true" data-icon="outgoing" />
           </Link>
@@ -96,7 +96,8 @@ export function UserMenu({
           aria-describedby={failed ? errorId : undefined}
           title={failed ? errorText : logoutLabel}
           className={cn(
-            'text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 focus-visible:ring-ring grid size-8 shrink-0 place-items-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:opacity-50',
+            // 40 px in the phone menu, like the mail link beside it.
+            'text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 focus-visible:ring-ring grid size-8 shrink-0 place-items-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:opacity-50 max-sm:size-10',
             failed && 'text-down'
           )}
         >

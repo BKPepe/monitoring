@@ -110,7 +110,9 @@ export function StatBlock({
             <span
               data-tone={tone ?? undefined}
               className={cn(
-                'font-mono font-semibold tracking-tight tabular-nums',
+                // `figure` (sans, tabular digits) like every other figure since
+                // phase A of the redesign; the mono face made "89 %" read as code.
+                'figure font-semibold',
                 size === 'xs' ? 'text-base' : size === 'sm' ? 'text-lg' : 'text-2xl',
                 tone === 'down' && 'text-down',
                 tone === 'warning' && 'text-warning'

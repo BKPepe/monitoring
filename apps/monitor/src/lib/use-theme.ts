@@ -10,6 +10,13 @@ function readInitialTheme(): Theme {
   } catch {
     // Storage blocked (private window, a sandbox): fall through to the system.
   }
+  // The public status page opens dark until a visitor picks a theme (owner
+  // decision, 17 November); its switch stays and the choice is kept.
+  try {
+    if (window.location.pathname.startsWith('/app/public')) return 'dark';
+  } catch {
+    // No location (a test environment): the system decides below.
+  }
   // The app is designed dark-first, but the system preference wins.
   try {
     return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';

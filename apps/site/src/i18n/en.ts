@@ -278,7 +278,6 @@ export const en = {
         'No SNMP. A device without an agent is watched from outside only (HTTP, TCP).',
         'No native mobile app yet; it is on the roadmap.',
         'Two roles only: admin and user.',
-        'The legacy PHP admin (admin.php) is mostly Czech; the /app dashboard speaks English and Czech.',
         'The router agent needs cron and ubus, so it runs on OpenWrt and Turris OS, not on vendor firmware.',
       ],
       roadmap: 'See the roadmap',

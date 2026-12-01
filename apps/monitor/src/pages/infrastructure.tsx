@@ -47,7 +47,7 @@ import {
 } from '@/components/infrastructure/monitor-edit-dialog';
 import { useFleetHealth } from '@/api/use-fleet-health';
 import { usePageChrome } from '@/components/layout/shell-context';
-import { Button } from '@/components/ui/button';
+import { Button, tapArea } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { appApi, type ApiAsset, type ApiMonitor } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
@@ -544,7 +544,10 @@ export function InfrastructurePage() {
         <Panel padding="sm" bodyClassName="space-y-3">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
             <div className="relative lg:w-72 lg:shrink-0">
-              <Search aria-hidden="true" className="text-muted-foreground absolute top-2.5 left-3 size-4" />
+              <Search
+                aria-hidden="true"
+                className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2"
+              />
               <Input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -873,7 +876,10 @@ function ServiceDiscoveryPanel({ onImported }: { onImported: () => void }) {
         <button
           type="button"
           onClick={() => setDismissed(true)}
-          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring shrink-0 rounded-md p-1 focus-visible:ring-2 focus-visible:outline-none"
+          className={cn(
+            'text-muted-foreground hover:text-foreground focus-visible:ring-ring shrink-0 rounded-md p-1 focus-visible:ring-2 focus-visible:outline-none',
+            tapArea
+          )}
           aria-label={t('common.close', 'Zavřít')}
         >
           <X className="size-4" />

@@ -5,6 +5,7 @@ import { CountBadge } from '@/components/ui/pill';
 import { useLanguage } from '@/context/language-context';
 import { useTheme } from '@/lib/use-theme';
 import { cn } from '@/lib/utils';
+import { applyAccent } from '@/lib/accent-color';
 import { ADMIN_NAV, PRIMARY_NAV, type NavItem } from './nav-config';
 import { attentionCount, type FindingCounts } from './use-shell-counts';
 
@@ -51,7 +52,9 @@ export function Sidebar({
     fetch('/status/api.php?action=ui_config')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (active && Array.isArray(data?.customNavLinks)) setCustomLinks(data.customNavLinks);
+        if (!active) return;
+        if (Array.isArray(data?.customNavLinks)) setCustomLinks(data.customNavLinks);
+        applyAccent(data?.accentColor);
       })
       .catch(() => {});
     return () => {
@@ -98,9 +101,10 @@ export function Sidebar({
                   'group/nav focus-visible:ring-ring relative flex min-h-10 items-center gap-3 rounded-lg px-3 text-sm transition-colors focus-visible:ring-2 focus-visible:outline-none',
                   collapsed && 'justify-center px-0',
                   isActive
-                    ? // The active page is a pill with a bar on its left edge: the
-                      // tint alone is too easy to miss at a glance.
-                      'bg-primary/12 text-foreground font-medium before:absolute before:top-2 before:bottom-2 before:-left-2 before:w-0.5 before:rounded-full before:bg-primary'
+                    ? // The active page: a quiet raised row with the accent as a bar
+                      // on its left edge and in its icon - the accent marks, the
+                      // surface stays neutral.
+                      'bg-sidebar-accent text-foreground font-medium before:absolute before:top-2 before:bottom-2 before:-left-2 before:w-0.5 before:rounded-full before:bg-primary [&_svg]:text-primary'
                     : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
                 )
               }
@@ -223,7 +227,8 @@ export function Sidebar({
                 aria-label={code === 'cs' ? t('settings.lang_cs', 'Čeština') : 'English'}
                 title={code === 'cs' ? t('settings.lang_cs', 'Čeština') : 'English'}
                 className={cn(
-                  'focus-visible:ring-ring figure grid h-7 min-w-8 place-items-center rounded-md px-1.5 text-2xs font-semibold uppercase transition-colors focus-visible:ring-2 focus-visible:outline-none',
+                  // 40 px in the phone menu, like the switch on the public page.
+                  'focus-visible:ring-ring figure grid h-7 min-w-8 place-items-center rounded-md px-1.5 text-2xs font-semibold uppercase transition-colors focus-visible:ring-2 focus-visible:outline-none max-sm:h-10 max-sm:min-w-10',
                   lang === code ? 'bg-raised text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
                 )}
               >
@@ -254,5 +259,6 @@ export function Sidebar({
   );
 }
 
+// 44 px in the phone menu, level with the CS / EN group beside it.
 const iconButton =
-  'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-ring grid size-9 shrink-0 place-items-center rounded-lg border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none [&>svg]:size-4';
+  'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-ring grid size-9 shrink-0 place-items-center rounded-lg border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none [&>svg]:size-4 max-sm:size-11';

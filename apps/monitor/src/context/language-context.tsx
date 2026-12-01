@@ -920,6 +920,19 @@ const translations: Record<string, { cs: string; en: string }> = {
   'uaudit.password_changed': { cs: 'Heslo změněno', en: 'Password changed' },
   'uaudit.profile_updated': { cs: 'Profil upraven', en: 'Profile updated' },
   'uaudit.oauth_unlinked': { cs: 'OAuth odpojen', en: 'OAuth unlinked' },
+  'reauth.title': { cs: 'Potvrďte heslo', en: 'Confirm your password' },
+  'reauth.body': {
+    cs: 'Tahle změna se týká přístupu k účtu nebo k datům. Heslo pak platí 10 minut i pro další takové změny.',
+    en: 'This change concerns access to the account or the data. The password then covers such changes for 10 minutes.',
+  },
+  'reauth.label': { cs: 'Vaše heslo', en: 'Your password' },
+  'reauth.submit': { cs: 'Potvrdit', en: 'Confirm' },
+  'reauth.wrong': { cs: 'Nesprávné heslo.', en: 'Wrong password.' },
+  'reauth.failed': { cs: 'Heslo se nepodařilo ověřit.', en: 'The password could not be checked.' },
+  'reauth.optional_hint': {
+    cs: 'Pole můžete nechat prázdné. Když bude heslo potřeba, aplikace se na něj zeptá.',
+    en: 'You can leave this empty. If the password is needed, the app will ask for it.',
+  },
   'uaudit.filter_aria': { cs: 'Filtr záznamů', en: 'Filter entries' },
   'uaudit.filter_all': { cs: 'Vše', en: 'All' },
   'uaudit.filter_security': { cs: 'Přihlášení a zabezpečení', en: 'Sign-ins & security' },
@@ -2394,6 +2407,15 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'corr.show_all': { cs: 'Zobrazit všechny', en: 'Show all' },
   'asset.more_metrics': { cs: 'Další měřené metriky ({count})', en: 'Other measured metrics ({count})' },
+  // The alert strip's toggle and the one-line summaries it shows folded.
+  'alert_strip.details': { cs: 'Podrobnosti', en: 'Details' },
+  'alert_strip.hide': { cs: 'Skrýt', en: 'Hide' },
+  'collector.never_short': { cs: 'Cron se nikdy nepřihlásil.', en: 'Cron never reported in.' },
+  'collector.stale_short': { cs: 'Poslední běh cronu před {minutes} min.', en: 'Cron last ran {minutes} min ago.' },
+  'sitehealth.self_off_short': {
+    cs: 'V nastavení chybí adresa webu (site_url).',
+    en: 'The site address (site_url) is missing in the settings.',
+  },
   'collector.heading': { cs: 'Sběr dat neběží', en: 'Data collection is not running' },
   'collector.probe_failed': { cs: 'Kontrola sběru dat se nepovedla', en: 'The data collection check failed' },
   'avail.title': { cs: 'Dostupnost', en: 'Availability' },
@@ -2460,8 +2482,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   'settings.redetect_location': { cs: 'Zjistit lokalitu znovu', en: 'Detect the location again' },
   'infra.clear_history': { cs: 'Smazat historii měření', en: 'Erase the measured history' },
   'infra.clear_history_hint': {
-    cs: 'Smaže všechna měření, logy i denní agregace tohohle monitoru. Nevratné. Pro potvrzení opište přesný název monitoru.',
-    en: 'Erases every measurement, log row and daily aggregate of this monitor. Irreversible. Type the exact monitor name to confirm.',
+    cs: 'Smaže všechna měření, logy i denní agregace tohohle monitoru. Incidenty, anotace, odběry a záznamy odeslaných zpráv a vzdálených akcí zůstanou. Nevratné. Pro potvrzení opište přesný název monitoru.',
+    en: 'Erases every measurement, log row and daily aggregate of this monitor. Incidents, annotations, subscriptions and the records of messages sent and remote actions run stay. Irreversible. Type the exact monitor name to confirm.',
   },
   'infra.clear_history_done': { cs: 'Historie smazána.', en: 'History erased.' },
   'maint.cancel_plan': { cs: 'Zrušit naplánovanou údržbu', en: 'Cancel scheduled maintenance' },
@@ -3160,7 +3182,10 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Odezva směrem do internetu měřená z routeru.',
     en: 'Latency towards the internet, measured from the router.',
   },
-  'help.wan_latency_ms_how': { cs: 'Ping na bránu poskytovatele.', en: 'A ping to the provider gateway.' },
+  'help.wan_latency_ms_how': {
+    cs: 'Ping přes WAN na bránu poskytovatele; když brána na ping neodpovídá, na 1.1.1.1.',
+    en: "A ping over the WAN to the provider's gateway, or to 1.1.1.1 when the gateway does not answer pings.",
+  },
   'help.wan_latency_ms_caveat': {
     cs: 'Měří se z routeru, takže vylučuje vaši domácí síť - je to jiná hodnota než odezva služby z internetu.',
     en: 'Measured from the router, so it excludes your home network. A different figure from the service latency measured over the internet.',
@@ -3358,6 +3383,11 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Profil změnil přepínač SMS nebo WhatsApp. Zaškrtnutí mohou ukazovat stav před touto změnou; po uložení odběrů se načtou znovu.',
     en: 'The profile changed the SMS or WhatsApp switch. The boxes may show the state before that change; they reload after you save the subscriptions.',
   },
+  // R100: the profile's SMS switch is the account's master switch.
+  'settings.subs_sms_off': {
+    cs: 'SMS máte v profilu vypnuté: nepřijde žádná, ať je tu u monitoru zaškrtnutá jakkoli.',
+    en: 'SMS is switched off in your profile: none arrives, however a monitor is ticked here.',
+  },
   'settings.subs_reload_error': {
     cs: 'Odběry se po změně profilu nepodařilo znovu načíst; zaškrtnutí mohou ukazovat stav před ní.',
     en: 'The subscriptions could not be reloaded after the profile change; the boxes may show the state before it.',
@@ -3379,6 +3409,11 @@ const translations: Record<string, { cs: string; en: string }> = {
   'settings.branding_title': { cs: 'Vlastní branding (Custom Branding)', en: 'Custom Branding' },
   'settings.logo_url_label': { cs: 'Adresa loga (Logo URL)', en: 'Logo Address (Logo URL)' },
   'settings.accent_color_label': { cs: 'Akcentová barva (Hex Color)', en: 'Accent Color (Hex Color)' },
+  // R119: the colour is applied, fitted to each theme (lib/accent-color.ts).
+  'settings.accent_color_hint': {
+    cs: 'Barva tlačítek a zvýraznění v /app i na veřejné stránce. Příliš světlou barvu aplikace ztmaví, aby bílý text na ní zůstal čitelný (WCAG AA). Prázdné pole nechá barvu designu.',
+    en: 'The colour of buttons and highlights in /app and on the public page. A colour too light is darkened so white text on it stays legible (WCAG AA). Leave it empty for the design colour.',
+  },
   'settings.nav_links_label': { cs: 'Vlastní odkazy v menu (JSON formát)', en: 'Custom Menu Links (JSON format)' },
   'settings.nav_links_hint': {
     cs: 'Zadejte pole objektů: [{"name": "Nápověda", "url": "..."}]',
@@ -3439,6 +3474,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   'collection.kind_ingest_dropped': { cs: 'Ukládání hlášení', en: 'Report ingest' },
   'collection.kind_reports_missing': { cs: 'Minutová hlášení', en: 'Minute reports' },
   'collection.kind_report_unreadable': { cs: 'Formát hlášení', en: 'Report format' },
+  'collection.kind_collector_stuck': { cs: 'Zaseknutý příkaz', en: 'Stuck command' },
+  'collection.kind_collector_timeout': { cs: 'Nedoběhlý sběr', en: 'Collector timeout' },
 
   // Service Discovery
   'discovery.title': { cs: 'Objevené služby', en: 'Discovered Services' },
@@ -3534,7 +3571,7 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Spojení běží, ale sílu signálu router nehlásí — modem ji nevystavuje ani přes ModemManager, ani přes HTTP API na své bráně. U modemu v mPCIe slotu pomůže doinstalovat balíček modemmanager nebo uqmi; modem připojený jako ethernet (HiLink) tudy signál nedá.',
     en: 'The link is up but the router reports no signal strength — the modem exposes it neither through ModemManager nor through an HTTP API on its gateway. For a modem in an mPCIe slot, installing modemmanager or uqmi helps; an ethernet-attached (HiLink) modem will not deliver signal that way.',
   },
-  'rsvc.wan_latency': { cs: 'Odezva k bráně', en: 'Gateway latency' },
+  'rsvc.wan_latency': { cs: 'Odezva WAN', en: 'WAN latency' },
   'rsvc.mwan3': { cs: 'Multi-WAN (mwan3)', en: 'Multi-WAN (mwan3)' },
   'rsvc.bandwidth': { cs: 'Šířka pásma', en: 'Bandwidth' },
   'rsvc.wan_no_internet': { cs: 'Nahoře, ale bez internetu', en: 'Up, but no internet' },
@@ -4092,8 +4129,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   'net.dhcp_reservations': { cs: 'Rezervace', en: 'Reservations' },
   'net.dns_encryption': { cs: 'Šifrování', en: 'Encryption' },
   'net.dns_servers': { cs: 'Servery', en: 'Servers' },
-  'net.dns_queries': { cs: 'Dotazy', en: 'Queries' },
-  'net.dns_cache': { cs: 'Cache hit rate', en: 'Cache hit rate' },
+  'net.dns_queries': { cs: 'Dotazy od startu dnsmasq', en: 'Queries since dnsmasq started' },
+  'net.dns_cache': { cs: 'Cache hit rate od startu', en: 'Cache hit rate since start' },
   'net.fw_title': { cs: 'Firewall & Conntrack', en: 'Firewall & Conntrack' },
   'net.fw_accepted': { cs: 'Přijato paketů', en: 'Packets accepted' },
   'net.fw_dropped': { cs: 'Zahozeno', en: 'Dropped' },
@@ -4276,12 +4313,12 @@ const translations: Record<string, { cs: string; en: string }> = {
   // Audit Log
 
   'infra.service_profiles_title': {
-    cs: 'Zobrazované sekce dashboardu (Service Profiles):',
-    en: 'Displayed Dashboard Sections (Service Profiles):',
+    cs: 'Oblasti tipů a zjištění (Service Profiles):',
+    en: 'Areas of Tips and Findings (Service Profiles):',
   },
   'infra.service_profiles_desc': {
-    cs: 'Řídí, které sekce ukáže veřejná stránka index.php a pro které oblasti se počítají tipy a zjištění. Rozložení stránek v /app nemění. Doporučené položky jsou zapnuty.',
-    en: 'Sets which sections the public index.php page shows and which areas the tips and findings cover. It does not change the layout of /app. Recommended items are on.',
+    cs: 'Řídí, pro které oblasti se počítají tipy a zjištění. Rozložení stránek v /app nemění. Doporučené položky jsou zapnuty.',
+    en: 'Sets which areas the tips and findings cover. It does not change the layout of /app. Recommended items are on.',
   },
   'infra.body_keyword_placeholder': { cs: 'Např. Blood Kings', en: 'e.g. Blood Kings' },
   'infra.last_report': { cs: 'Poslední report:', en: 'Last report:' },
@@ -4977,6 +5014,9 @@ const translations: Record<string, { cs: string; en: string }> = {
   'asset.maintenance_scheduled': { cs: 'Údržba od {from}', en: 'Maintenance from {from}' },
   'asset.maintenance_scheduled_bare': { cs: 'Naplánovaná údržba', en: 'Scheduled maintenance' },
   'asset.health_caption': { cs: 'Zdraví: {name}', en: 'Health: {name}' },
+  'asset.score_summary': { cs: 'Co ubírá body: {count} · {worst}', en: 'Points off: {count} · {worst}' },
+  'asset.score_summary_none': { cs: 'Nic body neubírá.', en: 'Nothing takes points off.' },
+  'public.health_summary': { cs: 'Co ubírá body: {count} · {worst}', en: 'Points off: {count} · {worst}' },
   'asset.health_failed': {
     cs: 'Skóre zdraví se nepodařilo zjistit.',
     en: 'The health score could not be determined.',
@@ -5061,8 +5101,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The check of the site’s own API is not running',
   },
   'sitehealth.self_off_body': {
-    cs: 'V nastavení chybí adresa webu (site_url), takže cron neví, kde veřejné API číst. Když přestane odpovídat, nikdo se to nedozví.',
-    en: 'The site URL (site_url) is not set, so the cron does not know where to read the public API. If it stops answering, nobody will hear about it.',
+    cs: 'V nastavení chybí adresa webu (site_url), takže cron neví, kde veřejné API číst. Když přestane odpovídat, nikdo se to nedozví. Bez ní také odběratelé veřejné stránky nedostanou žádné upozornění, protože odkazy v něm by vedly na localhost.',
+    en: "The site URL (site_url) is not set, so the cron does not know where to read the public API. If it stops answering, nobody will hear about it. Without it the public page's subscribers get no notices either, because their links would lead to localhost.",
   },
   'sitehealth.self_failed_title': {
     cs: 'Samokontrola webu selhala',

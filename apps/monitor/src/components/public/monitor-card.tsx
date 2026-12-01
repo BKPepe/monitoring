@@ -134,9 +134,12 @@ export function PublicMonitorCard({
               {/* The detail lives in the app, which needs a login and shows a user only
                   the monitors assigned to them - an anonymous visitor gets the name alone. */}
               {signedIn ? (
+                // The name in the text colour, a link by its underline on hover
+                // and the row's chevron: in the accent red every healthy
+                // service read as an error (as in the findings list).
                 <Link
                   to={`/infrastructure/${monitor.id}`}
-                  className="text-link focus-visible:ring-ring min-w-0 truncate rounded-sm text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:outline-none"
+                  className="text-foreground focus-visible:ring-ring min-w-0 truncate rounded-sm text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:outline-none"
                   title={t('public.open_detail', 'Otevřít detail služby')}
                 >
                   {monitor.name}
@@ -203,7 +206,9 @@ export function PublicMonitorCard({
             components/sparkline.tsx); decoration beside the figure, so a
             phone, where it would squeeze the name, leaves it out. */}
         <span className="hidden w-24 shrink-0 md:block" aria-hidden="true">
-          <Sparkline points={samples.points} window={samples.window} tone="latency" unit="ms" />
+          {/* Neutral, as in every summary list: the latency's amber read as
+              the amber of a degraded service. The expanded row keeps it. */}
+          <Sparkline points={samples.points} window={samples.window} tone="neutral" unit="ms" />
         </span>
         <span className="flex shrink-0 items-center gap-3 text-right">
           <span
@@ -229,7 +234,7 @@ export function PublicMonitorCard({
               aria-expanded={open}
               aria-controls={open ? detailId : undefined}
               aria-label={t('public.toggle_detail', 'Rozbalit detail')}
-              className="text-muted-foreground hover:text-foreground hover:bg-raised focus-visible:ring-ring grid size-7 shrink-0 place-items-center rounded-md border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none"
+              className="text-muted-foreground hover:text-foreground hover:bg-raised focus-visible:ring-ring grid size-11 shrink-0 place-items-center rounded-md border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none sm:size-7"
             >
               <ChevronDown
                 aria-hidden="true"

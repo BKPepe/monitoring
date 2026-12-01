@@ -76,7 +76,10 @@ export function FilterPills<T extends string>({
             aria-pressed={active}
             onClick={() => onChange(option.value)}
             className={cn(
-              'focus-visible:ring-ring inline-flex shrink-0 items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset',
+              // 40 px tall on a phone. The row scrolls sideways there, so an
+              // invisible larger tap area would be clipped and the box itself
+              // has to grow.
+              'focus-visible:ring-ring inline-flex shrink-0 items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset max-sm:min-h-10',
               segmented ? 'rounded-md px-2.5 py-1' : 'rounded-full border px-3 py-1',
               // The pressed segment looks like the pressed range pill (one
               // look for one kind of control); a pressed chip takes the tint

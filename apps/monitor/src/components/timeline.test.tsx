@@ -84,6 +84,26 @@ describe('CollapsedTimeline (C-10)', () => {
     expect(screen.queryByText('Resolved')).toBeNull();
   });
 
+  it('návštěvník veřejné stránky vidí místo měření, kód metody jen administrace', () => {
+    const event: TimelineEvent = {
+      id: 7,
+      title: 'Výpadek služby',
+      detail: 'HTTP 503',
+      at: '',
+      severity: 'down',
+      method: 'HTTP',
+      location: 'Praha',
+    };
+    renderCs(<CollapsedTimeline visitor events={[event]} />);
+    expect(screen.getByText('Praha')).toBeTruthy();
+    expect(screen.queryByText('HTTP')).toBeNull();
+    expect(screen.queryByText(/Metoda/)).toBeNull();
+    cleanup();
+    renderCs(<CollapsedTimeline events={[event]} />);
+    expect(screen.getByText('HTTP')).toBeTruthy();
+    expect(screen.getByText('Praha')).toBeTruthy();
+  });
+
   it('s filtry otevře na změnách a rutinu ukáže až pod „Vše“', () => {
     const down: TimelineEvent = {
       id: 99,

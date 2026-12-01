@@ -104,7 +104,8 @@ export function ProcessTop({ monitorId }: { monitorId: number }) {
               aria-pressed={kind === k}
               onClick={() => setKind(k)}
               className={cn(
-                'focus-visible:ring-ring rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none',
+                // 40 px on a phone like the other segments.
+                'focus-visible:ring-ring rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none max-sm:min-h-10',
                 kind === k
                   ? 'bg-card text-foreground font-semibold shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'

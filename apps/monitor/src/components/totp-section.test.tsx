@@ -51,15 +51,16 @@ afterEach(() => {
 });
 
 describe('TotpSection: zapnutí 2FA', () => {
-  it('bez hesla nejde potvrdit, s heslem jde kód i heslo na server', async () => {
+  // An empty password is the server's to judge (R356): with a password from
+  // the last ten minutes it passes, otherwise the reauth dialog asks.
+  it('kód stačí k odeslání, a vyplněné heslo jde na server s ním', async () => {
     const confirms = stubFetch(() => json({ success: true, recoveryCodes: ['aaaaa-bbbbb'] }));
     const onChanged = vi.fn();
     const { code, password, submit } = await openSetup(onChanged);
 
     fireEvent.change(code, { target: { value: '123456' } });
-    expect(submit.disabled).toBe(true);
-    fireEvent.change(password, { target: { value: 'moje-heslo' } });
     expect(submit.disabled).toBe(false);
+    fireEvent.change(password, { target: { value: 'moje-heslo' } });
 
     fireEvent.click(submit);
     await screen.findByText('aaaaa-bbbbb');

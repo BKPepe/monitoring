@@ -50,6 +50,8 @@ $slug = trim((string)($_GET['page'] ?? ''));
 $page_title = null;
 $page_description = null;
 $monitor_ids = [];
+// A hidden page's feed is served to an admin only (below).
+$rss_private = false;
 
 if ($slug !== '') {
     try {
@@ -60,6 +62,7 @@ if ($slug !== '') {
         if (!$page || ((int)$page['is_public'] !== 1 && !$is_admin)) {
             bk_rss_not_found();
         }
+        $rss_private = (int)$page['is_public'] !== 1;
 
         $page_title = $page['title'];
         $page_description = $page['description'];
@@ -177,7 +180,11 @@ $items = array_slice($items, 0, BK_RSS_MAX_ITEMS);
 // --- Output ---------------------------------------------------------------
 header('Content-Type: application/rss+xml; charset=utf-8');
 // Readers poll often; five minutes is the compromise between freshness and load.
-header('Cache-Control: public, max-age=300');
+// A hidden page's feed (admins only) must not land in a shared cache.
+header($rss_private ? 'Cache-Control: private, max-age=300' : 'Cache-Control: public, max-age=300');
+if ($rss_private) {
+    header('Vary: Cookie');
+}
 
 $base = bk_rss_base_url();
 // The key is 'site_title', not 'site_name' - nobody ever stored anything under

@@ -8,21 +8,6 @@
  * suites can require this file without a database.
  */
 
-// CDN versions of frontend libraries - the ONLY place edited on upgrade.
-// apps/status/package.json mirrors the same numbers just for Dependabot (there
-// is no build step here, but Dependabot needs a manifest to even know the
-// version exists and can be tracked) - you will find them there too, but they
-// are not linked automatically, an upgrade must touch both places by hand.
-// ECharts is the only charting library in the whole app (index.php and the
-// Level 3 detail page) - Chart.js was removed so two libraries would not be
-// kept for the same job. A 6.x branch exists, but it is a major version with
-// possible breaking changes in both usage sites - deliberately kept at 5.5.1
-// until someone verifies it in a browser (no way to do that from here).
-define('BK_CDN_FONTAWESOME', 'https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@7.3.1/css/all.min.css');
-define('BK_CDN_FONTAWESOME_SRI', 'sha384-qrALq7+6jBOZIQsNnT6xGkMDru64qD6uTlDra39xrt2SoXl4pO3FX6Roz/RpR/BS');
-define('BK_CDN_ECHARTS', 'https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js');
-define('BK_CDN_ECHARTS_SRI', 'sha384-Mx5lkUEQPM1pOJCwFtUICyX45KNojXbkWdYhkKUKsbv391mavbfoAmONbzkgYPzR');
-
 /**
  * Configuration of the supported OAuth providers - one place for all 4,
  * instead of a separate copy of GitHub-specific logic for each. The scope is
@@ -255,48 +240,6 @@ function bk_oauth_finish(PDO $pdo, string $provider_key, string $oauth_id, ?int 
 }
 
 /**
- * Returns the HTML icon for a monitor type (+ the target for 'web', for the favicon).
- * Shared between index.php (public dashboard) and admin.php (monitor list),
- * so both places always show the same icon for the same type.
- */
-function monitor_type_icon(string $type, string $target = '', string $size = '1.1rem'): string {
-    switch ($type) {
-        case 'discord':
-            return '<svg width="18" height="18" viewBox="0 0 127.14 96.36" fill="#5865F2" style="vertical-align:middle;display:inline-block;" title="Discord"><path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2.05a75.52 75.52 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2.05a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.91-72.14zM42.45 65.69c-6.58 0-12-6.04-12-13.43s5.3-13.43 12-13.43c6.74 0 12.05 6.09 12 13.43 0 7.39-5.26 13.43-12 13.43zm42.24 0c-6.58 0-12-6.04-12-13.43s5.3-13.43 12-13.43c6.74 0 12.05 6.09 12 13.43 0 7.39-5.26 13.43-12 13.43z"/></svg>';
-        case 'minecraft':
-            return '<img src="https://www.google.com/s2/favicons?sz=32&domain=minecraft.net"
-                        width="16" height="16" style="border-radius:3px;vertical-align:middle;"
-                        onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline\'"
-                        title="Minecraft">
-                    <i class="fas fa-cubes" style="display:none;color:#5e8b4d;font-size:'.$size.';" title="Minecraft"></i>';
-        case 'teamspeak':
-            return '<i class="fas fa-headset" style="color:#5bb5e5;font-size:'.$size.';" title="TeamSpeak"></i>';
-        case 'vps':
-            return '<i class="fas fa-server" style="color:#a78bfa;font-size:'.$size.';" title="VPS"></i>';
-        case 'port':
-            return '<i class="fas fa-network-wired" style="color:#60a5fa;font-size:'.$size.';" title="Port"></i>';
-        case 'openwrt':
-            return '<i class="fas fa-wifi" style="color:#f39c12;font-size:'.$size.';" title="OpenWrt"></i>';
-        case 'web':
-        default:
-            // Extract domain for favicon lookup
-            $domain = '';
-            if ($target) {
-                $parsed = parse_url($target);
-                $domain = $parsed['host'] ?? $target;
-            }
-            if ($domain) {
-                return '<img src="https://www.google.com/s2/favicons?sz=32&domain='.htmlspecialchars($domain).'"
-                            width="16" height="16" style="border-radius:3px;vertical-align:middle;"
-                            onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline\'"
-                            title="'.htmlspecialchars($domain).'">
-                        <i class="fas fa-globe" style="display:none;color:#34d399;font-size:'.$size.';" title="Web"></i>';
-            }
-            return '<i class="fas fa-globe" style="color:#34d399;font-size:'.$size.';" title="Web"></i>';
-    }
-}
-
-/**
  * Maps agent_type -> agent file on the server. The single place both
  * consumers (the update check in agent_api.php and the version display on
  * the dashboard) share, so no hardcoded list repeats anywhere.
@@ -345,339 +288,10 @@ function bk_get_agent_latest_version($agent_type) {
 }
 
 /**
- * Formats uptime seconds with Czech grammar
- */
-function format_uptime_cz($seconds) {
-    if (!$seconds || $seconds <= 0) return 'N/A';
-    
-    $days = floor($seconds / 86400);
-    $seconds %= 86400;
-    $hours = floor($seconds / 3600);
-    $seconds %= 3600;
-    $minutes = floor($seconds / 60);
-    
-    $parts = [];
-    if ($days > 0) {
-        if ($days == 1) $parts[] = '1 den';
-        elseif ($days >= 2 && $days <= 4) $parts[] = $days . ' dny';
-        else $parts[] = $days . ' dní';
-    }
-    if ($hours > 0) {
-        if ($hours == 1) $parts[] = '1 hodina';
-        elseif ($hours >= 2 && $hours <= 4) $parts[] = $hours . ' hodiny';
-        else $parts[] = $hours . ' hodin';
-    }
-    if ($minutes > 0) {
-        if ($minutes == 1) $parts[] = '1 minuta';
-        elseif ($minutes >= 2 && $minutes <= 4) $parts[] = $minutes . ' minuty';
-        else $parts[] = $minutes . ' minut';
-    }
-    
-    if (empty($parts)) {
-        return 'méně než minuta';
-    }
-    
-    return implode(', ', $parts);
-}
-
-/**
- * Renders the grid and details from the VPS agent (CPU, RAM, Disk, Uptime, SMART, Ports)
- */
-function render_vps_agent_details($details, $monitor = null) {
-    if (!isset($details['cpu'])) return '';
-    
-    $cpu = floatval($details['cpu']);
-    $ram = floatval($details['ram']);
-    $hdd = floatval($details['hdd']);
-    
-    $cpu_color = ($cpu > 80) ? 'red' : (($cpu > 50) ? 'yellow' : 'green');
-    $ram_color = ($ram > 85) ? 'red' : (($ram > 60) ? 'yellow' : 'green');
-    $hdd_color = ($hdd > 90) ? 'red' : (($hdd > 70) ? 'yellow' : 'green');
-    
-    // Admin-only bits (agent update offers, setup hints) need the admin role.
-    // What runs on the machine - processes, ports, discovered services - needs
-    // access to this monitor. The legacy page used to show both to any visitor.
-    $is_admin = function_exists('bk_viewer') && bk_viewer()['is_admin'];
-    $can_view = $monitor !== null && isset($GLOBALS['pdo']) && $GLOBALS['pdo'] instanceof PDO
-        && bk_can_view_monitor($GLOBALS['pdo'], (int)($monitor['id'] ?? 0));
-    
-    ob_start();
-    ?>
-    <div style="display: flex; flex-direction: column; gap: 0.85rem; margin-top: 0.5rem;">
-        <div>
-            <div style="display: flex; justify-content: space-between; font-size: 0.78rem; margin-bottom: 0.25rem;">
-                <span style="color: var(--text-secondary);">Zatížení CPU</span>
-                <strong style="color: var(--text-primary);" class="stat-val"><?php echo $cpu; ?>%</strong>
-            </div>
-            <div class="chart-bar-container" style="height: 6px;">
-                <div class="chart-bar-fill <?php echo $cpu_color; ?>" style="width: <?php echo $cpu; ?>%"></div>
-            </div>
-        </div>
-        <div>
-            <?php
-            $ram_detail_str = '';
-            // used always travels with total; without it "0 MB / X MB" would be invented.
-            if (!empty($details['ram_total_mb']) && isset($details['ram_used_mb'])) {
-                $tot_mb = (int)$details['ram_total_mb'];
-                $used_mb = (int)$details['ram_used_mb'];
-                $avail_mb = (int)($details['ram_available_mb'] ?? max(0, $tot_mb - $used_mb));
-                if ($tot_mb >= 1024) {
-                    $tot_fmt = round($tot_mb / 1024, 1) . ' GB';
-                    $used_fmt = round($used_mb / 1024, 1) . ' GB';
-                    $avail_fmt = round($avail_mb / 1024, 1) . ' GB';
-                } else {
-                    $tot_fmt = $tot_mb . ' MB';
-                    $used_fmt = $used_mb . ' MB';
-                    $avail_fmt = $avail_mb . ' MB';
-                }
-                $ram_detail_str = " ({$used_fmt} / {$tot_fmt} — volné: {$avail_fmt})";
-            }
-            ?>
-            <div style="display: flex; justify-content: space-between; font-size: 0.78rem; margin-bottom: 0.25rem;">
-                <span style="color: var(--text-secondary);">Physical Memory Usage</span>
-                <strong style="color: var(--text-primary);" class="stat-val"><?php echo $ram; ?>%<?php echo htmlspecialchars($ram_detail_str); ?></strong>
-            </div>
-            <div class="chart-bar-container" style="height: 6px;">
-                <div class="chart-bar-fill <?php echo $ram_color; ?>" style="width: <?php echo $ram; ?>%"></div>
-            </div>
-        </div>
-        <div>
-            <div style="display: flex; justify-content: space-between; font-size: 0.78rem; margin-bottom: 0.25rem;">
-                <span style="color: var(--text-secondary);">Disk (HDD Usage)</span>
-                <strong style="color: var(--text-primary);" class="stat-val"><?php echo $hdd; ?>%</strong>
-            </div>
-            <div class="chart-bar-container" style="height: 6px;">
-                <div class="chart-bar-fill <?php echo $hdd_color; ?>" style="width: <?php echo $hdd; ?>%"></div>
-            </div>
-        </div>
-    </div>
-    
-    <?php if (isset($details['uptime']) || isset($details['smart']) || isset($details['ports']) || isset($details['version']) || isset($details['os']) || isset($details['hostname']) || isset($details['iowait'])): ?>
-        <div style="margin-top: 0.85rem; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 0.85rem; font-size: 0.78rem; display: flex; flex-direction: column; gap: 0.45rem;">
-            <?php if (isset($details['version'])):
-                $v_reported = trim($details['version']);
-                // The right "latest" number depends on WHICH agent reports
-                // (the VPS Python/Bash/PowerShell and OpenWrt agents have their
-                // own independent versioning) - see bk_get_agent_latest_version().
-                $latest_v = bk_get_agent_latest_version($details['agent_type'] ?? '');
-                $has_update = $latest_v !== null && version_compare($v_reported, $latest_v, '<');
-            ?>
-                <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <span style="color: var(--text-muted);">Verze agenta:</span>
-                    <div>
-                        <strong style="color: var(--text-primary);"><?php echo htmlspecialchars($v_reported); ?></strong>
-                        <?php if ($has_update && $is_admin): ?>
-                            <span style="background: rgba(243, 156, 18, 0.15); border: 1px solid rgba(243, 156, 18, 0.25); color: #f39c12; padding: 0.05rem 0.35rem; border-radius: 4px; font-size: 0.65rem; margin-left: 0.35rem;" title="Nová verze <?php echo $latest_v; ?> je k dispozici. Stáhněte nový agent skript ze sekce návodu níže."><i class="fas fa-arrow-up"></i> Aktualizace</span>
-                        <?php endif; ?>
-                    </div>
-                </div>
-            <?php endif; ?>
-            <?php if (isset($details['os'])): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Operační systém:</span>
-                    <strong style="color: var(--text-primary);"><?php echo htmlspecialchars($details['os']); ?></strong>
-                </div>
-            <?php endif; ?>
-            <?php if (!empty($details['hostname'])): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Hostname:</span>
-                    <strong style="color: var(--text-primary);"><?php echo htmlspecialchars($details['hostname']); ?></strong>
-                </div>
-            <?php endif; ?>
-            <?php if (!empty($details['kernel'])): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Kernel:</span>
-                    <strong style="color: var(--text-primary);"><?php echo htmlspecialchars($details['kernel']); ?></strong>
-                </div>
-            <?php endif; ?>
-            <?php if (!empty($details['timezone'])): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Časové pásmo:</span>
-                    <strong style="color: var(--text-primary);"><?php echo htmlspecialchars($details['timezone']); ?></strong>
-                </div>
-            <?php endif; ?>
-            <?php if (!empty($details['cloud_provider']) || !empty($details['virtualization'])): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Poskytovatel / virtualizace:</span>
-                    <strong style="color: var(--text-primary);">
-                        <?php echo htmlspecialchars($details['cloud_provider'] ?? '?'); ?><?php if (!empty($details['virtualization'])): ?> (<?php echo htmlspecialchars($details['virtualization']); ?>)<?php endif; ?>
-                    </strong>
-                </div>
-            <?php endif; ?>
-            <?php if (!empty($details['reboot_required'])): ?>
-                <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <span style="color: var(--text-muted);">Systém:</span>
-                    <span style="background: rgba(243, 156, 18, 0.15); border: 1px solid rgba(243, 156, 18, 0.25); color: #f39c12; padding: 0.1rem 0.4rem; border-radius: 4px; font-size: 0.68rem; font-weight: bold;"><i class="fas fa-power-off"></i> Vyžaduje restart</span>
-                </div>
-            <?php endif; ?>
-            <?php if (isset($details['iowait']) && $details['iowait'] !== null): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">IO Wait:</span>
-                    <strong style="color: <?php echo $details['iowait'] > 20 ? 'var(--color-red)' : (($details['iowait'] > 10) ? 'var(--color-yellow)' : 'var(--text-primary)'); ?>;"><?php echo $details['iowait']; ?>%</strong>
-                </div>
-            <?php endif; ?>
-            <?php if (isset($details['inode_usage']) && $details['inode_usage'] !== null): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Zaplnění inodů:</span>
-                    <strong style="color: <?php echo $details['inode_usage'] > 90 ? 'var(--color-red)' : (($details['inode_usage'] > 70) ? 'var(--color-yellow)' : 'var(--text-primary)'); ?>;"><?php echo $details['inode_usage']; ?>%</strong>
-                </div>
-            <?php endif; ?>
-            <?php if (isset($details['btrfs_errors']) && $details['btrfs_errors'] !== null): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Chyby Btrfs:</span>
-                    <strong style="color: <?php echo $details['btrfs_errors'] > 0 ? 'var(--color-red)' : 'var(--color-green)'; ?>;"><?php echo (int)$details['btrfs_errors'] > 0 ? (int)$details['btrfs_errors'] : 'OK'; ?></strong>
-                </div>
-            <?php endif; ?>
-            <?php if (isset($details['zombie_count']) && $details['zombie_count'] !== null): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Zombie procesy:</span>
-                    <strong style="color: <?php echo $details['zombie_count'] > 5 ? 'var(--color-red)' : 'var(--text-primary)'; ?>;"><?php echo (int)$details['zombie_count']; ?></strong>
-                </div>
-            <?php endif; ?>
-            <?php if (isset($details['fork_rate']) && $details['fork_rate'] !== null): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Nové procesy (od posl. kontroly):</span>
-                    <strong style="color: var(--text-primary);"><?php echo (int)$details['fork_rate']; ?></strong>
-                </div>
-            <?php endif; ?>
-            <?php if (isset($details['temperature']) && $details['temperature'] !== null): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Teplota:</span>
-                    <strong style="color: <?php echo $details['temperature'] > 80 ? 'var(--color-red)' : (($details['temperature'] > 65) ? 'var(--color-yellow)' : 'var(--text-primary)'); ?>;"><?php echo $details['temperature']; ?>°C</strong>
-                </div>
-            <?php endif; ?>
-            <?php if (isset($details['uptime'])): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Uptime serveru:</span>
-                    <strong style="color: var(--text-primary);"><?php echo format_uptime_cz($details['uptime']); ?></strong>
-                </div>
-            <?php endif; ?>
-            <?php if (isset($details['smart'])): 
-                $smart_val = $details['smart'];
-                $smart_missing = bk_smart_is_missing($smart_val);
-                if (!$smart_missing):
-                    $smart_color = (strpos($smart_val, 'WARNING') !== false) ? 'var(--color-red)' : 'var(--color-green)';
-            ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Stav disků (SMART):</span>
-                    <strong style="color: <?php echo $smart_color; ?>;"><?php echo htmlspecialchars($smart_val); ?></strong>
-                </div>
-            <?php elseif ($is_admin): ?>
-                <div style="display: flex; justify-content: space-between;">
-                    <span style="color: var(--text-muted);">Stav disků (SMART):</span>
-                    <strong style="color: var(--color-red);" title="Doporučujeme nainstalovat balíček 'smartmontools' (smartctl) na VPS pro monitorování zdraví disků.">N/A (smartctl chybí)</strong>
-                </div>
-            <?php endif; ?>
-            <?php endif; ?>
-            
-            <?php 
-            if ($monitor && $can_view):
-                $monitored_str = $monitor['monitored_processes'] ?? '';
-                if (!empty($monitored_str)):
-                    $monitored_arr = array_filter(array_map('trim', explode(',', $monitored_str)));
-                    $missing_arr = $details['missing_processes'] ?? [];
-            ?>
-                <div style="margin-top: 0.25rem; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 0.45rem;">
-                    <span style="color: var(--text-muted); display: block; margin-bottom: 0.25rem;">Sledované procesy:</span>
-                    <div style="display: flex; flex-wrap: wrap; gap: 0.35rem;">
-                        <?php foreach ($monitored_arr as $proc): 
-                            $is_missing = in_array($proc, $missing_arr);
-                            $badge_bg = $is_missing ? 'rgba(193,18,31,0.1)' : 'rgba(30,199,115,0.1)';
-                            $badge_border = $is_missing ? 'rgba(193,18,31,0.2)' : 'rgba(30,199,115,0.2)';
-                            $badge_color = $is_missing ? 'var(--color-red)' : 'var(--color-green)';
-                            $badge_icon = $is_missing ? 'fa-times-circle' : 'fa-check-circle';
-                        ?>
-                            <span style="background: <?php echo $badge_bg; ?>; border: 1px solid <?php echo $badge_border; ?>; color: <?php echo $badge_color; ?>; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.68rem; display: inline-flex; align-items: center; gap: 0.25rem; font-weight: bold;" title="<?php echo $is_missing ? 'Proces neběží!' : 'Proces je aktivní'; ?>">
-                                <i class="fas <?php echo $badge_icon; ?>"></i> <?php echo htmlspecialchars($proc); ?>
-                            </span>
-                        <?php endforeach; ?>
-                    </div>
-                </div>
-            <?php endif; ?>
-            <?php endif; ?>
-            
-            <?php if ($can_view && $monitor && $monitor['type'] === 'vps' && !empty($details['ports'])): 
-                // Ports may arrive as an array or a comma-separated string
-                $ports_arr = is_array($details['ports']) ? $details['ports'] : array_filter(array_map('trim', explode(',', $details['ports'])));
-            ?>
-                <div style="margin-top: 0.25rem; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 0.45rem;">
-                    <span style="color: var(--text-muted); display: block; margin-bottom: 0.25rem;">Aktivní porty serveru:</span>
-                    <div style="display: flex; flex-wrap: wrap; gap: 0.35rem;">
-                        <?php foreach ($ports_arr as $p): ?>
-                            <span style="background: rgba(30,199,115,0.1); border: 1px solid rgba(30,199,115,0.2); color: var(--color-green); padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.68rem; font-family: monospace; font-weight: bold;"><?php echo htmlspecialchars($p); ?></span>
-                        <?php endforeach; ?>
-                    </div>
-                </div>
-            <?php endif; ?>
-
-            <?php if ($can_view && !empty($details['discovered_services']) && is_array($details['discovered_services'])): ?>
-                <div style="margin-top: 0.25rem; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 0.45rem;">
-                    <span style="color: var(--text-muted); display: block; margin-bottom: 0.35rem;"><?php echo htmlspecialchars(t('agent_discovered_services')); ?></span>
-                    <div style="display: flex; flex-direction: column; gap: 0.3rem;">
-                        <?php foreach ($details['discovered_services'] as $svc):
-                            $svc_conf = (int)($svc['confidence'] ?? 0);
-                            $svc_color = $svc_conf >= 70 ? 'var(--color-green)' : ($svc_conf >= 40 ? 'var(--color-yellow)' : 'var(--text-secondary)');
-                            $svc_bg = $svc_conf >= 70 ? 'rgba(30,199,115,0.1)' : ($svc_conf >= 40 ? 'rgba(243,156,18,0.1)' : 'rgba(148,163,184,0.08)');
-                            $svc_border = $svc_conf >= 70 ? 'rgba(30,199,115,0.2)' : ($svc_conf >= 40 ? 'rgba(243,156,18,0.2)' : 'rgba(148,163,184,0.15)');
-                            $svc_evidence = $svc['evidence'] ?? [];
-                            $svc_missing = $svc['missing'] ?? [];
-                            $svc_title = implode(', ', $svc_evidence);
-                            if (!empty($svc_missing)) $svc_title .= ' | ' . t('agent_svc_missing') . ': ' . implode(', ', $svc_missing);
-                        ?>
-                            <div style="display: flex; justify-content: space-between; align-items: center; background: <?php echo $svc_bg; ?>; border: 1px solid <?php echo $svc_border; ?>; padding: 0.25rem 0.5rem; border-radius: 5px;" title="<?php echo htmlspecialchars($svc_title); ?>">
-                                <span style="font-size: 0.72rem; color: var(--text-primary); font-weight: 600;">
-                                    <i class="fas fa-cube" style="color: <?php echo $svc_color; ?>; margin-right: 0.3rem;"></i><?php echo htmlspecialchars($svc['name'] ?? '?'); ?>
-                                    <?php if (!empty($svc['port'])): ?><span style="color: var(--text-muted); font-weight: normal; font-family: monospace; font-size: 0.65rem; margin-left: 0.3rem;">:<?php echo (int)$svc['port']; ?></span><?php endif; ?>
-                                </span>
-                                <span style="font-size: 0.65rem; font-weight: bold; color: <?php echo $svc_color; ?>;"><?php echo $svc_conf; ?>%</span>
-                            </div>
-                        <?php endforeach; ?>
-                    </div>
-                </div>
-            <?php endif; ?>
-
-            <?php if ($can_view && (!empty($details['top_cpu_processes']) || !empty($details['top_ram_processes']))): ?>
-                <div style="margin-top: 0.25rem; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 0.45rem; display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
-                    <?php if (!empty($details['top_cpu_processes'])): ?>
-                        <div>
-                            <span style="color: var(--text-muted); display: block; margin-bottom: 0.25rem;">TOP CPU procesy:</span>
-                            <div style="display: flex; flex-direction: column; gap: 0.2rem;">
-                                <?php foreach ($details['top_cpu_processes'] as $tp): ?>
-                                    <div style="display: flex; justify-content: space-between; font-size: 0.7rem;">
-                                        <span style="color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><?php echo htmlspecialchars($tp['name'] ?? '?'); ?></span>
-                                        <strong style="color: var(--text-primary); margin-left: 0.5rem; white-space: nowrap;"><?php echo bk_num($tp['cpu'] ?? null, ' %', 1); ?></strong>
-                                    </div>
-                                <?php endforeach; ?>
-                            </div>
-                        </div>
-                    <?php endif; ?>
-                    <?php if (!empty($details['top_ram_processes'])): ?>
-                        <div>
-                            <span style="color: var(--text-muted); display: block; margin-bottom: 0.25rem;">TOP RAM procesy:</span>
-                            <div style="display: flex; flex-direction: column; gap: 0.2rem;">
-                                <?php foreach ($details['top_ram_processes'] as $tp): ?>
-                                    <div style="display: flex; justify-content: space-between; font-size: 0.7rem;">
-                                        <span style="color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><?php echo htmlspecialchars($tp['name'] ?? '?'); ?></span>
-                                        <strong style="color: var(--text-primary); margin-left: 0.5rem; white-space: nowrap;"><?php echo bk_num($tp['ram_mb'] ?? null, ' MB', 1); ?></strong>
-                                    </div>
-                                <?php endforeach; ?>
-                            </div>
-                        </div>
-                    <?php endif; ?>
-                </div>
-            <?php endif; ?>
-        </div>
-    <?php endif; ?>
-    <?php
-    return ob_get_clean();
-}
-
-/**
  * Knowledge layer - returns tips explaining what a currently exceeded
  * threshold on a metric means. Invents no new thresholds - every rule
  * mirrors a threshold that already drives red/yellow elsewhere in the code
- * (render_vps_agent_details() above, the SSL card and check pipeline in index.php,
- * the status fields from build_teamspeak_health_areas()). Tips inherit visibility
+ * (the SSL check pipeline, the status fields from build_teamspeak_health_areas()). Tips inherit visibility
  * from the metric they explain (see $enabled_metrics) - they cannot be disabled
  * separately, because a tip without its metric would make no sense.
  *
@@ -864,24 +478,6 @@ function bk_agent_bool(array $data, string $key): ?bool {
         }
     }
     return null;
-}
-
-/**
- * Whether a SMART string from an agent means "not measured" rather than a
- * verdict. The agents phrase it several ways - "N/A", "N/A (smartctl chybí)",
- * "N/A (SMART nedostupné pro /dev/sda)", "N/A (Storage modul neni k
- * dispozici)" - and the legacy pages matched two of them by hand and painted
- * the rest green: a missing measurement shown as a healthy disk.
- */
-function bk_smart_is_missing($value): bool {
-    $v = trim((string)$value);
-    if ($v === '') {
-        return true;
-    }
-    if (stripos($v, 'N/A') === 0) {
-        return true;
-    }
-    return (bool)preg_match('~chyb|missing|nedostupn|unavail~iu', $v);
 }
 
 function bk_agent_str(array $data, string $key, int $max = 255): ?string {
@@ -3231,12 +2827,6 @@ function bk_monitor_has_reported(array $monitor, array $details): bool {
     return !empty($monitor['last_checked']) || !empty($details['agent_last_seen']);
 }
 
-function bk_iface_has_errors(array $iface): bool {
-    $rx = isset($iface['rx_errors']) && is_numeric($iface['rx_errors']) ? (int)$iface['rx_errors'] : 0;
-    $tx = isset($iface['tx_errors']) && is_numeric($iface['tx_errors']) ? (int)$iface['tx_errors'] : 0;
-    return ($rx + $tx) > 0;
-}
-
 /**
  * Strips diacritics so a name can become a URL slug.
  *
@@ -3253,26 +2843,6 @@ function bk_slug_ascii(string $text): string {
         'ä'=>'a','ö'=>'o','ü'=>'u','ß'=>'ss','ł'=>'l','ą'=>'a','ę'=>'e','ś'=>'s','ć'=>'c','ź'=>'z','ż'=>'z',
     ];
     return strtolower(strtr($text, $map));
-}
-
-/**
- * A value as a JavaScript string argument inside an HTML attribute, e.g.
- * onclick="f(<?php echo bk_js_arg($x); ?>)". htmlspecialchars alone is not
- * enough there: the browser decodes &#039; back into a quote before the
- * script runs, so a name with an apostrophe broke out of the string.
- */
-function bk_js_arg($value): string {
-    return htmlspecialchars(
-        (string)json_encode((string)$value, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE),
-        ENT_QUOTES
-    );
-}
-
-function bk_num($value, string $unit = '', int $decimals = 0): string {
-    if ($value === null || $value === '' || !is_numeric($value)) {
-        return '—';
-    }
-    return number_format((float)$value, $decimals, ',', ' ') . $unit;
 }
 
 function bk_format_duration($minutes) {
@@ -3605,30 +3175,6 @@ function bk_get_knowledge_tips($monitor, $details, $check_stages, $status, $enab
 }
 
 /**
- * Renders the Knowledge tips panel (see bk_get_knowledge_tips()). Empty array
- * = empty string, no panel shows.
- */
-function render_knowledge_panel(array $tips) {
-    if (empty($tips)) return '';
-    ob_start();
-    ?>
-    <div class="knowledge-panel-section" style="margin-top: 1.5rem; width: 100%; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 1.25rem;">
-        <div class="detail-section-title"><?php echo htmlspecialchars(t('knowledge_panel_heading')); ?></div>
-        <div style="display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.6rem;">
-            <?php foreach ($tips as $tip): ?>
-                <?php $color = $tip['severity'] === 'critical' ? 'var(--color-red)' : 'var(--color-yellow)'; ?>
-                <div style="display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.8rem; line-height: 1.4; color: var(--text-secondary);">
-                    <i class="fas <?php echo htmlspecialchars($tip['icon']); ?>" style="color: <?php echo $color; ?>; margin-top: 0.15rem; flex-shrink: 0;"></i>
-                    <span><?php echo htmlspecialchars($tip['text']); ?></span>
-                </div>
-            <?php endforeach; ?>
-        </div>
-    </div>
-    <?php
-    return ob_get_clean();
-}
-
-/**
  * Shared math for Insights (Level 1 Forecasting) - splits a series sorted
  * by checked_at ASC into an older/newer half, compares the means and
  * returns the rate of change per day. Deterministic, no AI - the same
@@ -3836,32 +3382,6 @@ function bk_get_forecast_insights($pdo, $monitor) {
     }
 
     return $insights;
-}
-
-/**
- * Renders the Insights panel (see bk_get_forecast_insights()). Same shape
- * as render_knowledge_panel() - empty array = empty string.
- */
-function render_insights_panel(array $insights) {
-    if (empty($insights)) return '';
-    ob_start();
-    ?>
-    <div class="insights-panel-section" style="margin-top: 1.5rem; width: 100%; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 1.25rem;">
-        <div class="detail-section-title"><?php echo htmlspecialchars(t('insights_panel_heading')); ?></div>
-        <div style="display: flex; flex-direction: column; gap: 0.65rem; margin-top: 0.6rem;">
-            <?php foreach ($insights as $insight): ?>
-                <div style="display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.8rem; line-height: 1.4;">
-                    <i class="fas <?php echo htmlspecialchars($insight['icon']); ?>" style="color: <?php echo $insight['color']; ?>; margin-top: 0.15rem; flex-shrink: 0;"></i>
-                    <div>
-                        <div style="color: var(--text-secondary);"><?php echo htmlspecialchars($insight['text']); ?></div>
-                        <div style="color: var(--text-muted); font-size: 0.72rem; margin-top: 0.1rem;"><?php echo htmlspecialchars($insight['detail']); ?></div>
-                    </div>
-                </div>
-            <?php endforeach; ?>
-        </div>
-    </div>
-    <?php
-    return ob_get_clean();
 }
 
 /**
@@ -4880,102 +4400,6 @@ function bk_get_monitor_timeline($pdo, $monitor_id, $days = 30) {
 }
 
 /**
- * Asset-level Timeline - merges events from all monitors under the asset.
- * Each event additionally carries monitor_name to identify the source.
- */
-function bk_get_asset_timeline($pdo, $asset_id, $days = 30) {
-    $timeline = [];
-
-    // Fetch all the asset's monitors
-    $stmt = $pdo->prepare("SELECT id, name FROM monitors WHERE asset_id = ? AND archived_at IS NULL");
-    $stmt->execute([$asset_id]);
-    $monitors = $stmt->fetchAll();
-
-    if (empty($monitors)) {
-        return $timeline;
-    }
-
-    $monitor_ids = array_column($monitors, 'id');
-    $monitor_names = [];
-    foreach ($monitors as $m) {
-        $monitor_names[$m['id']] = $m['name'];
-    }
-    $placeholders = implode(',', array_fill(0, count($monitor_ids), '?'));
-
-    // Monitor events
-    try {
-        $stmt = $pdo->prepare("SELECT monitor_id, event_type, description, occurred_at FROM monitor_events WHERE monitor_id IN ($placeholders) AND occurred_at >= DATE_SUB(NOW(), INTERVAL ? DAY) ORDER BY occurred_at DESC");
-        $stmt->execute(array_merge($monitor_ids, [$days]));
-        foreach ($stmt->fetchAll() as $row) {
-            $timeline[] = [
-                'event_type' => $row['event_type'],
-                'description' => $row['description'],
-                'ts' => $row['occurred_at'],
-                'monitor_id' => (int)$row['monitor_id'],
-                'monitor_name' => $monitor_names[$row['monitor_id']] ?? '?',
-            ];
-        }
-    } catch (PDOException $e) {
-    }
-
-    // Remote actions
-    try {
-        $stmt = $pdo->prepare("SELECT monitor_id, action_type, status, created_at, result_message FROM agent_actions WHERE monitor_id IN ($placeholders) AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY) ORDER BY created_at DESC");
-        $stmt->execute(array_merge($monitor_ids, [$days]));
-        foreach ($stmt->fetchAll() as $row) {
-            $desc = $row['action_type'] . ' (' . $row['status'] . ')';
-            if (!empty($row['result_message'])) {
-                $desc .= ' - ' . $row['result_message'];
-            }
-            $timeline[] = [
-                'event_type' => 'remote_action',
-                'description' => $desc,
-                'ts' => $row['created_at'],
-                'monitor_id' => (int)$row['monitor_id'],
-                'monitor_name' => $monitor_names[$row['monitor_id']] ?? '?',
-            ];
-        }
-    } catch (PDOException $e) {
-    }
-
-    // Status changes, from the rows cron's state follows: a remote probe's
-    // (source 'probe') neither starts nor splits one.
-    try {
-        $stmt = $pdo->prepare("SELECT monitor_id, status, checked_at FROM monitor_logs WHERE monitor_id IN ($placeholders) AND checked_at >= DATE_SUB(NOW(), INTERVAL ? DAY) AND (source IS NULL OR source <> 'probe') ORDER BY checked_at ASC");
-        $stmt->execute(array_merge($monitor_ids, [$days]));
-        $prev_status = [];
-        foreach ($stmt->fetchAll() as $row) {
-            $mid = $row['monitor_id'];
-            if (isset($prev_status[$mid]) && $row['status'] !== $prev_status[$mid]) {
-                $event_type = match($row['status']) {
-                    'down' => 'status_changed_down',
-                    'warning' => 'status_changed_warning',
-                    'maintenance' => 'status_changed_maintenance',
-                    'up' => 'status_changed_up',
-                    // A silent agent is not a recovery.
-                    default => 'status_changed_unknown',
-                };
-                $timeline[] = [
-                    'event_type' => $event_type,
-                    'description' => null,
-                    'ts' => $row['checked_at'],
-                    'monitor_id' => (int)$mid,
-                    'monitor_name' => $monitor_names[$mid] ?? '?',
-                ];
-            }
-            $prev_status[$mid] = $row['status'];
-        }
-    } catch (PDOException $e) {
-    }
-
-    usort($timeline, function ($a, $b) {
-        return strtotime($b['ts']) <=> strtotime($a['ts']);
-    });
-
-    return $timeline;
-}
-
-/**
  * Assembles a short monitor summary (1-2 sentences: overall state + the most
  * severe current problem, if any) from already-existing data - health score,
  * Knowledge tips, Insights (forecast/anomaly). Deliberately repeats nothing
@@ -5315,585 +4739,6 @@ function bk_render_per_lang(callable $build): Closure {
         }
         return $rendered[$lang];
     };
-}
-
-/**
- * Registry of metrics available on the Level 3 Metric Detail page (index.php
- * ?view=metric). One source of truth for the key->column mapping, shared by
- * api.php (the vps_metrics query) and the page render (labels/units/Related
- * Metrics links) - see project_dashboard_ia_redesign.md in memory.
- */
-function bk_get_metric_registry() {
-    return [
-        'cpu' => ['column' => 'cpu_usage', 'label_key' => 'metric_label_cpu', 'unit' => '%'],
-        'ram' => ['column' => 'ram_usage', 'label_key' => 'metric_label_ram', 'unit' => '%'],
-        'hdd' => ['column' => 'hdd_usage', 'label_key' => 'metric_label_hdd', 'unit' => '%'],
-        'net' => ['column' => 'net_usage', 'label_key' => 'metric_label_net', 'unit' => 'KB/s'],
-        'net_lte' => ['column' => 'net_lte_kbps', 'label_key' => 'metric_label_net_lte', 'unit' => 'KB/s'],
-        'load1' => ['column' => 'load_avg_1', 'label_key' => 'metric_label_load1', 'unit' => ''],
-        'load5' => ['column' => 'load_avg_5', 'label_key' => 'metric_label_load5', 'unit' => ''],
-        'load15' => ['column' => 'load_avg_15', 'label_key' => 'metric_label_load15', 'unit' => ''],
-        'cpu_steal' => ['column' => 'cpu_steal', 'label_key' => 'metric_label_cpu_steal', 'unit' => '%'],
-        'swap' => ['column' => 'swap_usage', 'label_key' => 'metric_label_swap', 'unit' => '%'],
-        'disk_io_read' => ['column' => 'disk_io_read_kbps', 'label_key' => 'metric_label_disk_io_read', 'unit' => 'KB/s'],
-        'disk_io_write' => ['column' => 'disk_io_write_kbps', 'label_key' => 'metric_label_disk_io_write', 'unit' => 'KB/s'],
-        'net_errors' => ['column' => 'net_errors', 'label_key' => 'metric_label_net_errors', 'unit' => ''],
-        'iowait' => ['column' => 'iowait_pct', 'label_key' => 'metric_label_iowait', 'unit' => '%'],
-        'inode_usage' => ['column' => 'inode_usage_pct', 'label_key' => 'metric_label_inode_usage', 'unit' => '%'],
-        'ts_clients' => ['column' => 'ts_clients_online', 'label_key' => 'metric_label_ts_clients', 'unit' => ''],
-        'ts_process_cpu' => ['column' => 'ts_process_cpu', 'label_key' => 'metric_label_ts_process_cpu', 'unit' => '%'],
-        'ts_process_ram' => ['column' => 'ts_process_ram', 'label_key' => 'metric_label_ts_process_ram', 'unit' => 'MB'],
-        'net_ipv4' => ['column' => 'net_ipv4_kbps', 'label' => 'IPv4 Provoz', 'unit' => 'KB/s'],
-        'net_ipv6' => ['column' => 'net_ipv6_kbps', 'label' => 'IPv6 Provoz', 'unit' => 'KB/s'],
-    ];
-}
-
-/**
- * Reaches into vps_metrics for one metric (a column from bk_get_metric_registry())
- * over the period and returns raw points [timestamp, value, peak]. Shared by
- * api.php (chart JSON) and render_metric_detail_page() (the stat-card number on
- * first render) - one SQL logic, not two copies.
- * $column must come from bk_get_metric_registry(), never straight from $_GET.
- */
-function bk_fetch_metric_series($pdo, $monitor_id, $column, $period) {
-    $points = [];
-    if ($period === '30d') {
-        $stmt = $pdo->prepare("
-            SELECT UNIX_TIMESTAMP(MIN(checked_at)) AS ts, AVG($column) AS val, MAX($column) AS val_peak
-            FROM vps_metrics
-            WHERE monitor_id = ? AND checked_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) AND $column IS NOT NULL
-            GROUP BY DATE(checked_at)
-            ORDER BY ts ASC
-        ");
-    } elseif ($period === '7d') {
-        $stmt = $pdo->prepare("
-            SELECT UNIX_TIMESTAMP(MIN(checked_at)) AS ts, AVG($column) AS val, MAX($column) AS val_peak
-            FROM vps_metrics
-            WHERE monitor_id = ? AND checked_at >= DATE_SUB(NOW(), INTERVAL 7 DAY) AND $column IS NOT NULL
-            GROUP BY DATE_FORMAT(checked_at, '%Y-%m-%d %H')
-            ORDER BY ts ASC
-        ");
-    } else {
-        $hours = ['15m' => 0.25, '1h' => 1, '6h' => 6, '24h' => 24][$period] ?? 24;
-        $interval_expr = $hours < 1 ? sprintf('%d MINUTE', (int)($hours * 60)) : sprintf('%d HOUR', (int)$hours);
-        $stmt = $pdo->prepare("
-            SELECT UNIX_TIMESTAMP(checked_at) AS ts, $column AS val, $column AS val_peak
-            FROM vps_metrics
-            WHERE monitor_id = ? AND checked_at >= DATE_SUB(NOW(), INTERVAL $interval_expr) AND $column IS NOT NULL
-            ORDER BY checked_at ASC
-        ");
-    }
-    $stmt->execute([$monitor_id]);
-    foreach ($stmt->fetchAll() as $r) {
-        $points[] = [(int)$r['ts'], round((float)$r['val'], 2), round((float)$r['val_peak'], 2)];
-    }
-    return $points;
-}
-
-/**
- * Current/average/peak/trend for one metric - $points is the output of
- * bk_fetch_metric_series() ([timestamp, value, peak] rows, chronologically
- * ascending). The trend uses the same technique as bk_half_window_rate()
- * (older/newer half of the window), only returning a percentage change instead
- * of a rate per day - the stat card wants "how much % different", not a projection.
- * @return array{current: ?float, average: ?float, peak: ?float, trend_pct: ?float}
- */
-function bk_compute_metric_stats(array $points) {
-    $values = [];
-    foreach ($points as $p) {
-        if (isset($p[1]) && $p[1] !== null) {
-            $values[] = (float)$p[1];
-        }
-    }
-    if (empty($values)) {
-        return ['current' => null, 'average' => null, 'peak' => null, 'trend_pct' => null];
-    }
-
-    $current = end($values);
-    $average = round(array_sum($values) / count($values), 1);
-    $peak = round(max($values), 1);
-
-    $trend_pct = null;
-    $count = count($values);
-    if ($count >= 4) {
-        $half = intdiv($count, 2);
-        $older = array_slice($values, 0, $half);
-        $newer = array_slice($values, $half);
-        $older_avg = array_sum($older) / count($older);
-        $newer_avg = array_sum($newer) / count($newer);
-        if (abs($older_avg) > 0.01) {
-            $trend_pct = round((($newer_avg - $older_avg) / $older_avg) * 100, 1);
-        }
-        // Growth from zero has no meaningful percentage - the earlier "+100 %"
-        // sentinel looked like a computed trend; null lets the UI just omit it.
-    }
-
-    return ['current' => round($current, 1), 'average' => $average, 'peak' => $peak, 'trend_pct' => $trend_pct];
-}
-
-/**
- * Level 3 Metric Detail page (index.php?view=metric&monitor=X&metric=Y) - its
- * own standalone HTML page (not a panel tab), because it needs an addressable
- * URL for breadcrumbs and Related Metrics links. It ends the request itself
- * (exit); the caller (index.php) only hands it $pdo/$monitor/
- * $metric_key/$is_admin and renders nothing after it.
- */
-function render_metric_detail_page($pdo, $monitor, $metric_key, $is_admin) {
-    $registry = bk_get_metric_registry();
-    $site_title = get_setting('site_title', 'Blood Kings');
-
-    if (!$monitor || !isset($registry[$metric_key])) {
-        http_response_code(404);
-        echo '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>' . htmlspecialchars($site_title) . '</title><link rel="stylesheet" href="assets/style.css"></head><body style="display:flex;align-items:center;justify-content:center;height:100vh;"><p style="color:var(--text-secondary,#94a3b8);">' . htmlspecialchars(t('metric_not_found')) . ' <a href="index.php">' . htmlspecialchars(t('breadcrumb_dashboard')) . '</a></p></body></html>';
-        exit;
-    }
-
-    $meta = $registry[$metric_key];
-    $column = $meta['column'];
-    $metric_label = t($meta['label_key'] ?? $metric_key);
-    $unit = $meta['unit'] ?? '';
-
-    $points_24h = bk_fetch_metric_series($pdo, $monitor['id'], $column, '24h');
-    $stats = bk_compute_metric_stats($points_24h);
-
-    // Related Metrics - only those this monitor actually reports data for
-    // (latest vps_metrics row), so nobody clicks through into a void.
-    $stmt_latest = $pdo->prepare("SELECT * FROM vps_metrics WHERE monitor_id = ? ORDER BY checked_at DESC LIMIT 1");
-    $stmt_latest->execute([$monitor['id']]);
-    $latest_row = $stmt_latest->fetch();
-    $related = [];
-    if ($latest_row) {
-        foreach ($registry as $rkey => $rmeta) {
-            if ($rkey === $metric_key) continue;
-            if (isset($latest_row[$rmeta['column']]) && $latest_row[$rmeta['column']] !== null) {
-                $related[$rkey] = $rmeta;
-            }
-        }
-    }
-
-    // The "why" layer - the last notable event over the same window as the chart (24h),
-    // the same data source as the Timeline (Phase 1) and the Executive Summary.
-    $recent_events = bk_get_monitor_timeline($pdo, $monitor['id'], 1);
-    $latest_event_line = null;
-    if (!empty($recent_events)) {
-        $ev = $recent_events[0];
-        $ev_label_key = 'timeline_event_' . $ev['event_type'];
-        $ev_label = t($ev_label_key);
-        if ($ev_label === $ev_label_key) { $ev_label = $ev['description'] ?: $ev['event_type']; }
-        $latest_event_line = sprintf(t('exec_summary_last_event'), $ev_label, bk_relative_time_label($ev['ts']));
-    }
-
-    $trend_dir = 'flat';
-    if ($stats['trend_pct'] !== null) {
-        $trend_dir = $stats['trend_pct'] > 2 ? 'up' : ($stats['trend_pct'] < -2 ? 'down' : 'flat');
-    }
-
-    // Alert Regions - threshold bands for metrics with a configurable threshold
-    $warn_threshold = null;
-    $crit_threshold = null;
-    $threshold_map = ['cpu' => 'cpu', 'ram' => 'ram', 'hdd' => 'hdd'];
-    if (isset($threshold_map[$metric_key])) {
-        $eff_band = bk_monitor_thresholds($pdo, $monitor)[$threshold_map[$metric_key]];
-        if ($eff_band !== null && $eff_band > 0) {
-            $crit_threshold = (float)$eff_band;
-            $warn_threshold = max(0, $crit_threshold - 15); // Warning zone 15% pod critical
-        }
-    }
-    ?>
-<!DOCTYPE html>
-<html lang="<?php echo htmlspecialchars($GLOBALS['BK_LANG']); ?>">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="icon" type="image/png" href="assets/favicon.png">
-    <title><?php echo htmlspecialchars($metric_label . ' - ' . $monitor['name'] . ' - ' . $site_title); ?></title>
-    <link rel="stylesheet" href="assets/style.css?v=<?php echo filemtime(__DIR__ . '/assets/style.css'); ?>">
-    <link rel="stylesheet" href="<?php echo BK_CDN_FONTAWESOME; ?>" integrity="<?php echo BK_CDN_FONTAWESOME_SRI; ?>" crossorigin="anonymous">
-    <script src="<?php echo BK_CDN_ECHARTS; ?>" integrity="<?php echo BK_CDN_ECHARTS_SRI; ?>" crossorigin="anonymous"></script>
-    <script>
-        if (localStorage.getItem('theme') === 'light') { document.documentElement.classList.add('light-theme'); }
-    </script>
-</head>
-<body>
-    <div class="container" style="max-width: 900px; margin: 0 auto; padding: 1.5rem 1rem;">
-        <nav style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 1.25rem;">
-            <a href="index.php" style="color: var(--text-muted); text-decoration: none;"><?php echo htmlspecialchars(t('breadcrumb_dashboard')); ?></a>
-            <span style="margin: 0 0.4rem;">/</span>
-            <a href="monitor.php?id=<?php echo (int)$monitor['id']; ?>" style="color: var(--text-muted); text-decoration: none;"><?php echo htmlspecialchars($monitor['name']); ?></a>
-            <span style="margin: 0 0.4rem;">/</span>
-            <span style="color: var(--text-primary);"><?php echo htmlspecialchars($metric_label); ?></span>
-        </nav>
-
-        <h1 style="font-size: 1.3rem; margin: 0 0 1rem 0;"><?php echo htmlspecialchars($metric_label); ?></h1>
-
-        <div style="display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1.25rem;">
-            <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 0.75rem 1rem; min-width: 120px;">
-                <div style="color: var(--text-muted); font-size: 0.72rem; text-transform: uppercase;"><?php echo htmlspecialchars(t('metric_stat_current')); ?></div>
-                <div style="font-size: 1.4rem; font-weight: 700; color: var(--text-primary);"><?php echo $stats['current'] !== null ? $stats['current'] . $unit : '—'; ?></div>
-                <?php if ($stats['trend_pct'] !== null): ?>
-                    <div style="font-size: 0.75rem; color: <?php echo $trend_dir === 'up' ? 'var(--color-red)' : ($trend_dir === 'down' ? 'var(--color-green)' : 'var(--text-muted)'); ?>;">
-                        <i class="fas fa-arrow-<?php echo $trend_dir === 'up' ? 'up' : ($trend_dir === 'down' ? 'down' : 'right'); ?>"></i> <?php echo ($stats['trend_pct'] > 0 ? '+' : '') . $stats['trend_pct']; ?>%
-                    </div>
-                <?php endif; ?>
-            </div>
-            <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 0.75rem 1rem; min-width: 120px;">
-                <div style="color: var(--text-muted); font-size: 0.72rem; text-transform: uppercase;"><?php echo htmlspecialchars(t('metric_stat_average')); ?></div>
-                <div style="font-size: 1.4rem; font-weight: 700; color: var(--text-primary);"><?php echo $stats['average'] !== null ? $stats['average'] . $unit : '—'; ?></div>
-            </div>
-            <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 0.75rem 1rem; min-width: 120px;">
-                <div style="color: var(--text-muted); font-size: 0.72rem; text-transform: uppercase;"><?php echo htmlspecialchars(t('metric_stat_peak')); ?></div>
-                <div style="font-size: 1.4rem; font-weight: 700; color: var(--text-primary);"><?php echo $stats['peak'] !== null ? $stats['peak'] . $unit : '—'; ?></div>
-            </div>
-        </div>
-
-        <div id="predictionBadge" style="display: none; margin-bottom: 1rem; font-size: 0.8rem; color: var(--color-red); background: rgba(231,76,60,0.08); border: 1px solid rgba(231,76,60,0.2); border-radius: 6px; padding: 0.5rem 0.75rem; align-items: center; gap: 0.4rem;"></div>
-
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; flex-wrap: wrap; gap: 0.5rem;">
-            <div style="display: flex; gap: 0.25rem;" id="metricViewSwitch">
-                <button type="button" data-view="line" class="btn btn-secondary btn-sm active" style="padding: 0.25rem 0.6rem; font-size: 0.72rem;"><i class="fas fa-chart-line"></i> <?php echo htmlspecialchars(t('chart_view_line')); ?></button>
-                <button type="button" data-view="heatmap" class="btn btn-secondary btn-sm" style="padding: 0.25rem 0.6rem; font-size: 0.72rem;"><i class="fas fa-table-cells"></i> <?php echo htmlspecialchars(t('chart_view_heatmap')); ?></button>
-                <button type="button" data-view="histogram" class="btn btn-secondary btn-sm" style="padding: 0.25rem 0.6rem; font-size: 0.72rem;"><i class="fas fa-chart-bar"></i> <?php echo htmlspecialchars(t('chart_view_histogram')); ?></button>
-            </div>
-            <div style="display: flex; gap: 0.25rem;" id="metricPeriodSwitch" data-monitor="<?php echo (int)$monitor['id']; ?>" data-metric="<?php echo htmlspecialchars($metric_key); ?>">
-                <?php foreach (['15m', '1h', '6h', '24h', '7d', '30d'] as $p): ?>
-                    <button type="button" data-period="<?php echo $p; ?>" class="btn btn-secondary btn-sm <?php echo $p === '24h' ? 'active' : ''; ?>" style="padding: 0.25rem 0.6rem; font-size: 0.72rem;"><?php echo htmlspecialchars(t('period_' . $p)); ?></button>
-                <?php endforeach; ?>
-            </div>
-        </div>
-        <div style="display: flex; gap: 0.5rem; margin-bottom: 0.5rem; flex-wrap: wrap;">
-            <label style="font-size: 0.75rem; color: var(--text-muted); display: flex; align-items: center; gap: 0.3rem; cursor: pointer;">
-                <input type="checkbox" id="compareToggle" style="width: auto;"> <?php echo htmlspecialchars(t('chart_compare_yesterday')); ?>
-            </label>
-            <label style="font-size: 0.75rem; color: var(--text-muted); display: flex; align-items: center; gap: 0.3rem; cursor: pointer;">
-                <input type="checkbox" id="compareWeekToggle" style="width: auto;"> <?php echo htmlspecialchars(t('chart_compare_last_week')); ?>
-            </label>
-            <label style="font-size: 0.75rem; color: var(--text-muted); display: flex; align-items: center; gap: 0.3rem; cursor: pointer;">
-                <input type="checkbox" id="baselineToggle" style="width: auto;"> <?php echo htmlspecialchars(t('chart_show_baseline')); ?>
-            </label>
-        </div>
-        <div style="position: relative; height: 340px; width: 100%; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.06); border-radius: 8px;">
-            <div id="metricChart" style="position: absolute; inset: 0;"></div>
-        </div>
-
-        <?php if ($latest_event_line): ?>
-            <div style="margin-top: 1rem; font-size: 0.82rem; color: var(--text-secondary); background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 0.75rem 1rem;">
-                <i class="fas fa-file-lines" style="color: var(--text-muted); margin-right: 0.4rem;"></i><?php echo htmlspecialchars($latest_event_line); ?>
-            </div>
-        <?php endif; ?>
-
-        <?php if (!empty($related)): ?>
-            <div style="margin-top: 1.5rem;">
-                <div class="detail-section-title" style="margin-bottom: 0.6rem;"><i class="fas fa-diagram-project"></i> <?php echo htmlspecialchars(t('related_metrics_heading')); ?></div>
-                <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
-                    <?php foreach ($related as $rkey => $rmeta):
-                        $rval = $latest_row[$rmeta['column']] ?? null;
-                        $rdot = 'var(--color-green)';
-                        if ($rval !== null) {
-                            if (in_array($rkey, ['cpu', 'ram', 'hdd']) && $rval > 80) $rdot = 'var(--color-red)';
-                            elseif (in_array($rkey, ['cpu', 'ram', 'hdd']) && $rval > 50) $rdot = 'var(--color-yellow)';
-                        }
-                    ?>
-                        <a href="index.php?view=metric&monitor=<?php echo (int)$monitor['id']; ?>&metric=<?php echo htmlspecialchars($rkey); ?>" style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 0.4rem 0.75rem; font-size: 0.8rem; color: var(--text-secondary); text-decoration: none; display: flex; align-items: center; gap: 0.4rem;">
-                            <span style="width:7px;height:7px;border-radius:50%;background:<?php echo $rdot; ?>;flex-shrink:0;"></span>
-                            <?php echo htmlspecialchars(t($rmeta['label_key'] ?? $rkey)); ?>
-                            <?php if ($rval !== null): ?><strong style="color:var(--text-primary);font-size:0.78rem;"><?php echo is_numeric($rval) ? round((float)$rval, 1) : htmlspecialchars((string)$rval); ?><?php echo htmlspecialchars($rmeta['unit'] ?? ''); ?></strong><?php endif; ?>
-                        </a>
-                    <?php endforeach; ?>
-                </div>
-            </div>
-        <?php endif; ?>
-    </div>
-
-    <script>
-    (function () {
-        var chart = echarts.init(document.getElementById('metricChart'), (localStorage.getItem('theme') === 'light') ? null : 'dark');
-        var switcher = document.getElementById('metricPeriodSwitch');
-        var viewSwitch = document.getElementById('metricViewSwitch');
-        var compareToggle = document.getElementById('compareToggle');
-        var compareWeekToggle = document.getElementById('compareWeekToggle');
-        var baselineToggle = document.getElementById('baselineToggle');
-        var monitorId = switcher.dataset.monitor;
-        var metricKey = switcher.dataset.metric;
-        var unit = <?php echo json_encode($unit); ?>;
-        var warnThreshold = <?php echo $warn_threshold !== null ? $warn_threshold : 'null'; ?>;
-        var critThreshold = <?php echo $crit_threshold !== null ? $crit_threshold : 'null'; ?>;
-        var currentView = 'line';
-        var currentPeriod = '24h';
-        var cachedPayload = null;
-
-        function renderLine(payload, compareData, baselineData) {
-            var seriesData = payload.points.map(function (p) { return [p[0] * 1000, p[1]]; });
-            var markPoints = (payload.events || []).map(function (ev) {
-                return { name: ev.label, coord: [ev.ts * 1000, null], value: ev.label };
-            });
-            var series = [{
-                type: 'line',
-                name: '<?php echo htmlspecialchars($metric_label); ?>',
-                showSymbol: false,
-                data: seriesData,
-                areaStyle: { opacity: 0.08 },
-                lineStyle: { width: 2 },
-                markPoint: { symbol: 'pin', symbolSize: 28, data: markPoints },
-                markArea: (warnThreshold !== null && critThreshold !== null) ? {
-                    silent: true,
-                    data: [
-                        [{ yAxis: warnThreshold, itemStyle: { color: 'rgba(243,156,18,0.07)' } }, { yAxis: critThreshold }],
-                        [{ yAxis: critThreshold, itemStyle: { color: 'rgba(231,76,60,0.09)' } }, { yAxis: 100 }]
-                    ]
-                } : undefined
-            }];
-            // Prediction band (dashed trend line for growth metrics)
-            if (payload.prediction && payload.prediction.length > 1) {
-                series.push({
-                    type: 'line',
-                    name: '<?php echo htmlspecialchars(t('chart_prediction')); ?>',
-                    showSymbol: false,
-                    data: payload.prediction.map(function (p) { return [p[0] * 1000, p[1]]; }),
-                    lineStyle: { width: 2, type: 'dashed', color: '#e74c3c' },
-                    itemStyle: { color: '#e74c3c' },
-                    areaStyle: { opacity: 0.04, color: '#e74c3c' }
-                });
-            }
-            if (compareData && compareData.length > 0) {
-                series.push({
-                    type: 'line',
-                    name: '<?php echo htmlspecialchars(t('chart_yesterday')); ?>',
-                    showSymbol: false,
-                    data: compareData.map(function (p) { return [p[0] * 1000, p[1]]; }),
-                    lineStyle: { width: 1, type: 'dashed', opacity: 0.5 },
-                    itemStyle: { opacity: 0.5 }
-                });
-            }
-            if (baselineData && baselineData.length > 0) {
-                series.push({
-                    type: 'line',
-                    name: '<?php echo htmlspecialchars(t('chart_baseline')); ?>',
-                    showSymbol: false,
-                    data: baselineData.map(function (p) { return [p[0] * 1000, p[1]]; }),
-                    lineStyle: { width: 1, type: 'dotted', color: '#888' },
-                    itemStyle: { color: '#888' }
-                });
-            }
-            chart.setOption({
-                backgroundColor: 'transparent',
-                grid: { left: 50, right: 20, top: 30, bottom: 40 },
-                legend: series.length > 1 ? { top: 0, textStyle: { fontSize: 11 } } : undefined,
-                tooltip: { trigger: 'axis', valueFormatter: function (v) { return v !== null && v !== undefined ? v + ' ' + unit : '—'; } },
-                xAxis: { type: 'time' },
-                yAxis: { type: 'value', axisLabel: { formatter: '{value}' + unit } },
-                dataZoom: [{ type: 'inside' }, { type: 'slider', height: 28, bottom: 0, borderColor: 'rgba(255,255,255,0.1)', fillerColor: 'rgba(88,166,255,0.1)' }],
-                series: series
-            }, true);
-        }
-
-        function renderHeatmap(payload) {
-            var data = [];
-            var hours = [];
-            var days = [];
-            for (var h = 0; h < 24; h++) hours.push(h + ':00');
-            payload.points.forEach(function (p) {
-                var d = new Date(p[0] * 1000);
-                var dayKey = d.toLocaleDateString();
-                if (days.indexOf(dayKey) === -1) days.push(dayKey);
-                var dayIdx = days.indexOf(dayKey);
-                data.push([d.getHours(), dayIdx, p[1]]);
-            });
-            var maxVal = Math.max.apply(null, data.map(function (d) { return d[2]; }).concat([1]));
-            chart.setOption({
-                backgroundColor: 'transparent',
-                grid: { left: 80, right: 40, top: 20, bottom: 60 },
-                tooltip: { position: 'top', formatter: function (p) { return days[p.value[1]] + ' ' + hours[p.value[0]] + '<br/>' + p.value[2] + ' ' + unit; } },
-                xAxis: { type: 'category', data: hours, splitArea: { show: true } },
-                yAxis: { type: 'category', data: days, splitArea: { show: true } },
-                visualMap: { min: 0, max: maxVal, calculable: true, orient: 'horizontal', left: 'center', bottom: 0, inRange: { color: ['#313695', '#4575b4', '#74add1', '#abd9e9', '#fee090', '#fdae61', '#f46d43', '#d73027'] } },
-                series: [{ type: 'heatmap', data: data, label: { show: false }, emphasis: { itemStyle: { shadowBlur: 10, shadowColor: 'rgba(0,0,0,0.5)' } } }]
-            }, true);
-        }
-
-        function renderHistogram(payload) {
-            var values = payload.points.map(function (p) { return p[1]; }).filter(function (v) { return v !== null; });
-            var min = Math.min.apply(null, values);
-            var max = Math.max.apply(null, values);
-            var bucketCount = 10;
-            var bucketSize = (max - min) / bucketCount || 1;
-            var buckets = [];
-            var counts = [];
-            for (var i = 0; i < bucketCount; i++) {
-                var lo = min + i * bucketSize;
-                var hi = lo + bucketSize;
-                buckets.push(Math.round(lo) + '-' + Math.round(hi));
-                counts.push(0);
-            }
-            values.forEach(function (v) {
-                var idx = Math.min(Math.floor((v - min) / bucketSize), bucketCount - 1);
-                counts[idx]++;
-            });
-            chart.setOption({
-                backgroundColor: 'transparent',
-                grid: { left: 50, right: 20, top: 20, bottom: 40 },
-                tooltip: { trigger: 'axis' },
-                xAxis: { type: 'category', data: buckets, axisLabel: { rotate: 45, fontSize: 10 } },
-                yAxis: { type: 'value', name: '<?php echo htmlspecialchars(t('chart_count')); ?>' },
-                series: [{ type: 'bar', data: counts, itemStyle: { color: '#5470c6' } }]
-            }, true);
-        }
-
-        function render(payload) {
-            cachedPayload = payload;
-            var compareData = null;
-            var baselineData = null;
-            if (currentView === 'line') {
-                renderLine(payload, compareData, baselineData);
-            } else if (currentView === 'heatmap') {
-                renderHeatmap(payload);
-            } else if (currentView === 'histogram') {
-                renderHistogram(payload);
-            }
-        }
-
-        function load(period) {
-            currentPeriod = period;
-            var url = 'api.php?action=metric_series&monitor_id=' + encodeURIComponent(monitorId) + '&metric=' + encodeURIComponent(metricKey) + '&period=' + encodeURIComponent(period);
-            if (compareToggle.checked) url += '&compare=yesterday';
-            else if (compareWeekToggle.checked) url += '&compare=last_week';
-            if (baselineToggle.checked) url += '&baseline=7d';
-            // Notes are fetched separately and mixed among events the chart
-            // already draws as pins. If they fail to load, the chart still
-            // renders - a note is no reason to withhold the data.
-            var annUrl = 'api.php?action=annotations&monitor_id=' + encodeURIComponent(monitorId)
-                + '&metric=' + encodeURIComponent(metricKey)
-                + '&hours=' + (period === '30d' ? 720 : (period === '7d' ? 168 : 24));
-
-            Promise.all([
-                fetch(url).then(function (r) { return r.json(); }),
-                fetch(annUrl).then(function (r) { return r.json(); }).catch(function () { return { annotations: [] }; })
-            ])
-                .then(function (both) {
-                    var payload = both[0];
-                    var anns = (both[1] && both[1].annotations) || [];
-                    if (anns.length) {
-                        payload.events = (payload.events || []).concat(anns.map(function (a) {
-                            return { ts: a.ts, label: a.author ? a.note + ' (' + a.author + ')' : a.note };
-                        }));
-                    }
-                    cachedPayload = payload;
-                    if (currentView === 'line') {
-                        renderLine(payload, payload.compare || null, payload.baseline || null);
-                    } else if (currentView === 'heatmap') {
-                        renderHeatmap(payload);
-                    } else {
-                        renderHistogram(payload);
-                    }
-                    // Show prediction info badge
-                    var badge = document.getElementById('predictionBadge');
-                    if (badge) {
-                        if (payload.days_to_full) {
-                            badge.style.display = 'inline-flex';
-                            badge.innerHTML = '<i class="fas fa-triangle-exclamation"></i> ' + <?php echo json_encode(t('chart_estimated_full')); ?>.replace('%d', payload.days_to_full);
-                        } else {
-                            badge.style.display = 'none';
-                        }
-                    }
-                })
-                .catch(function () {});
-        }
-
-        switcher.querySelectorAll('button[data-period]').forEach(function (btn) {
-            btn.addEventListener('click', function () {
-                switcher.querySelectorAll('button').forEach(function (b) { b.classList.remove('active'); });
-                btn.classList.add('active');
-                load(btn.dataset.period);
-            });
-        });
-
-        viewSwitch.querySelectorAll('button[data-view]').forEach(function (btn) {
-            btn.addEventListener('click', function () {
-                viewSwitch.querySelectorAll('button').forEach(function (b) { b.classList.remove('active'); });
-                btn.classList.add('active');
-                currentView = btn.dataset.view;
-                if (cachedPayload) render(cachedPayload);
-            });
-        });
-
-        compareToggle.addEventListener('change', function () { if (this.checked) compareWeekToggle.checked = false; load(currentPeriod); });
-        compareWeekToggle.addEventListener('change', function () { if (this.checked) compareToggle.checked = false; load(currentPeriod); });
-        baselineToggle.addEventListener('change', function () { load(currentPeriod); });
-
-        // Click-to-annotate (admin only)
-        <?php if ($is_admin): ?>
-        chart.on('click', function (params) {
-            if (params.componentType === 'series' && params.data) {
-                var ts = new Date(params.data[0]);
-                var note = prompt('<?php echo htmlspecialchars(t('chart_annotation_prompt')); ?>', '');
-                if (note) {
-                    fetch('api.php?action=save_annotation', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ monitor_id: parseInt(monitorId), metric_key: metricKey, timestamp: ts.toISOString().slice(0, 19).replace('T', ' '), note: note })
-                    }).then(function () { load(currentPeriod); });
-                }
-            }
-        });
-        <?php endif; ?>
-
-        window.addEventListener('resize', function () { chart.resize(); });
-        load('24h');
-    })();
-    </script>
-</body>
-</html>
-    <?php
-    exit;
-}
-
-/**
- * Returns info about the current application version.
- * In production it reads the version.php file generated by the GitHub Actions deploy.
- * Locally (dev) it falls back to git log.
- * @return array ['hash' => '...', 'date' => '...', 'label' => '...']
- */
-function get_app_version() {
-    static $version = null;
-    if ($version !== null) return $version;
-
-    $version_file = __DIR__ . '/version.php';
-
-    // Produkce: version.php vygeneroval GitHub Actions deploy
-    if (file_exists($version_file)) {
-        require_once $version_file;
-        $version = [
-            'hash'  => defined('APP_VERSION_HASH')  ? APP_VERSION_HASH  : '?',
-            'date'  => defined('APP_VERSION_DATE')  ? APP_VERSION_DATE  : '?',
-            'label' => defined('APP_VERSION_LABEL') ? APP_VERSION_LABEL : 'unknown',
-        ];
-        return $version;
-    }
-
-    // Local development: fallback via git log (not called in production)
-    $hash = '';
-    $date = '';
-    $git_dir = dirname(__DIR__);
-    if (is_dir($git_dir . '/.git')) {
-        $hash = @shell_exec("git -C " . escapeshellarg($git_dir) . " log --pretty=format:'%h' -1 2>/dev/null");
-        $date = @shell_exec("git -C " . escapeshellarg($git_dir) . " log --pretty=format:'%ci' -1 2>/dev/null");
-        $hash = $hash ? trim(str_replace("'", '', $hash)) : '';
-        $date = $date ? trim(str_replace("'", '', $date)) : '';
-        if ($date) {
-            try {
-                $dt = new DateTime($date);
-                $date = $dt->format('Y-m-d H:i') . ' (local)';
-            } catch (Exception $e) {
-                $date = substr($date, 0, 16);
-            }
-        }
-    }
-
-    $version = [
-        'hash'  => $hash ?: 'dev',
-        'date'  => $date ?: date('Y-m-d'),
-        'label' => ($hash && $date) ? $date . ' · ' . $hash : 'dev (no version.php)',
-    ];
-    return $version;
 }
 
 /**
@@ -6827,47 +5672,6 @@ function check_ts3_ports($host, $query_port, $filetransfer_port, $timeout = 2) {
 }
 
 /**
- * Approximates voice quality from the jitter (standard deviation) of the last
- * hour's ServerQuery TCP latencies. It is NOT a real measurement of voice (UDP)
- * packet loss - that cannot be measured reliably from PHP on shared hosting -
- * just a proxy signal for "how stable the connection to the server has been lately".
- */
-function bk_ts3_voice_quality($pdo, $monitor_id) {
-    $stmt = $pdo->prepare("
-        SELECT response_time FROM monitor_logs
-        WHERE monitor_id = ? AND status = 'up' AND response_time > 0
-              AND checked_at >= DATE_SUB(NOW(), INTERVAL 1 HOUR)
-        ORDER BY checked_at DESC LIMIT 30
-    ");
-    $stmt->execute([$monitor_id]);
-    $samples = $stmt->fetchAll(PDO::FETCH_COLUMN);
-
-    if (count($samples) < 3) {
-        return ['band' => null, 'jitter_ms' => null, 'sample_count' => count($samples)];
-    }
-
-    $mean = array_sum($samples) / count($samples);
-    $variance = 0.0;
-    foreach ($samples as $s) {
-        $variance += ($s - $mean) ** 2;
-    }
-    $variance /= count($samples);
-    $jitter = sqrt($variance);
-
-    if ($jitter < 5) {
-        $band = 'Excellent';
-    } elseif ($jitter < 15) {
-        $band = 'Good';
-    } elseif ($jitter < 40) {
-        $band = 'Fair';
-    } else {
-        $band = 'Poor';
-    }
-
-    return ['band' => $band, 'jitter_ms' => round($jitter, 1), 'sample_count' => count($samples)];
-}
-
-/**
  * Generic weighted Health Score calculator - type-agnostic, usable for any
  * future Service Profile, not just TeamSpeak. $areas is an array
  * [['label'=>, 'weight_pct'=>, 'score_pct'=>0-100, 'status'=>'ok'|'warn'|'fail'|'na'], ...].
@@ -7606,7 +6410,7 @@ function check_discord($guild_id, $timeout = 3) {
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true); // a public API with a valid certificate; unverified, anyone on the path could fake the counts
         curl_setopt($ch, CURLOPT_USERAGENT, 'BloodKingsStatusBot/1.0');
         $response = curl_exec($ch);
         $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -7630,14 +6434,25 @@ function check_discord($guild_id, $timeout = 3) {
         }
     }
     
-    $duration = bk_response_ms((microtime(true) - $start) * 1000);
-    
+    return bk_discord_widget_result((int)$http_code, $response, bk_response_ms((microtime(true) - $start) * 1000));
+}
+
+/**
+ * check_discord()'s answer from what Discord's widget endpoint returned. Pure,
+ * so its nulls are testable without Discord: a failed request, an error from
+ * the widget or a widget without presence_count tells nothing of who is
+ * online - presence_count is null then, never 0, and /app shows no count
+ * (R60: a server that did not answer read "0 online").
+ *
+ * @param string|false $response
+ */
+function bk_discord_widget_result(int $http_code, $response, ?int $duration): array {
     if ($http_code !== 200 || !$response) {
         return [
             'status' => 'down',
             'response_time' => null,
             'error' => "Discord API neodpovídá nebo server neexistuje (kód $http_code). Ujistěte se, že máte v nastavení Discord serveru zapnutý Widget.",
-            'presence_count' => 0
+            'presence_count' => null
         ];
     }
     
@@ -7647,11 +6462,11 @@ function check_discord($guild_id, $timeout = 3) {
             'status' => 'down',
             'response_time' => null,
             'error' => isset($data['message']) ? $data['message'] : 'Chyba parsování Discord API',
-            'presence_count' => 0
+            'presence_count' => null
         ];
     }
     
-    $presence_count = isset($data['presence_count']) ? (int)$data['presence_count'] : 0;
+    $presence_count = is_numeric($data['presence_count'] ?? null) ? (int)$data['presence_count'] : null;
     
     // Walk the members and group them into voice channels
     $channels_with_users = [];
@@ -7974,7 +6789,7 @@ function send_sms($phone, $message) {
         curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($data));
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_USERPWD, "$sid:$token");
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true); // Twilio's account token goes in this request
         
         $response = curl_exec($ch);
         $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -8025,7 +6840,7 @@ function send_sms($phone, $message) {
         curl_setopt($ch, CURLOPT_POSTFIELDS, $xml);
         curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: text/xml']);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true); // the gateway's login goes in this body
         
         $response = curl_exec($ch);
         $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -9811,8 +8626,17 @@ function bk_alert_audience(PDO $pdo, array $monitor_ids, bool $admins_only = fal
         if ($row['monitor_id'] !== null) {
             $sub = $row['s_user_id'] === null ? null : ['email_notifications' => $row['s_email'],
                 'sms_notifications' => $row['s_sms'], 'whatsapp_notifications' => $row['s_whatsapp']];
-            $audience[$uid]['monitors'][(int)$row['monitor_id']] = bk_subscription_effective($row['role'] === 'admin',
+            $channels = bk_subscription_effective($row['role'] === 'admin',
                 $sub, ['email_notifications' => $row['m_email'], 'sms_notifications' => $row['m_sms']], $row);
+            // The profile's SMS switch is the account's master switch (R100):
+            // off, no SMS about any monitor, whatever the subscription or the
+            // monitor says. It decided nothing before - the monitor's switch,
+            // never NULL, came first. The subscription form keeps showing
+            // bk_subscription_effective(), and says when this switch is off.
+            if ((int)($row['sms_notifications'] ?? 0) !== 1) {
+                $channels['sms'] = 0;
+            }
+            $audience[$uid]['monitors'][(int)$row['monitor_id']] = $channels;
         }
     }
     return array_values($audience);
@@ -11188,6 +10012,10 @@ function bk_wifi_count($value): ?int {
  * answer once the next report replaced the radio list. Every agent already
  * sends band and clients per radio, so these sums need no agent update.
  *
+ * Clients are an ACCESS POINT's stations (R74): a client-mode uplink lists the
+ * upstream AP it joined, a mesh point its peers, and neither is a client of
+ * this router - the agent's own total leaves them out from 0.1.14 on.
+ *
  * Wi-Fi 6E comes from agent 0.1.6+ with hostapd_cli: clients_caps_known is how
  * many stations listed their operating classes, clients_6ghz_capable how many
  * of those listed a 6 GHz one. A band with no radio that knows stays null -
@@ -11234,6 +10062,10 @@ function bk_wifi_band_totals($radios): array {
             continue;
         }
         $band = $suffix[$radio['band']];
+        // `mode` is absent from agents up to 0.1.6, which report access points only.
+        if (($radio['mode'] ?? 'ap') !== 'ap') {
+            continue;
+        }
         // A band's sum starts at the first radio that reported a count; one
         // without a count leaves the sum as it is instead of starting it at zero.
         $add = function (string $key, int $value) use (&$out): void {
@@ -11257,10 +10089,6 @@ function bk_wifi_band_totals($radios): array {
             $add("wifi_6e_capable_{$band}", $capable);
         }
 
-        // `mode` is absent from agents up to 0.1.6, which report access points only.
-        if (($radio['mode'] ?? 'ap') !== 'ap') {
-            continue;
-        }
         $noise = bk_ranged_num($radio['noise'] ?? null, -120.0, -20.0);
         if ($noise !== null && ($out["wifi_noise_{$band}"] === null || $noise > $out["wifi_noise_{$band}"])) {
             $out["wifi_noise_{$band}"] = $noise;
@@ -11701,6 +10529,38 @@ function bk_sanitize_agent_tools($raw): ?array {
     $out['pkg_manager'] = in_array($raw['pkg_manager'] ?? null, ['opkg', 'apk'], true) ? $raw['pkg_manager'] : null;
     foreach (['smart_probe_age_s', 'smart_probe_running_s'] as $key) {
         $out[$key] = bk_ranged_int($raw[$key] ?? null, 0, 10000000);
+    }
+    return $out;
+}
+
+/**
+ * The `collect_errors` list: the collectors the agent gave up on in this run
+ * (agent 0.1.15). One token per call, `kind:tag[:name]`, e.g. `timeout:df_root`
+ * or `stuck:wifi:phy0-ap0`. Kind `stuck` = a call the agent abandoned while
+ * the kernel still holds it; `timeout`, `skipped` and `budget` = this run has
+ * no value from that collector; `error` is reserved for H6 (`error:ubus_dump`).
+ *
+ * Anything else is dropped, never stored: the tags end up in a sentence on
+ * the page. `\z`, not `$`, which would let a trailing newline through.
+ *
+ * @param mixed $raw
+ * @return ?list<string> null when the agent sent no list; [] = nothing failed
+ */
+function bk_sanitize_collect_errors($raw): ?array {
+    if (!is_array($raw)) {
+        return null;
+    }
+    $out = [];
+    foreach ($raw as $token) {
+        if (!is_string($token)
+            || !preg_match('/^(?:timeout|stuck|skipped|budget|error):[a-z_]{1,16}(?::[A-Za-z0-9._-]{1,32})?\z/', $token)
+            || in_array($token, $out, true)) {
+            continue;
+        }
+        $out[] = $token;
+        if (count($out) >= 32) {
+            break;
+        }
     }
     return $out;
 }
@@ -14204,143 +13064,6 @@ function bk_update_reports_24h(PDO $pdo, ?int $now = null): int {
 }
 
 /**
- * Asset Overview - metric context (24h average/min/max, trend, top process).
- */
-function bk_metric_context($pdo, $monitor_id, $metric_column, $current_value) {
-    $ctx = ['avg' => null, 'min' => null, 'max' => null, 'trend' => 'stable', 'top_process' => null];
-    $allowed_cols = [
-        'cpu_usage', 'ram_usage', 'hdd_usage', 'net_usage',
-        'load_avg_1', 'load_avg_5', 'load_avg_15', 'cpu_steal', 'swap_usage',
-        'disk_io_read_kbps', 'disk_io_write_kbps', 'net_errors',
-        'iowait_pct', 'inode_usage_pct', 'zombie_count', 'fork_rate', 'temperature_c',
-        'wifi_clients_total', 'conntrack_pct', 'net_ipv4_kbps', 'net_ipv6_kbps',
-        // Router metrics of agent 0.1.7. The five STEP columns (wan_errors,
-        // wan_drops, wan_ring_drops, wan_link_flaps, conntrack_drops) are
-        // deliberately absent: this context is a 24h average of a level, and
-        // the average of a per-minute step says nothing a reader could use.
-        'wifi_noise_24g', 'wifi_noise_5g', 'wifi_noise_6g',
-        'wifi_busy_24g', 'wifi_busy_5g', 'wifi_busy_6g',
-        'wifi_busy_other_24g', 'wifi_busy_other_5g', 'wifi_busy_other_6g',
-        'wifi_weak_clients', 'wifi_wpa2_clients', 'wifi_6e_unserved', 'wifi_5g_capable_24g',
-        'cpu_core_max', 'cpu_core_max_softirq', 'wan_rx_mbps', 'wan_tx_mbps',
-        'agent_run_ms', 'clock_skew_s', 'agent_prev_cpu_ms'
-    ];
-    if (!in_array($metric_column, $allowed_cols, true)) {
-        return $ctx;
-    }
-    try {
-        $stmt = $pdo->prepare("SELECT AVG($metric_column) as avg_v, MIN($metric_column) as min_v, MAX($metric_column) as max_v FROM vps_metrics WHERE monitor_id = ? AND checked_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR) AND $metric_column IS NOT NULL");
-        $stmt->execute([$monitor_id]);
-        $row = $stmt->fetch();
-        if ($row && $row['avg_v'] !== null) {
-            $ctx['avg'] = round((float)$row['avg_v'], 1);
-            $ctx['min'] = round((float)$row['min_v'], 1);
-            $ctx['max'] = round((float)$row['max_v'], 1);
-            // Trend: current vs avg
-            if ($current_value !== null && $ctx['avg'] > 0) {
-                $ratio = $current_value / $ctx['avg'];
-                if ($ratio > 1.3) $ctx['trend'] = 'up';
-                elseif ($ratio < 0.7) $ctx['trend'] = 'down';
-            }
-        }
-    } catch (PDOException $e) { /* best-effort */ }
-    return $ctx;
-}
-
-/**
- * Asset Overview - 30 daily health dots (green/yellow/red).
- *
- * A day is green only when a check answered up or warning: rows that say
- * 'unknown' or 'paused' measured nothing, so such a day has no data.
- */
-function bk_get_30day_health_dots($pdo, $monitor_id) {
-    $dots = [];
-    try {
-        $stmt = $pdo->prepare("
-            SELECT DATE(checked_at) as d,
-                   SUM(status = 'down') as down_cnt,
-                   SUM(status = 'maintenance') as maint_cnt,
-                   SUM(status IN ('up', 'warning')) as checked_cnt,
-                   COUNT(*) as total
-            FROM monitor_logs
-            WHERE monitor_id = ? AND checked_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
-            GROUP BY DATE(checked_at) ORDER BY d ASC
-        ");
-        $stmt->execute([$monitor_id]);
-        $by_date = [];
-        foreach ($stmt->fetchAll() as $row) {
-            $by_date[$row['d']] = $row;
-        }
-        for ($i = 29; $i >= 0; $i--) {
-            $date = date('Y-m-d', strtotime("-$i days"));
-            $label = date('j.n.', strtotime($date));
-            if (isset($by_date[$date])) {
-                $r = $by_date[$date];
-                if ($r['down_cnt'] > 0) $status = 'down';
-                elseif ($r['maint_cnt'] > 0 && $r['maint_cnt'] >= $r['total'] * 0.5) $status = 'maintenance';
-                elseif ($r['checked_cnt'] > 0) $status = 'up';
-                else $status = 'none';
-            } else {
-                $status = 'none';
-            }
-            $dots[] = ['date' => $date, 'label' => $label, 'status' => $status];
-        }
-    } catch (PDOException $e) { /* best-effort */ }
-    return $dots;
-}
-
-/**
- * Asset Overview - card profile for the given monitor type.
- * Returns an array ['key' => ['icon'=>, 'label_key'=>, 'source'=>]]
- */
-function bk_get_type_card_profile($type) {
-    $profiles = [
-        'openwrt' => [
-            'cpu' => ['icon' => 'fa-microchip', 'label' => 'CPU', 'source' => 'details.cpu', 'unit' => '%'],
-            'ram' => ['icon' => 'fa-memory', 'label' => 'RAM', 'source' => 'details.ram', 'unit' => '%'],
-            'hdd' => ['icon' => 'fa-hard-drive', 'label' => 'Flash', 'source' => 'details.hdd', 'unit' => '%'],
-            'net' => ['icon' => 'fa-network-wired', 'label' => 'Síť', 'source' => 'details.net', 'unit' => ' KB/s'],
-            'temperature' => ['icon' => 'fa-temperature-half', 'label' => 'Teplota', 'source' => 'details.temperature', 'unit' => '°C'],
-            'wan' => ['icon' => 'fa-earth-europe', 'label' => 'WAN', 'source' => 'special.wan', 'unit' => ''],
-            'wireguard' => ['icon' => 'fa-shield-halved', 'label' => 'WireGuard', 'source' => 'special.wireguard', 'unit' => ''],
-            'wifi_clients' => ['icon' => 'fa-wifi', 'label' => 'Wi-Fi', 'source' => 'special.wifi', 'unit' => ''],
-            'conntrack' => ['icon' => 'fa-table-list', 'label' => 'Conntrack', 'source' => 'details.conntrack_pct', 'unit' => '%'],
-        ],
-        'vps' => [
-            'cpu' => ['icon' => 'fa-microchip', 'label' => 'CPU', 'source' => 'details.cpu', 'unit' => '%'],
-            'ram' => ['icon' => 'fa-memory', 'label' => 'RAM', 'source' => 'details.ram', 'unit' => '%'],
-            'hdd' => ['icon' => 'fa-hard-drive', 'label' => 'Disk', 'source' => 'details.hdd', 'unit' => '%'],
-            'load' => ['icon' => 'fa-gauge-high', 'label' => 'Load', 'source' => 'details.load1', 'unit' => ''],
-            'net' => ['icon' => 'fa-network-wired', 'label' => 'Síť', 'source' => 'details.net', 'unit' => ' KB/s'],
-            'temperature' => ['icon' => 'fa-temperature-half', 'label' => 'Teplota', 'source' => 'details.temperature', 'unit' => '°C'],
-            'swap' => ['icon' => 'fa-arrows-rotate', 'label' => 'Swap', 'source' => 'details.swap', 'unit' => '%'],
-            'uptime' => ['icon' => 'fa-clock', 'label' => 'Uptime', 'source' => 'details.uptime', 'unit' => 's'],
-        ],
-        'teamspeak' => [
-            'clients' => ['icon' => 'fa-users', 'label' => 'Klienti', 'source' => 'special.ts_clients', 'unit' => ''],
-            'voice' => ['icon' => 'fa-volume-high', 'label' => 'Voice', 'source' => 'special.ts_voice', 'unit' => ''],
-            'ping' => ['icon' => 'fa-signal', 'label' => 'Ping', 'source' => 'special.ts_ping', 'unit' => ' ms'],
-            'process_cpu' => ['icon' => 'fa-microchip', 'label' => 'CPU TS3', 'source' => 'details.ts3_process.cpu', 'unit' => '%'],
-            'process_ram' => ['icon' => 'fa-memory', 'label' => 'RAM TS3', 'source' => 'details.ts3_process.ram_mb', 'unit' => ' MB'],
-            'uptime' => ['icon' => 'fa-clock', 'label' => 'Uptime', 'source' => 'details.uptime', 'unit' => 's'],
-        ],
-        'minecraft' => [
-            'players' => ['icon' => 'fa-users', 'label' => 'Hráči', 'source' => 'special.mc_players', 'unit' => ''],
-            'version' => ['icon' => 'fa-code-branch', 'label' => 'Verze', 'source' => 'details.version', 'unit' => ''],
-            'tps' => ['icon' => 'fa-gauge-high', 'label' => 'TPS', 'source' => 'details.tps', 'unit' => ''],
-            'uptime' => ['icon' => 'fa-clock', 'label' => 'Uptime', 'source' => 'details.uptime', 'unit' => 's'],
-        ],
-        'web' => [
-            'response' => ['icon' => 'fa-stopwatch', 'label' => 'Odezva', 'source' => 'special.response_time', 'unit' => ' ms'],
-            'http' => ['icon' => 'fa-globe', 'label' => 'HTTP', 'source' => 'details.http_code', 'unit' => ''],
-            'ssl' => ['icon' => 'fa-lock', 'label' => 'SSL', 'source' => 'special.ssl_days', 'unit' => ' dní'],
-            'uptime' => ['icon' => 'fa-clock', 'label' => 'Uptime', 'source' => 'special.uptime_pct', 'unit' => '%'],
-        ],
-    ];
-    return $profiles[$type] ?? $profiles['vps'];
-}
-
-/**
  * The Routers section of the weekly digest, as language-neutral data.
  *
  * Its own function, not twenty lines inside `build_digest_data`, because it
@@ -14589,7 +13312,7 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
     $range_from = date('d.m.Y', $dg_from);
     $range_to = date('d.m.Y');
 
-    // --- Main server / hub location (excluded from regions, same logic as index.php) ---
+    // --- Main server / hub location (excluded from regions) ---
     $hub_location = bk_known_hub_location();
 
     // --- Trend snapshot from the previous period ---
@@ -14636,7 +13359,7 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
     $incident_count = count($dg_runs);
     $avg_latency = $overall['avg_latency'] !== null ? (int)round($overall['avg_latency']) : null;
 
-    // --- Agents (only those that ever actually reported - same logic as index.php) ---
+    // --- Agents (only those that ever actually reported) ---
     $agent_count = 0;
     $stmt_agents = $pdo->query("SELECT last_details FROM monitors WHERE agent_key IS NOT NULL AND agent_key != '' AND archived_at IS NULL");
     while ($row = $stmt_agents->fetch()) {
@@ -14654,7 +13377,7 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
                AVG(CASE WHEN response_time > 0 THEN response_time END) as avg_latency
         FROM monitor_logs
         WHERE checked_at >= DATE_SUB(NOW(), INTERVAL ? DAY) AND checked_from IS NOT NULL AND {$dg_active}
-              AND checked_from != 'Main Server'" . ($hub_location !== '' ? " AND checked_from != ?" : "") . "
+              AND checked_from NOT IN ('Main Server', 'Agent', 'Heartbeat')" . ($hub_location !== '' ? " AND checked_from != ?" : "") . "
         GROUP BY checked_from
         ORDER BY checked_from ASC
     ");
@@ -15908,8 +14631,11 @@ function check_cpanel($url, $timeout = 5) {
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $timeout);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
+        // Verified: the URL carries the exporter's key, and an unverified TLS
+        // connection hands it to anyone on the path. A bad certificate is a failed
+        // check with curl's reason, which is what the monitor should then show.
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
         curl_setopt($ch, CURLOPT_MAXREDIRS, 3);
         curl_setopt($ch, CURLOPT_USERAGENT, 'BloodKingsStatusBot/1.0');
@@ -15957,9 +14683,10 @@ function check_cpanel($url, $timeout = 5) {
                 'timeout' => $timeout,
                 'header' => "User-Agent: BloodKingsStatusBot/1.0\r\n"
             ],
+            // Verified, as on the cURL path above: the URL carries the key.
             'ssl' => [
-                'verify_peer' => false,
-                'verify_peer_name' => false
+                'verify_peer' => true,
+                'verify_peer_name' => true
             ]
         ]);
         $response = @file_get_contents($url, false, $context);
@@ -16200,7 +14927,22 @@ function bk_public_sub_notify(PDO $pdo, array $monitor, string $new_status): voi
     if (!$subs) {
         return;
     }
-    $base_origin = bk_link_origin();
+    // Only site_url gives these mails their links (R85). Cron runs from the
+    // CLI with no Host, and bk_link_origin() fell back to http://localhost
+    // there: the status link, the unsubscribe link and List-Unsubscribe led
+    // nowhere, so a subscriber could not even leave. Without site_url nothing
+    // goes out, one row in the outgoing log says why, and the site-health
+    // banner in /app asks for the address.
+    $base_origin = bk_site_origin((string)get_setting('site_url', ''));
+    if ($base_origin === '') {
+        [$held_subject, $held_reason] = bk_with_email_lang((string)get_setting('email_lang', 'cs'), fn (): array => [
+            sprintf(t($new_status === 'down' ? 'pubsub_down_subject' : 'pubsub_up_subject'), $monitor['name']),
+            t('pubsub_held_no_site_url'),
+        ]);
+        bk_log_notification($pdo, (int)($monitor['id'] ?? 0), $new_status, 'email', null, false,
+            $held_reason, 'subscriber_broadcast', $held_subject, delivery: 'failed');
+        return;
+    }
     $render = bk_render_per_lang(function () use ($monitor, $new_status, $base_origin) {
         $site = get_setting('site_title', 'Blood Kings Monitoring');
         $subject = sprintf(t($new_status === 'down' ? 'pubsub_down_subject' : 'pubsub_up_subject'), $monitor['name']);
@@ -16269,6 +15011,20 @@ function bk_link_origin(): string {
 }
 
 /**
+ * The accent colour of the settings (custom_color_theme) as ui_config gives
+ * it to /app (R119): '#rrggbb' in lower case, '#abc' spelled out, or null for
+ * an empty or invalid value. The endpoint is public and /app writes the colour
+ * into a stylesheet, so nothing but a colour may get through.
+ */
+function bk_accent_color(string $raw): ?string {
+    $value = strtolower(trim($raw));
+    if (preg_match('/^#([0-9a-f])([0-9a-f])([0-9a-f])$/', $value, $m)) {
+        return '#' . $m[1] . $m[1] . $m[2] . $m[2] . $m[3] . $m[3];
+    }
+    return preg_match('/^#[0-9a-f]{6}$/', $value) ? $value : null;
+}
+
+/**
  * The origin (scheme://host[:port]) of the site_url setting, or '' when it is
  * empty or not an absolute http(s) URL.
  *
@@ -16319,57 +15075,6 @@ function bk_trusted_link_host(string $http_host, string $server_name, array $all
 }
 
 /**
- * The 2FA card of the legacy Profile: the state and the way to /app, where 2FA
- * is switched on and off (api.php's totp_* actions, with the password).
- */
-function bk_render_totp_section($me) {
-    return '<div class="admin-card" id="totp-section">'
-        . '<div class="admin-header"><h2><i class="fas fa-shield-halved"></i> Dvoufázové ověření (2FA)</h2></div>'
-        . '<p style="font-size: 0.85rem; color: var(--text-muted);">'
-        . (!empty($me['totp_enabled']) ? '2FA je na tomhle účtu zapnuté.' : '2FA je vypnuté.')
-        . ' Zapíná a vypíná se v profilu aplikace.</p>'
-        . '<a href="' . htmlspecialchars(bk_app_url('/profile')) . '" class="btn"><i class="fas fa-arrow-right"></i> Otevřít profil</a>'
-        . '</div>';
-}
-
-/**
- * Renders the linked OAuth accounts card (Profile) - only one provider at a
- * time (the schema has a single oauth_provider/oauth_id column pair per user).
- * Linking starts on the profile in /app, with the password (admin.php?link_oauth=
- * forwards there), never by e-mail.
- */
-function bk_render_oauth_section($me) {
-    $providers = bk_oauth_providers();
-    $linked_provider = $me['oauth_provider'] ?? null;
-
-    $html = '<div id="oauth-section">';
-    if (!empty($linked_provider) && isset($providers[$linked_provider])) {
-        $cfg = $providers[$linked_provider];
-        $html .= '<p style="font-size: 0.85rem;"><i class="' . htmlspecialchars($cfg['icon']) . '" style="color: ' . htmlspecialchars($cfg['brand_color']) . ';"></i> Propojeno s <strong>' . htmlspecialchars($cfg['label']) . '</strong>.</p>'
-            . '<form action="admin.php#profile-section" method="POST" style="max-width: 320px;">' . bk_csrf_field()
-            . '<div class="form-group"><label for="oauth_unlink_password">Heslo pro potvrzení odpojení</label>'
-            . '<input type="password" name="oauth_unlink_password" id="oauth_unlink_password" class="form-control" autocomplete="off" required></div>'
-            . '<button type="submit" name="oauth_unlink" class="btn btn-danger" onclick="return confirm(\'Opravdu odpojit propojený účet?\');"><i class="fas fa-link-slash"></i> Odpojit</button>'
-            . '</form>';
-    } else {
-        $html .= '<p style="font-size: 0.85rem; color: var(--text-muted);">Žádný účet zatím není propojený. Propojení umožní přihlášení bez hesla.</p>'
-            . '<div style="display: flex; flex-direction: column; gap: 0.5rem; max-width: 280px;">';
-        $any_configured = false;
-        foreach ($providers as $key => $cfg) {
-            if (empty(get_setting('oauth_' . $key . '_client_id'))) continue;
-            $any_configured = true;
-            $html .= '<a href="admin.php?link_oauth=' . $key . '" class="btn btn-oauth" style="--oauth-bg: ' . htmlspecialchars($cfg['brand_color']) . ';"><i class="' . htmlspecialchars($cfg['icon']) . '"></i> Propojit ' . htmlspecialchars($cfg['label']) . '</a>';
-        }
-        if (!$any_configured) {
-            $html .= '<p style="font-size: 0.8rem; color: var(--text-muted);">Žádný OAuth poskytovatel není nakonfigurovaný - nastavte Client ID/Secret v Nastavení -> Integrace.</p>';
-        }
-        $html .= '</div>';
-    }
-    $html .= '</div>';
-    return $html;
-}
-
-/**
  * CSRF protection (synchronizer token pattern) - one token per session, lazily
  * generated on first need. bk_csrf_field() goes into every <form>,
  * bk_csrf_check() is called at the start of every state-changing handler
@@ -16381,18 +15086,6 @@ function bk_csrf_token() {
         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
     }
     return $_SESSION['csrf_token'];
-}
-
-function bk_csrf_field() {
-    return '<input type="hidden" name="csrf_token" value="' . htmlspecialchars(bk_csrf_token()) . '">';
-}
-
-function bk_csrf_check() {
-    $submitted = (string)($_POST['csrf_token'] ?? '');
-    if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], $submitted)) {
-        http_response_code(403);
-        exit('Neplatný nebo vypršelý bezpečnostní token (CSRF). Obnovte stránku a zkuste akci znovu.');
-    }
 }
 
 /**
@@ -16417,6 +15110,60 @@ function bk_audit_log($pdo, $action, $description = '', $target_type = null, $ta
     } catch (PDOException $e) {
         // Table missing yet or DB error - the audit log is best-effort and must not kill the main action
     }
+}
+
+/**
+ * Whether a password confirmed at $confirmed_at still covers a sensitive
+ * action at $now (R356). One check opens a window of $window seconds for the
+ * profile, 2FA, OAuth, the user management and the sensitive settings. A
+ * stolen session gets none of them without the password, and the owner is
+ * not asked again for every step of one sitting. A time ahead of $now proves
+ * nothing.
+ */
+function bk_reauth_fresh(?int $confirmed_at, int $now, int $window = 600): bool {
+    return $confirmed_at !== null && $confirmed_at <= $now && $now - $confirmed_at < $window;
+}
+
+/**
+ * Opens the window of bk_reauth_fresh() now. Only while the session can still
+ * be written: a read-only endpoint has closed it, and a write there is lost.
+ */
+function bk_reauth_mark(): void {
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        $_SESSION['reauth_at'] = time();
+    }
+}
+
+/**
+ * The sensitive keys a settings save would really change (R356), so only
+ * those ask for the password. The form posts every field, so a key counts
+ * only when its value differs from what the form was given: $current holds
+ * get_setting() with its default. A masked secret posted back and a key that
+ * config.php fixes change nothing. Values are trimmed as the save trims them.
+ *
+ * @param array<string, mixed> $posted
+ * @param array<string, string> $current
+ * @param string[] $sensitive
+ * @param string[] $secret
+ * @param string[] $env_locked
+ * @return string[]
+ */
+function bk_settings_sensitive_changes(array $posted, array $current, array $sensitive, array $secret, array $env_locked): array {
+    $changed = [];
+    foreach ($posted as $key => $val) {
+        $key = (string)$key;
+        if (!in_array($key, $sensitive, true) || in_array($key, $env_locked, true)) {
+            continue;
+        }
+        $val = is_string($val) ? trim($val) : (is_scalar($val) ? (string)$val : '');
+        if (in_array($key, $secret, true) && str_starts_with($val, '••••••')) {
+            continue;
+        }
+        if ($val !== (string)($current[$key] ?? '')) {
+            $changed[] = $key;
+        }
+    }
+    return $changed;
 }
 
 /**
@@ -16540,86 +15287,14 @@ function bk_login_start_session(PDO $pdo, array $user, string $via): void {
     $_SESSION['admin_id'] = $user['id'];
     $_SESSION['admin_role'] = $user['role'];
     unset($_SESSION['pending_2fa_user_id'], $_SESSION['pending_2fa_via'],
-        $_SESSION['oauth_state'], $_SESSION['oauth_provider'], $_SESSION['oauth_link_user_id']);
+        $_SESSION['oauth_state'], $_SESSION['oauth_provider'], $_SESSION['oauth_link_user_id'], $_SESSION['reauth_at']);
+    // A password typed just now covers the next few minutes (R356). An OAuth
+    // sign-in proves the provider account, not the password, so it opens nothing.
+    if (str_starts_with($via, 'Password')) {
+        bk_reauth_mark();
+    }
     bk_csrf_token();
     bk_audit_log($pdo, 'login_success', $via, 'user', $user['id'], $user['id'], $user['username']);
-}
-
-/**
- * A standalone page with the latest audit log records (who/when/what) - admin
- * only, read-only (no CSRF token needed). Its own shell instead of hooking into
- * the main admin.php template, so it does not depend on the main request's
- * variables (same approach as bk_render_setup_wizard()).
- */
-function bk_render_audit_log_page($pdo, $site_title) {
-    $page = max(1, (int)($_GET['page'] ?? 1));
-    $per_page = 100;
-    $offset = ($page - 1) * $per_page;
-
-    $total = (int)$pdo->query("SELECT COUNT(*) FROM audit_log")->fetchColumn();
-    $stmt = $pdo->prepare("SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ? OFFSET ?");
-    $stmt->bindValue(1, $per_page, PDO::PARAM_INT);
-    $stmt->bindValue(2, $offset, PDO::PARAM_INT);
-    $stmt->execute();
-    $rows = $stmt->fetchAll();
-
-    $action_labels = [
-        'login_success' => 'Přihlášení', 'login_failed' => 'Neúspěšné přihlášení', 'logout' => 'Odhlášení',
-        'monitor_created' => 'Monitor vytvořen', 'monitor_updated' => 'Monitor upraven', 'monitor_deleted' => 'Monitor smazán',
-        'monitor_notif_toggled' => 'Přepnuta notifikace monitoru', 'monitor_maintenance_toggled' => 'Přepnuta údržba',
-        'monitor_history_cleared' => 'Vymazána historie monitoru',
-        'asset_renamed' => 'Asset přejmenován', 'asset_deleted' => 'Asset smazán',
-        'settings_updated' => 'Nastavení uloženo', 'profile_updated' => 'Profil upraven', 'password_changed' => 'Heslo změněno',
-        'totp_enabled' => '2FA zapnuto', 'totp_disabled' => '2FA vypnuto', 'subscriptions_updated' => 'Odběry upraveny',
-        'user_created' => 'Uživatel vytvořen', 'user_updated' => 'Uživatel upraven', 'user_deleted' => 'Uživatel smazán',
-        'incident_created' => 'Incident vytvořen', 'incident_updated' => 'Incident upraven', 'incident_deleted' => 'Incident smazán',
-        'remote_action_triggered' => 'Vzdálená akce zařazena', 'test_email_sent' => 'Testovací e-mail odeslán',
-        'location_redetected' => 'Lokace znovu zjištěna', 'digest_sent' => 'Digest odeslán',
-        'wizard_step_completed' => 'Krok wizardu dokončen', 'wizard_completed' => 'Wizard dokončen',
-        'oauth_linked' => 'OAuth účet propojen', 'oauth_unlinked' => 'OAuth účet odpojen',
-        'password_reset_requested' => 'Vyžádán reset hesla', 'password_set_via_link' => 'Heslo nastaveno přes odkaz',
-    ];
-
-    $rows_html = '';
-    foreach ($rows as $r) {
-        $label = $action_labels[$r['action']] ?? $r['action'];
-        $color = str_contains($r['action'], 'failed') || str_contains($r['action'], 'deleted') ? '#ef233c'
-            : (str_contains($r['action'], 'created') || str_contains($r['action'], 'success') || $r['action'] === 'wizard_completed' ? '#1ec773' : '#e1e1e6');
-        $rows_html .= '<tr>'
-            . '<td style="white-space:nowrap;">' . htmlspecialchars(date('d.m.Y H:i:s', strtotime($r['created_at']))) . '</td>'
-            . '<td>' . htmlspecialchars($r['actor_username'] ?? '(neznámý)') . '</td>'
-            . '<td style="color:' . $color . ';">' . htmlspecialchars($label) . '</td>'
-            . '<td>' . htmlspecialchars($r['description'] ?? '') . '</td>'
-            . '<td style="white-space:nowrap; color: var(--text-muted);">' . htmlspecialchars($r['ip_address'] ?? '') . '</td>'
-            . '</tr>';
-    }
-    if (empty($rows)) {
-        $rows_html = '<tr><td colspan="5" style="text-align:center; color: var(--text-muted); padding: 2rem;">Zatím žádné záznamy.</td></tr>';
-    }
-
-    $total_pages = max(1, (int)ceil($total / $per_page));
-    $pagination = '';
-    if ($total_pages > 1) {
-        $pagination = '<div style="display:flex; gap:0.5rem; justify-content:center; margin-top:1rem;">';
-        if ($page > 1) $pagination .= '<a href="admin.php?view=audit_log&page=' . ($page - 1) . '" class="btn btn-secondary btn-sm">&laquo; Novější</a>';
-        $pagination .= '<span style="align-self:center; font-size:0.8rem; color: var(--text-muted);">Strana ' . $page . ' / ' . $total_pages . '</span>';
-        if ($page < $total_pages) $pagination .= '<a href="admin.php?view=audit_log&page=' . ($page + 1) . '" class="btn btn-secondary btn-sm">Starší &raquo;</a>';
-        $pagination .= '</div>';
-    }
-
-    echo '<!DOCTYPE html><html lang="cs"><head><meta charset="UTF-8"><title>Audit log | ' . htmlspecialchars($site_title) . '</title>'
-        . '<link rel="stylesheet" href="assets/style.css?v=' . filemtime(__DIR__ . '/assets/style.css') . '">'
-        . '<link rel="stylesheet" href="' . BK_CDN_FONTAWESOME . '" integrity="' . BK_CDN_FONTAWESOME_SRI . '" crossorigin="anonymous"></head>'
-        . '<body>'
-        . '<header><div class="container header-wrapper"><a href="admin.php" class="logo"><i class="fas fa-server" style="color: var(--color-red);"></i> ' . htmlspecialchars($site_title) . ' <span>Admin</span></a>'
-        . '<div class="nav-links"><a href="admin.php"><i class="fas fa-arrow-left"></i> Zpět do administrace</a></div></div></header>'
-        . '<div class="container">'
-        . '<div class="admin-card"><div class="admin-header"><h2><i class="fas fa-clipboard-list"></i> Audit log (' . $total . ' záznamů)</h2></div>'
-        . '<p style="font-size:0.8rem; color: var(--text-muted); margin-bottom:1rem;">Kdo, kdy a co udělal v administraci - přihlášení, mazání, změny nastavení a uživatelů, odeslané e-maily.</p>'
-        . '<div style="overflow-x:auto;"><table class="admin-table"><thead><tr><th>Kdy</th><th>Kdo</th><th>Akce</th><th>Detail</th><th>IP</th></tr></thead><tbody>' . $rows_html . '</tbody></table></div>'
-        . $pagination
-        . '</div></div></body></html>';
-    exit;
 }
 
 /**
@@ -16686,216 +15361,6 @@ function bk_password_reset_request(PDO $pdo, string $email, string $site_title):
 }
 
 /**
- * "Forgotten password" - the e-mail form + sending the link. The response is
- * always the same whether the e-mail exists or not, otherwise the form could
- * be abused to verify which e-mails are registered.
- */
-function bk_render_forgot_password_page($pdo, $site_title) {
-    $sent = false;
-    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['forgot_password_request'])) {
-        bk_csrf_check();
-        // The actual sending lives in bk_password_reset_request() so the React
-        // API path can do the same and the e-mail text exists in one place only.
-        bk_password_reset_request($pdo, trim($_POST['email'] ?? ''), $site_title);
-        $sent = true;
-    }
-
-    $body_html = '<h2><i class="fas fa-unlock-alt" style="color: var(--color-red); margin-right: 0.5rem;"></i> Zapomenuté heslo</h2>';
-    if ($sent) {
-        $body_html .= '<div class="alert alert-success">Pokud e-mail existuje v systému, byl na něj odeslán odkaz pro nastavení nového hesla.</div>'
-            . '<a href="admin.php" class="btn btn-secondary" style="width:100%;">Zpět na přihlášení</a>';
-    } else {
-        $body_html .= '<form action="admin.php?action=forgot_password" method="POST">' . bk_csrf_field()
-            . '<div class="form-group"><label for="email">E-mail</label><input type="email" name="email" id="email" class="form-control" required autofocus></div>'
-            . '<button type="submit" name="forgot_password_request" class="btn" style="width:100%; margin-top:1rem;"><i class="fas fa-paper-plane"></i> Odeslat odkaz</button>'
-            . '</form><a href="admin.php" style="display:block; text-align:center; margin-top:1rem; font-size:0.85rem; color: var(--text-muted);">Zpět na přihlášení</a>';
-    }
-
-    echo '<!DOCTYPE html><html lang="cs"><head><meta charset="UTF-8"><title>Zapomenuté heslo | ' . htmlspecialchars($site_title) . '</title>'
-        . '<link rel="stylesheet" href="assets/style.css?v=' . filemtime(__DIR__ . '/assets/style.css') . '">'
-        . '<link rel="stylesheet" href="' . BK_CDN_FONTAWESOME . '" integrity="' . BK_CDN_FONTAWESOME_SRI . '" crossorigin="anonymous"></head>'
-        . '<body style="display:flex; align-items:center; justify-content:center; min-height:100vh; padding: 2rem 0;">'
-        . '<div class="login-wrapper" style="max-width: 380px;">' . $body_html . '</div>'
-        . '</body></html>';
-    exit;
-}
-
-/**
- * Password setup via an e-mail link - serves both the new-user invitation
- * (see save_user in admin.php) and the forgotten password (see above). The
- * token proves e-mail ownership, nothing else about identity.
- */
-function bk_render_set_password_page($pdo, $site_title) {
-    $raw_token = trim($_GET['token'] ?? $_POST['token'] ?? '');
-    $error = '';
-    $done = false;
-    $user = null;
-
-    if (empty($raw_token)) {
-        $error = 'Chybí token pro nastavení hesla.';
-    } else {
-        $token_hash = hash('sha256', $raw_token);
-        $stmt = $pdo->prepare("SELECT id, username FROM users WHERE password_reset_token_hash = ? AND password_reset_expires > NOW() LIMIT 1");
-        $stmt->execute([$token_hash]);
-        $user = $stmt->fetch();
-
-        if (!$user) {
-            $error = 'Odkaz je neplatný nebo už vypršel. Požádejte prosím o nový.';
-        } elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['set_password'])) {
-            bk_csrf_check();
-            $new_password = $_POST['password'] ?? '';
-            $confirm = $_POST['password_confirm'] ?? '';
-            if (strlen($new_password) < 8) {
-                $error = 'Heslo musí mít alespoň 8 znaků.';
-            } elseif ($new_password !== $confirm) {
-                $error = 'Hesla se neshodují.';
-            } else {
-                $new_hash = password_hash($new_password, PASSWORD_BCRYPT);
-                $stmt_up = $pdo->prepare("UPDATE users SET password_hash = ?, password_reset_token_hash = NULL, password_reset_expires = NULL WHERE id = ?");
-                $stmt_up->execute([$new_hash, $user['id']]);
-                bk_audit_log($pdo, 'password_set_via_link', '', 'user', $user['id'], $user['id'], $user['username']);
-                $done = true;
-            }
-        }
-    }
-
-    $body_html = '<h2><i class="fas fa-key" style="color: var(--color-red); margin-right: 0.5rem;"></i> Nastavení hesla</h2>';
-    if ($done) {
-        $body_html .= '<div class="alert alert-success">Heslo bylo úspěšně nastaveno.</div><a href="admin.php" class="btn" style="width:100%;">Přihlásit se</a>';
-    } elseif (!empty($error) && !$user) {
-        $body_html .= '<div class="alert alert-danger">' . htmlspecialchars($error) . '</div>'
-            . '<a href="admin.php?action=forgot_password" class="btn btn-secondary" style="width:100%;">Požádat o nový odkaz</a>';
-    } else {
-        if (!empty($error)) {
-            $body_html .= '<div class="alert alert-danger">' . htmlspecialchars($error) . '</div>';
-        }
-        $body_html .= '<form action="admin.php?action=set_password&token=' . htmlspecialchars($raw_token) . '" method="POST">' . bk_csrf_field()
-            . '<div class="form-group"><label for="password">Nové heslo</label><input type="password" name="password" id="password" class="form-control" autocomplete="new-password" required autofocus></div>'
-            . '<div class="form-group"><label for="password_confirm">Nové heslo znovu</label><input type="password" name="password_confirm" id="password_confirm" class="form-control" autocomplete="new-password" required></div>'
-            . '<button type="submit" name="set_password" class="btn" style="width:100%; margin-top:1rem;"><i class="fas fa-check"></i> Nastavit heslo</button>'
-            . '</form>';
-    }
-
-    echo '<!DOCTYPE html><html lang="cs"><head><meta charset="UTF-8"><title>Nastavení hesla | ' . htmlspecialchars($site_title) . '</title>'
-        . '<link rel="stylesheet" href="assets/style.css?v=' . filemtime(__DIR__ . '/assets/style.css') . '">'
-        . '<link rel="stylesheet" href="' . BK_CDN_FONTAWESOME . '" integrity="' . BK_CDN_FONTAWESOME_SRI . '" crossorigin="anonymous"></head>'
-        . '<body style="display:flex; align-items:center; justify-content:center; min-height:100vh; padding: 2rem 0;">'
-        . '<div class="login-wrapper" style="max-width: 380px;">' . $body_html . '</div>'
-        . '</body></html>';
-    exit;
-}
-
-/**
- * The forced setup wizard after a fresh install - 3 steps (account, cron_key,
- * site basics); on completion it sets the single source of truth
- * setup_completed in settings. admin.php calls this function and ends the
- * request outright until the flag is '1' - no other admin action runs first
- * (see the call below). Replaces the former hardcoded password-hash comparison in the security banner.
- */
-function bk_render_setup_wizard($pdo, $me) {
-    $step = (int)($_GET['step'] ?? 1);
-    if ($step < 1 || $step > 3) $step = 1;
-    $error = '';
-
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        bk_csrf_check();
-
-        if (isset($_POST['wizard_step1'])) {
-            $new_username = trim($_POST['username'] ?? '');
-            $new_email = trim($_POST['email'] ?? '');
-            $new_password = $_POST['password'] ?? '';
-            $confirm_password = $_POST['password_confirm'] ?? '';
-            if (empty($new_username) || empty($new_email)) {
-                $error = 'Uživatelské jméno a e-mail jsou povinné.';
-            } elseif (strlen($new_password) < 8) {
-                $error = 'Heslo musí mít alespoň 8 znaků.';
-            } elseif ($new_password !== $confirm_password) {
-                $error = 'Hesla se neshodují.';
-            } else {
-                $new_hash = password_hash($new_password, PASSWORD_BCRYPT);
-                $stmt = $pdo->prepare("UPDATE users SET username = ?, email = ?, password_hash = ? WHERE id = ?");
-                $stmt->execute([$new_username, $new_email, $new_hash, $me['id']]);
-                $_SESSION['admin_username'] = $new_username;
-                bk_audit_log($pdo, 'wizard_step_completed', 'Krok 1 - účet', 'user', $me['id']);
-                header('Location: admin.php?action=setup_wizard&step=2');
-                exit;
-            }
-            $step = 1;
-        } elseif (isset($_POST['wizard_step2'])) {
-            $cron_key = trim($_POST['cron_key'] ?? '');
-            if (empty($cron_key)) {
-                $error = 'Cron key nesmí být prázdný.';
-            } else {
-                bk_setting_set($pdo, 'cron_key', $cron_key);
-                bk_audit_log($pdo, 'wizard_step_completed', 'Krok 2 - cron_key', 'user', $me['id']);
-                header('Location: admin.php?action=setup_wizard&step=3');
-                exit;
-            }
-            $step = 2;
-        } elseif (isset($_POST['wizard_step3'])) {
-            $new_site_title = trim($_POST['site_title'] ?? '') ?: 'Blood Kings Status';
-            $new_site_url = trim($_POST['site_url'] ?? '');
-            foreach (['site_title' => $new_site_title, 'site_url' => $new_site_url, 'setup_completed' => '1'] as $k => $v) {
-                bk_setting_set($pdo, $k, $v);
-            }
-            bk_audit_log($pdo, 'wizard_completed', $new_site_title, 'user', $me['id']);
-            header('Location: admin.php');
-            exit;
-        }
-    }
-
-    $steps_labels = ['1' => 'Účet', '2' => 'Cron key', '3' => 'Základy webu'];
-    $site_title_current = get_setting('site_title', 'Blood Kings');
-
-    $body = '<h2><i class="fas fa-flag-checkered" style="color: var(--color-red); margin-right: 0.5rem;"></i> Dokončení instalace</h2>'
-        . '<p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 1.25rem;">Než budete moct appku běžně používat, projděte prosím tyhle kroky - vyřeší se tím výchozí přístupové údaje z čerstvé instalace.</p>';
-
-    $body .= '<div style="display: flex; gap: 0.5rem; margin-bottom: 1.5rem;">';
-    foreach ($steps_labels as $n => $label) {
-        $active = ((int)$n === $step);
-        $done = ((int)$n < $step);
-        $color = $active ? 'var(--color-red)' : ($done ? 'var(--color-green)' : 'var(--text-muted)');
-        $body .= '<div style="flex:1; text-align:center; font-size:0.75rem; color:' . $color . '; border-bottom: 2px solid ' . $color . '; padding-bottom: 0.4rem;">' . ($done ? '<i class="fas fa-check"></i> ' : htmlspecialchars($n) . '. ') . htmlspecialchars($label) . '</div>';
-    }
-    $body .= '</div>';
-
-    if (!empty($error)) {
-        $body .= '<div class="alert alert-danger">' . htmlspecialchars($error) . '</div>';
-    }
-
-    if ($step === 1) {
-        $body .= '<form action="admin.php?action=setup_wizard" method="POST">' . bk_csrf_field()
-            . '<div class="form-group"><label for="username">Uživatelské jméno</label><input type="text" name="username" id="username" class="form-control" value="' . htmlspecialchars($me['username']) . '" required></div>'
-            . '<div class="form-group"><label for="email">E-mail</label><input type="email" name="email" id="email" class="form-control" value="' . htmlspecialchars($me['email'] ?? '') . '" required></div>'
-            . '<div class="form-group"><label for="password">Nové heslo</label><input type="password" name="password" id="password" class="form-control" autocomplete="new-password" required></div>'
-            . '<div class="form-group"><label for="password_confirm">Nové heslo znovu</label><input type="password" name="password_confirm" id="password_confirm" class="form-control" autocomplete="new-password" required></div>'
-            . '<button type="submit" name="wizard_step1" class="btn" style="width:100%; margin-top:1rem;"><i class="fas fa-arrow-right"></i> Pokračovat</button>'
-            . '</form>';
-    } elseif ($step === 2) {
-        $suggested_key = bin2hex(random_bytes(16));
-        $body .= '<p style="font-size:0.8rem; color:var(--text-muted); margin-bottom:0.75rem;">Chrání HTTP spouštění cron.php a Distributed Node API (node_api.php). Předvyplněná náhodná hodnota je bezpečná, klidně ji nechte tak.</p>'
-            . '<form action="admin.php?action=setup_wizard" method="POST">' . bk_csrf_field()
-            . '<div class="form-group"><label for="cron_key">Cron key</label><input type="text" name="cron_key" id="cron_key" class="form-control" value="' . htmlspecialchars($suggested_key) . '" required></div>'
-            . '<button type="submit" name="wizard_step2" class="btn" style="width:100%; margin-top:1rem;"><i class="fas fa-arrow-right"></i> Pokračovat</button>'
-            . '</form>';
-    } else {
-        $body .= '<form action="admin.php?action=setup_wizard" method="POST">' . bk_csrf_field()
-            . '<div class="form-group"><label for="site_title">Název webu</label><input type="text" name="site_title" id="site_title" class="form-control" value="' . htmlspecialchars($site_title_current) . '" required></div>'
-            . '<div class="form-group"><label for="site_url">URL webu (pro odkazy v digestu)</label><input type="url" name="site_url" id="site_url" class="form-control" value="' . htmlspecialchars(get_setting('site_url', '')) . '" placeholder="https://status.vasedomena.cz"></div>'
-            . '<button type="submit" name="wizard_step3" class="btn" style="width:100%; margin-top:1rem;"><i class="fas fa-check"></i> Dokončit instalaci</button>'
-            . '</form>';
-    }
-
-    echo '<!DOCTYPE html><html lang="cs"><head><meta charset="UTF-8"><title>Dokončení instalace | ' . htmlspecialchars($site_title_current) . '</title>'
-        . '<link rel="stylesheet" href="assets/style.css?v=' . filemtime(__DIR__ . '/assets/style.css') . '">'
-        . '<link rel="stylesheet" href="' . BK_CDN_FONTAWESOME . '" integrity="' . BK_CDN_FONTAWESOME_SRI . '" crossorigin="anonymous"></head>'
-        . '<body style="display:flex; align-items:center; justify-content:center; min-height:100vh; padding: 2rem 0;">'
-        . '<div class="login-wrapper" style="max-width: 420px;">' . $body . '</div>'
-        . '</body></html>';
-    exit;
-}
-
-/**
  * Sends a push notification via the Pushover API
  */
 function send_pushover_alert($user_key, $api_token, $title, $message, $priority = 0) {
@@ -16948,17 +15413,6 @@ function bk_format_bytes_cz($bytes) {
     if ($bytes >= 1048576) return round($bytes / 1048576, 1) . ' MB';
     if ($bytes >= 1024) return round($bytes / 1024, 0) . ' KB';
     return number_format($bytes, 0, ',', ' ') . ' B';
-}
-
-/**
- * Converts a packet count to a human-readable format (e.g. 707M Pkts, 2.57B Pkts).
- */
-function bk_format_packets_cz($cnt) {
-    $cnt = (float)$cnt;
-    if ($cnt >= 1000000000) return round($cnt / 1000000000, 2) . ' B Pkts.';
-    if ($cnt >= 1000000) return round($cnt / 1000000, 2) . ' M Pkts.';
-    if ($cnt >= 1000) return round($cnt / 1000, 1) . ' k Pkts.';
-    return number_format($cnt, 0, ',', ' ') . ' Pkts.';
 }
 
 /**
@@ -17168,7 +15622,7 @@ function bk_get_interface_traffic_stats($pdo, $monitor_id) {
             ];
         }
     } catch (PDOException $e) {
-        // The callers log it: api.php answers 500, monitor.php shows nothing.
+        // The caller logs it: api.php, through bk_get_link_traffic(), answers 500.
         throw $e;
     }
     return $result;
@@ -20057,11 +18511,26 @@ function bk_agent_is_silent(array $details, ?int $now = null): ?bool {
 }
 
 /**
+ * bk_agent_is_silent for the three questions "is the router gone?" - the
+ * agent_offline alert, an agent monitor's DOWN and the agent_silent issue: a
+ * heartbeat after a refused report (agent 0.1.15) says the router is up,
+ * though its data stopped (bk_agent_alive_at). Every other reader keeps
+ * bk_agent_is_silent: the data it shows is that of the last stored report.
+ */
+function bk_agent_is_gone(array $details, ?int $now = null): ?bool {
+    $offline_secs = bk_agent_offline_secs();
+    if ($offline_secs === null || (int)($details['agent_last_seen'] ?? 0) <= 0) {
+        return null;
+    }
+    return (($now ?? time()) - bk_agent_alive_at($details)) > $offline_secs;
+}
+
+/**
  * Detection of data COLLECTION outages for one monitor - not outages of the service.
  * The principle (2026-08-05, after two weeks of invisibly dead cpanel collection):
  * when data stops being collected, the frontend must scream, not silently show nothing.
  * Returns items {type, message, since}; an empty array = collection healthy.
- * Shared between api.php (React SPA) and index.php (the public status page).
+ * api.php serves it to the React app.
  */
 function bk_get_collection_issues(array $monitor_row, array $details): array {
     $issues = [];
@@ -20081,9 +18550,11 @@ function bk_get_collection_issues(array $monitor_row, array $details): array {
     // 2. The agent stopped reporting (agent_last_seen older than the offline
     //    timeout). Only for monitors that ever had an agent - otherwise every
     //    web would scream - and never while the detection is switched off.
-    //    Step 8 compares against the same timestamp for every agent.
+    //    Step 8 compares against the same timestamp for every agent. A
+    //    heartbeat after a refused report keeps a router that is up out of it
+    //    (bk_agent_is_gone); the minutes still count from the last report.
     $agent_last_seen = (int)($details['agent_last_seen'] ?? 0);
-    if (bk_agent_is_silent($details) === true) {
+    if (bk_agent_is_gone($details) === true) {
         $issues[] = [
             'type' => 'agent_silent',
             'message' => sprintf(t('collection_issue_agent_silent'), round((time() - $agent_last_seen) / 60)),
@@ -20201,14 +18672,61 @@ function bk_get_collection_issues(array $monitor_row, array $details): array {
     }
 
     // 8. A report the server could not read at all (bk_agent_report_unreadable).
-    //    Shown until a report gets through again.
+    //    Shown until a report gets through again. Without `bytes` the server
+    //    never read the latest refused body and has only the agent's heartbeat
+    //    (a 413 never reaches PHP), so it must not claim the JSON was bad.
     $unreadable = is_array($details['report_unreadable'] ?? null) ? $details['report_unreadable'] : [];
     $unreadable_at = bk_ranged_int($unreadable['at'] ?? null, 1, PHP_INT_MAX);
     if ($unreadable_at !== null && $unreadable_at >= $agent_last_seen) {
+        $message = isset($unreadable['bytes'])
+            ? sprintf(t('collection_issue_report_unreadable'), (string)($unreadable['reason'] ?? '?'))
+            : sprintf(t('collection_issue_report_refused'), (string)($unreadable['agent_http'] ?? '?'));
+        $suspect = array_values(array_filter(is_array($unreadable['suspect_keys'] ?? null) ? $unreadable['suspect_keys'] : [], 'is_string'));
+        if ($suspect !== []) {
+            $message .= ' ' . sprintf(t('collection_issue_report_suspect_keys'), implode(', ', array_slice($suspect, 0, 10)));
+        }
         $issues[] = [
             'type' => 'report_unreadable',
-            'message' => sprintf(t('collection_issue_report_unreadable'), (string)($unreadable['reason'] ?? '?')),
+            'message' => $message,
             'since' => date('c', bk_ranged_int($unreadable['since'] ?? null, 1, PHP_INT_MAX) ?? $unreadable_at),
+        ];
+    }
+
+    // 9. Collectors the agent gave up on (`collect_errors`, agent 0.1.15).
+    //    Rebuilt by every report, so it ends by itself. A held kernel call has
+    //    an issue of its own, which a routine timeout must not bury. Only a
+    //    new report replaces the list, so after the agent goes silent the
+    //    issue stays next to agent_silent on purpose: a held call right before
+    //    the router went quiet is the crash hunt's lead. The text therefore
+    //    says what the last report said, never that the router is alive now.
+    //    `error:*` raises nothing yet (H6 decides).
+    $ce_stuck = [];
+    $ce_missing = [];
+    foreach (is_array($details['collect_errors'] ?? null) ? $details['collect_errors'] : [] as $ce_token) {
+        $ce_parts = is_string($ce_token) ? explode(':', $ce_token, 3) : [];
+        if (count($ce_parts) < 2) {
+            continue;
+        }
+        // `wifi (phy0-ap0)`: the tag, and the radio when the token names one.
+        $ce_label = isset($ce_parts[2]) ? $ce_parts[1] . ' (' . $ce_parts[2] . ')' : $ce_parts[1];
+        if ($ce_parts[0] === 'stuck') {
+            $ce_stuck[$ce_label] = true;
+        } elseif (in_array($ce_parts[0], ['timeout', 'skipped', 'budget'], true)) {
+            $ce_missing[$ce_label] = true;
+        }
+    }
+    if ($ce_stuck !== []) {
+        $issues[] = [
+            'type' => 'collector_stuck',
+            'message' => sprintf(t('collection_issue_collector_stuck'), implode(', ', array_slice(array_keys($ce_stuck), 0, 8))),
+            'since' => null,
+        ];
+    }
+    if ($ce_missing !== []) {
+        $issues[] = [
+            'type' => 'collector_timeout',
+            'message' => sprintf(t('collection_issue_collector_timeout'), implode(', ', array_slice(array_keys($ce_missing), 0, 8))),
+            'since' => null,
         ];
     }
 
@@ -20377,6 +18895,47 @@ function bk_can_view_monitor(PDO $pdo, int $monitor_id): bool {
 }
 
 /**
+ * The old addresses of the legacy pages after the switch to /app (owner
+ * decision D1, 15 November 2026): bookmarks, old mails and other sites keep
+ * pointing at index.php, monitor.php and admin.php.
+ *
+ * A move is a 301 to the same place in /app for every visitor. /app signs a
+ * visitor in and checks access itself, and a browser keeps a 301 for good,
+ * so it may only ever point where anyone may be sent.
+ */
+function bk_legacy_moved(string $app_path): never {
+    header('Location: ' . bk_app_url($app_path), true, 301);
+    exit;
+}
+
+/**
+ * The branded 404 of an old address whose target is missing or hidden from
+ * this viewer. Never stored: the page or the monitor may appear later, or
+ * the viewer sign in, and a kept 404 would never ask again.
+ */
+function bk_legacy_not_found(): never {
+    header('Cache-Control: no-store');
+    $bk_error_code = 404;
+    require __DIR__ . '/error.php';
+    exit;
+}
+
+/**
+ * Whether monitor $id is missing or not this signed-in viewer's. An
+ * anonymous visitor is never told: the legacy pages sent them to the sign-in
+ * for any id, so which ids exist stays unknown to them, and /app asks them
+ * to sign in.
+ */
+function bk_legacy_monitor_hidden(PDO $pdo, int $id): bool {
+    if (empty($_SESSION['admin_logged_in'])) {
+        return false;
+    }
+    $stmt = $pdo->prepare("SELECT 1 FROM monitors WHERE id = ?");
+    $stmt->execute([$id]);
+    return $stmt->fetchColumn() === false || !bk_can_view_monitor($pdo, $id);
+}
+
+/**
  * An SQL condition restricting a monitor id column to the viewer's monitors.
  * Pure, so the three cases are testable without a database.
  *
@@ -20470,6 +19029,40 @@ function bk_refuse_archived_write(PDO $pdo, int $monitor_id): void {
  * lives as long as its monitors do. An archived monitor still belongs to its
  * device, so restoring it finds the device where it was.
  */
+/**
+ * Erases everything measured about one monitor, as the /app dialog promises:
+ * every measurement, log row and daily aggregate (R156 - api.php took three
+ * of these tables, admin.php two). What people wrote or decided stays:
+ * incidents, annotations, subscriptions and access, the mutes in
+ * router_rec_state (the next report evaluates the rest of it again), and the
+ * records of messages sent and remote actions run, which are about people,
+ * not about the monitor. Its measured state goes too: "up" next to an empty
+ * history would claim a measurement that no longer exists. One transaction:
+ * a failure leaves the history whole, not half gone.
+ */
+function bk_clear_monitor_history(PDO $pdo, int $monitor_id): void {
+    $pdo->beginTransaction();
+    try {
+        foreach (['monitor_logs', 'vps_metrics', 'metrics_daily', 'uptime_daily', 'monitor_events',
+            'monitor_interface_traffic', 'process_samples', 'speedtest_results'] as $table) {
+            $pdo->prepare("DELETE FROM {$table} WHERE monitor_id = ?")->execute([$monitor_id]);
+        }
+        $pdo->prepare("DELETE FROM storage_disk_daily WHERE disk_id IN (SELECT id FROM storage_disks WHERE monitor_id = ?)")
+            ->execute([$monitor_id]);
+        $pdo->prepare("DELETE FROM storage_disks WHERE monitor_id = ?")->execute([$monitor_id]);
+        $pdo->prepare("
+            UPDATE monitors
+            SET status = 'unknown', last_checked = NULL, last_status_change = NULL, last_details = NULL,
+                last_heartbeat = NULL, heartbeat_last_result = NULL, heartbeat_last_message = NULL
+            WHERE id = ?
+        ")->execute([$monitor_id]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+}
+
 function bk_asset_drop_if_empty(PDO $pdo, ?int $asset_id): void {
     if ($asset_id === null || $asset_id <= 0) {
         return;
@@ -20542,13 +19135,16 @@ function bk_agent_report_unreadable(PDO $pdo, string $raw, string $reason, ?int 
     $streak = $prev !== [] && (int)($prev['at'] ?? 0) >= (int)($details['agent_last_seen'] ?? 0);
     $logged_at = $streak ? (int)($prev['logged_at'] ?? 0) : 0;
     $log_now = $now - $logged_at >= 3600;
-    $details['report_unreadable'] = [
+    // Within a streak the agent's heartbeat fields stay: the refused report
+    // comes a moment before its heartbeat, and a cron run in between must
+    // still see the last one (bk_agent_alive_at).
+    $details['report_unreadable'] = array_merge($streak ? $prev : [], [
         'at' => $now,
         'since' => $streak ? (int)($prev['since'] ?? $now) : $now,
         'reason' => substr($reason, 0, 120),
         'bytes' => strlen($raw),
         'logged_at' => $log_now ? $now : $logged_at,
-    ];
+    ]);
     $pdo->prepare('UPDATE monitors SET last_details = ? WHERE id = ?')
         ->execute([json_encode($details, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE), (int)$row['id']]);
     if ($log_now) {
@@ -20556,6 +19152,89 @@ function bk_agent_report_unreadable(PDO $pdo, string $raw, string $reason, ?int 
             (int)$row['id'], $reason, strlen($raw)));
     }
     return (int)$row['id'];
+}
+
+/**
+ * The heartbeat an agent sends after the server refused its report whole
+ * (`payload_rejected`, agent 0.1.15: after a 400, 413 or 422). The router is
+ * up and the server reachable, yet without it the router looked switched off:
+ * agent_offline, DOWN and "agent silent" fifty minutes later.
+ *
+ * It is no report. No metrics row, no status, no alert latch, and
+ * agent_last_seen stays the last report whose data the server holds. It only
+ * adds the agent's side to the record of bk_agent_report_unreadable() - or
+ * starts that record, or replaces the server's reading in it, when the
+ * refusal never reached PHP (a 413 from the web server) - and keeps the
+ * router alive for bk_agent_alive_at().
+ */
+function bk_agent_report_heartbeat(PDO $pdo, int $monitor_id, array $details, array $data, ?int $now = null): void {
+    $now ??= time();
+    $prev = is_array($details['report_unreadable'] ?? null) ? $details['report_unreadable'] : [];
+    // The streak rule of bk_agent_report_unreadable().
+    $streak = $prev !== [] && (int)($prev['at'] ?? 0) >= (int)($details['agent_last_seen'] ?? 0);
+    $logged_at = $streak ? (int)($prev['logged_at'] ?? 0) : 0;
+    $log_now = $now - $logged_at >= 3600;
+    $agent_http = bk_ranged_int($data['rejected_http'] ?? null, 400, 599);
+    // Member names only, never values, and only ones that look like a key:
+    // they end up in the log and in a sentence on the page.
+    $suspect = [];
+    foreach (is_array($data['suspect_keys'] ?? null) ? $data['suspect_keys'] : [] as $key) {
+        if (!is_string($key) || !preg_match('/^[a-z0-9_]{1,64}\z/', $key) || in_array($key, $suspect, true)) {
+            continue;
+        }
+        $suspect[] = $key;
+        if (count($suspect) >= 10) {
+            break;
+        }
+    }
+    // The reason and size describe the latest refusal. Only a 400 comes from
+    // PHP (agent_api.php sends no 413 or 422), so the server's own reading
+    // stands only after one; a 413 later in the streak never reached it, and
+    // "Syntax error" would then be stale. A code the agent does not name
+    // usably changes neither.
+    $entry = $streak ? $prev : [];
+    if ($agent_http !== null && ($agent_http !== 400 || !isset($entry['bytes']))) {
+        unset($entry['bytes']);
+        $entry['reason'] = sprintf('HTTP %d (agent)', $agent_http);
+    }
+    $details['report_unreadable'] = array_merge($entry, [
+        'at' => $now,
+        'since' => $streak ? (int)($prev['since'] ?? $now) : $now,
+        'reason' => (string)($entry['reason'] ?? 'HTTP ? (agent)'),
+        'heartbeat_at' => $now,
+        'agent_http' => $agent_http,
+        'agent_version' => bk_agent_str($data, 'version', 32),
+        'uptime' => bk_ranged_int($data['uptime'] ?? null, 0, PHP_INT_MAX),
+        'payload_len' => bk_ranged_int($data['payload_len'] ?? null, 0, 16777216),
+        'suspect_keys' => $suspect,
+        'logged_at' => $log_now ? $now : $logged_at,
+    ]);
+    $pdo->prepare('UPDATE monitors SET last_details = ? WHERE id = ?')
+        ->execute([json_encode($details, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE), $monitor_id]);
+    if ($log_now) {
+        error_log(sprintf('[agent_api] monitor %d: heartbeat after a refused report (HTTP %s, %s bytes, suspect keys: %s)',
+            $monitor_id, $agent_http ?? '?', $details['report_unreadable']['payload_len'] ?? '?',
+            $suspect !== [] ? implode(', ', $suspect) : 'none'));
+    }
+}
+
+/**
+ * When the agent was last heard from: its last accepted report, or a later
+ * heartbeat of the refusal streak still running (bk_agent_report_heartbeat).
+ * 0 = never. Only the three questions "is the router gone?" read this - the
+ * agent_offline alert and DOWN in cron.php, and agent_silent. Everything else
+ * keeps agent_last_seen, the last report whose data the server holds.
+ */
+function bk_agent_alive_at(array $details): int {
+    $last_seen = (int)($details['agent_last_seen'] ?? 0);
+    $unreadable = is_array($details['report_unreadable'] ?? null) ? $details['report_unreadable'] : [];
+    $unreadable_at = bk_ranged_int($unreadable['at'] ?? null, 1, PHP_INT_MAX);
+    $heartbeat_at = bk_ranged_int($unreadable['heartbeat_at'] ?? null, 1, PHP_INT_MAX);
+    // A heartbeat of a streak that a later report ended says nothing.
+    if ($unreadable_at === null || $heartbeat_at === null || $unreadable_at < $last_seen) {
+        return $last_seen;
+    }
+    return max($last_seen, $heartbeat_at);
 }
 
 /** "Agent routeru" or "Agent serveru" - an OpenWrt monitor is not a VPS. */

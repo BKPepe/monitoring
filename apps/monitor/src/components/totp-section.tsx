@@ -186,8 +186,14 @@ export function TotpSection({
             autoComplete="current-password"
             aria-label={t('profile.old_password', 'Stávající heslo')}
           />
+          <p className="text-muted-foreground text-2xs">
+            {t(
+              'reauth.optional_hint',
+              'Pole můžete nechat prázdné. Když bude heslo potřeba, aplikace se na něj zeptá.'
+            )}
+          </p>
           <div className="flex gap-2">
-            <Button type="submit" size="sm" disabled={busy || code.trim().length < 6 || !password}>
+            <Button type="submit" size="sm" disabled={busy || code.trim().length < 6}>
               {t('totp.confirm', 'Potvrdit a zapnout')}
             </Button>
             <Button
@@ -279,8 +285,14 @@ export function TotpSection({
             autoComplete="current-password"
             aria-label={t('profile.old_password', 'Stávající heslo')}
           />
+          <p className="text-muted-foreground text-2xs">
+            {t(
+              'reauth.optional_hint',
+              'Pole můžete nechat prázdné. Když bude heslo potřeba, aplikace se na něj zeptá.'
+            )}
+          </p>
           <div className="flex gap-2">
-            <Button type="submit" size="sm" disabled={busy || !password}>
+            <Button type="submit" size="sm" disabled={busy}>
               {t('totp.regen', 'Vygenerovat nové kódy')}
             </Button>
             <Button type="button" size="sm" variant="ghost" onClick={() => setPhase('idle')}>
@@ -302,8 +314,14 @@ export function TotpSection({
             autoComplete="current-password"
             aria-label={t('profile.old_password', 'Stávající heslo')}
           />
+          <p className="text-muted-foreground text-2xs">
+            {t(
+              'reauth.optional_hint',
+              'Pole můžete nechat prázdné. Když bude heslo potřeba, aplikace se na něj zeptá.'
+            )}
+          </p>
           <div className="flex gap-2">
-            <Button type="submit" size="sm" variant="destructive" disabled={busy || !password}>
+            <Button type="submit" size="sm" variant="destructive" disabled={busy}>
               {t('totp.disable', 'Vypnout 2FA')}
             </Button>
             <Button type="button" size="sm" variant="ghost" onClick={() => setPhase('idle')}>

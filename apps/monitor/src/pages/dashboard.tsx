@@ -493,64 +493,68 @@ export function DashboardPage() {
         failed={monitorsError !== null}
       />
       <NetworkHealth state={fleetHealth} />
-      <StatRow cols={4} className="border-border w-full border-t pt-4 text-left">
-        <StatBlock
-          variant="plain"
-          size="sm"
-          label={t('dashboard.total_monitors', 'Monitorů celkem')}
-          value={kpiFailed ? null : totalMonitors}
-          loading={kpiLoading}
-          hint={kpiFailed ? undefined : t('dashboard.monitors_hint', { healthy: healthyCount, down: downMonitors })}
-        />
-        <StatBlock
-          variant="plain"
-          size="sm"
-          label={t('dashboard.healthy_pct', 'Zdravých')}
-          value={kpiFailed || healthyPct == null ? null : formatPercent(healthyPct, 0, lang)}
-          loading={kpiLoading}
-          // One tile kind (C-1): the figure takes a status colour only past a
-          // limit - 40 % healthy used to look as reassuring as 100 %.
-          tone={kpiFailed || healthyPct == null || healthyPct >= 100 ? null : downMonitors > 0 ? 'down' : 'warning'}
-          hint={
-            kpiFailed ? undefined : t('dashboard.healthy_of_total', { healthy: healthyCount, total: monitors.length })
-          }
-        />
-        <StatBlock
-          variant="plain"
-          size="sm"
-          label={t('dashboard.outages', 'Výpadky')}
-          value={kpiFailed ? null : downMonitors}
-          loading={kpiLoading}
-          tone={!kpiFailed && downMonitors > 0 ? 'down' : null}
-          hint={
-            kpiFailed
-              ? t('dashboard.kpi_unknown', 'Stav nelze zjistit')
-              : downMonitors > 0
-                ? t('dashboard.ongoing_outage', 'Probíhající výpadek')
-                : t('dashboard.no_outages', 'Všechny systémy bez výpadku')
-          }
-        />
-        <StatBlock
-          variant="plain"
-          size="sm"
-          label={t('dashboard.uptime_30d', 'Uptime (30 d)')}
-          // In the page's language (CR-13): a Czech page printed "99.99".
-          value={uptimeKnown ? formatPercentValue(uptime, 2, lang) : null}
-          secondary="%"
-          loading={uptimeLoading}
-          tone={!uptimeKnown || uptime >= 99.9 ? null : uptime >= 99 ? 'warning' : 'down'}
-          hint={
-            live === null && liveError !== null
-              ? t('dashboard.kpi_unknown', 'Stav nelze zjistit')
-              : !uptimeKnown
-                ? t('dashboard.uptime_pending', 'Zatím žádná data za 30 dní')
-                : live && live.avgLatencyMs != null
-                  ? `${t('dashboard.avg_response', 'Průměrná odezva')} ${formatMs(live.avgLatencyMs)}`
-                  : t('dashboard.whole_infra', 'Celá infrastruktura')
-          }
-        />
-      </StatRow>
     </Panel>
+  );
+
+  // The four fleet figures as a row of their own, above everything but the
+  // alerts: they were the bottom of the score card, below the ring, a whole
+  // screen down on a phone.
+  const kpiSection = (
+    <StatRow cols={4} className="gap-3 sm:gap-4">
+      <StatBlock
+        variant="card"
+        label={t('dashboard.total_monitors', 'Monitorů celkem')}
+        value={kpiFailed ? null : totalMonitors}
+        loading={kpiLoading}
+        hint={kpiFailed ? undefined : t('dashboard.monitors_hint', { healthy: healthyCount, down: downMonitors })}
+      />
+      <StatBlock
+        variant="card"
+        label={t('dashboard.healthy_pct', 'Zdravých')}
+        // The sign small, as on the uptime beside it.
+        value={kpiFailed || healthyPct == null ? null : formatPercentValue(healthyPct, 0, lang)}
+        secondary="%"
+        loading={kpiLoading}
+        // One tile kind (C-1): the figure takes a status colour only past a
+        // limit - 40 % healthy used to look as reassuring as 100 %.
+        tone={kpiFailed || healthyPct == null || healthyPct >= 100 ? null : downMonitors > 0 ? 'down' : 'warning'}
+        hint={
+          kpiFailed ? undefined : t('dashboard.healthy_of_total', { healthy: healthyCount, total: monitors.length })
+        }
+      />
+      <StatBlock
+        variant="card"
+        label={t('dashboard.outages', 'Výpadky')}
+        value={kpiFailed ? null : downMonitors}
+        loading={kpiLoading}
+        tone={!kpiFailed && downMonitors > 0 ? 'down' : null}
+        hint={
+          kpiFailed
+            ? t('dashboard.kpi_unknown', 'Stav nelze zjistit')
+            : downMonitors > 0
+              ? t('dashboard.ongoing_outage', 'Probíhající výpadek')
+              : t('dashboard.no_outages', 'Všechny systémy bez výpadku')
+        }
+      />
+      <StatBlock
+        variant="card"
+        label={t('dashboard.uptime_30d', 'Uptime (30 d)')}
+        // In the page's language (CR-13): a Czech page printed "99.99".
+        value={uptimeKnown ? formatPercentValue(uptime, 2, lang) : null}
+        secondary="%"
+        loading={uptimeLoading}
+        tone={!uptimeKnown || uptime >= 99.9 ? null : uptime >= 99 ? 'warning' : 'down'}
+        hint={
+          live === null && liveError !== null
+            ? t('dashboard.kpi_unknown', 'Stav nelze zjistit')
+            : !uptimeKnown
+              ? t('dashboard.uptime_pending', 'Zatím žádná data za 30 dní')
+              : live && live.avgLatencyMs != null
+                ? `${t('dashboard.avg_response', 'Průměrná odezva')} ${formatMs(live.avgLatencyMs)}`
+                : t('dashboard.whole_infra', 'Celá infrastruktura')
+        }
+      />
+    </StatRow>
   );
 
   const trafficSection = trafficSource ? (
@@ -890,7 +894,9 @@ export function DashboardPage() {
         label={
           monitorId != null ? `${label} — ${worst.name}` : t('dashboard.metric_worst', { label }, `Nejvyšší ${label}`)
         }
-        value={formatPercent(value, 0, lang)}
+        // The sign small, as in the KPI row.
+        value={formatPercentValue(value, 0, lang)}
+        secondary="%"
         // Coloured only past the monitor's own limit (C-1, CR-8).
         tone={breachTone(
           metricSeverity(value, thresholdFor(worst, field === 'cpu' ? 'cpu' : field === 'ram' ? 'ram' : 'hdd'))
@@ -982,34 +988,44 @@ export function DashboardPage() {
               onRetry={() => setRefreshTick((n) => n + 1)}
             />
           )}
-          {/* The hero row stays in every layout, where the KPI row used to be.
-              min-w-0 on every grid child: a grid item is never narrower than
-              its content by default, so one wide child made the page scroll
-              sideways. */}
-          <div className={cn('grid gap-6 *:min-w-0', trafficSection && 'xl:grid-cols-2')}>
-            {heroSection}
-            {trafficSection}
-          </div>
+          {/* The fleet figures first, in every layout. */}
+          {kpiSection}
 
           {tiles.length === 0 ? (
             <>
-              {/* What is wrong now, beside the shape of the whole fleet; then
-                  the devices, the full list and the history. The separate
-                  "Aktivní výstrahy" card is left to custom layouts: it listed
-                  the same outages as this one, a screen apart. */}
-              <div className="grid gap-6 *:min-w-0 xl:grid-cols-3">
+              {/* What is wrong now, beside the score; then the traffic, the
+                  devices, the full list and the history. In this order in
+                  the document too: a phone shows the list of what is down
+                  right under the figures (it used to be three screens down,
+                  below the ring and the chart), and the focus order is the
+                  order on screen. The "Stavy monitorů" card is left to custom
+                  layouts: its "89 % healthy" repeated the figure above. The
+                  separate "Aktivní výstrahy" card too: it listed the same
+                  outages as this one, a screen apart. min-w-0 on every grid
+                  child: a grid item is never narrower than its content by
+                  default, so one wide child made the page scroll sideways. */}
+              <div className="grid items-start gap-6 *:min-w-0 xl:grid-cols-3">
                 <div className="flex flex-col gap-6 xl:col-span-2">
                   {attentionSection}
                   {insightsSection}
                 </div>
-                {healthSection}
+                {heroSection}
               </div>
+              {trafficSection}
               {devicesSection}
               {monitorsSection}
               {uptimeSection}
             </>
           ) : (
-            orderedLayout()
+            <>
+              {/* A custom layout keeps the score and the traffic as its
+                  head row; the tiles it chose follow. */}
+              <div className={cn('grid gap-6 *:min-w-0', trafficSection && 'xl:grid-cols-2')}>
+                {heroSection}
+                {trafficSection}
+              </div>
+              {orderedLayout()}
+            </>
           )}
         </>
       )}
@@ -1384,7 +1400,7 @@ function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeri
                       <Sparkline
                         points={latencySeries.points[monitor.id]}
                         window={latencySeries.window}
-                        tone="latency"
+                        tone="neutral"
                         unit="ms"
                         className="h-4 w-10 shrink-0"
                       />

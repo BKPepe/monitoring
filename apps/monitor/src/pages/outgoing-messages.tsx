@@ -214,7 +214,7 @@ export function OutgoingMessagesPage() {
   const failed24h = summary ? summary.last24h.failed : fallbackFailed;
   const filtered = kind !== '' || channel !== '' || failedOnly || recipient !== '';
   const selectCls =
-    'bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring h-9 rounded-md border px-2 text-xs';
+    'bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring h-9 rounded-md border px-2 text-xs max-sm:h-11 max-sm:text-base';
 
   return (
     <div className="space-y-6">
@@ -363,62 +363,108 @@ export function OutgoingMessagesPage() {
           />
         ) : (
           <>
-            <Table dense aria-label={t('outgoing.title', 'Odchozí zprávy')}>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('outgoing.col_time', 'ČAS')}</TableHead>
-                  <TableHead>{t('outgoing.col_kind', 'DRUH')}</TableHead>
-                  <TableHead>{t('outgoing.col_channel', 'KANÁL')}</TableHead>
-                  <TableHead>{t('outgoing.col_recipient', 'PŘÍJEMCE')}</TableHead>
-                  <TableHead className="hidden md:table-cell">{t('outgoing.col_subject', 'PŘEDMĚT')}</TableHead>
-                  <TableHead>{t('outgoing.col_result', 'VÝSLEDEK')}</TableHead>
-                  <TableHead className="hidden lg:table-cell">{t('outgoing.col_error', 'CHYBA')}</TableHead>
-                  <TableHead />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {entries.map((e) => {
-                  const d = deliveryOf(e);
-                  return (
-                    // A failed or unconfirmed row is tinted as well as badged: in a
-                    // screenful of rows the eye finds the colour first.
-                    <TableRow
-                      key={e.id}
-                      className={d === 'failed' ? 'bg-down/10' : d === 'unknown' ? 'bg-warning/10' : undefined}
+            {/* Phone: one row per message instead of six columns, of which
+                a 360 px screen showed three and hid the result. The whole row
+                opens the detail, the failure reason stays in it. */}
+            <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border md:hidden">
+              {entries.map((e) => {
+                const d = deliveryOf(e);
+                return (
+                  <li key={e.id}>
+                    <button
+                      type="button"
+                      onClick={() => setDetail(e)}
+                      className={cn(
+                        'focus-visible:ring-ring flex min-h-11 w-full flex-col gap-1 px-3 py-2.5 text-left text-xs focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset',
+                        d === 'failed' ? 'bg-down/10' : d === 'unknown' ? 'bg-warning/10' : 'hover:bg-muted/40'
+                      )}
                     >
-                      <TableCell className="text-muted-foreground figure whitespace-nowrap">
-                        {new Date(e.atIso).toLocaleString(locale)}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">{kindLabel(e.kind, t, e.alertTone, e.status)}</TableCell>
-                      <TableCell>
+                      <span className="flex items-center gap-2">
+                        <span className="min-w-0 truncate text-sm font-medium">
+                          {kindLabel(e.kind, t, e.alertTone, e.status)}
+                        </span>
                         <Badge variant="neutral">{channelLabel(e.channel, t)}</Badge>
-                      </TableCell>
-                      <TableCell className="figure max-w-[14rem] truncate">{e.recipient ?? '—'}</TableCell>
-                      <TableCell className="hidden max-w-[18rem] truncate md:table-cell">{e.subject ?? '—'}</TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        {/* A skipped row is not a delivery: the daily reminder writes one
+                        <Badge variant={DELIVERY_BADGE[d]} className="ml-auto shrink-0">
+                          {deliveryLabel(d, t)}
+                        </Badge>
+                      </span>
+                      <span className="text-muted-foreground flex gap-3">
+                        <span className="figure min-w-0 truncate">{e.recipient ?? '—'}</span>
+                        <span className="figure ml-auto shrink-0">{new Date(e.atIso).toLocaleString(locale)}</span>
+                      </span>
+                      {(d === 'failed' || d === 'unknown') && (
+                        <span className={cn(d === 'failed' ? 'text-down' : 'text-warning', 'line-clamp-2')}>
+                          <DeliveryReason entry={e} delivery={d} />
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+
+            <div className="hidden md:block">
+              <Table dense aria-label={t('outgoing.title', 'Odchozí zprávy')}>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('outgoing.col_time', 'ČAS')}</TableHead>
+                    <TableHead>{t('outgoing.col_kind', 'DRUH')}</TableHead>
+                    <TableHead>{t('outgoing.col_channel', 'KANÁL')}</TableHead>
+                    <TableHead>{t('outgoing.col_recipient', 'PŘÍJEMCE')}</TableHead>
+                    <TableHead className="hidden md:table-cell">{t('outgoing.col_subject', 'PŘEDMĚT')}</TableHead>
+                    <TableHead>{t('outgoing.col_result', 'VÝSLEDEK')}</TableHead>
+                    <TableHead className="hidden lg:table-cell">{t('outgoing.col_error', 'CHYBA')}</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {entries.map((e) => {
+                    const d = deliveryOf(e);
+                    return (
+                      // A failed or unconfirmed row is tinted as well as badged: in a
+                      // screenful of rows the eye finds the colour first.
+                      <TableRow
+                        key={e.id}
+                        className={d === 'failed' ? 'bg-down/10' : d === 'unknown' ? 'bg-warning/10' : undefined}
+                      >
+                        <TableCell className="text-muted-foreground figure whitespace-nowrap">
+                          {new Date(e.atIso).toLocaleString(locale)}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          {kindLabel(e.kind, t, e.alertTone, e.status)}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="neutral">{channelLabel(e.channel, t)}</Badge>
+                        </TableCell>
+                        <TableCell className="figure max-w-[14rem] truncate">{e.recipient ?? '—'}</TableCell>
+                        <TableCell className="hidden max-w-[18rem] truncate md:table-cell">
+                          {e.subject ?? '—'}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          {/* A skipped row is not a delivery: the daily reminder writes one
                           every quiet day so the silence is provable. Painting it green
                           "Odesláno" would claim a message nobody ever received. */}
-                        <Badge variant={DELIVERY_BADGE[d]}>{deliveryLabel(d, t)}</Badge>
-                      </TableCell>
-                      <TableCell
-                        className={cn(
-                          d === 'failed' ? 'text-down' : 'text-warning',
-                          'hidden max-w-[16rem] truncate lg:table-cell'
-                        )}
-                      >
-                        {d === 'failed' || d === 'unknown' ? <DeliveryReason entry={e} delivery={d} /> : ''}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button variant="ghost" size="sm" onClick={() => setDetail(e)}>
-                          {t('outgoing.detail', 'Detail')}
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                          <Badge variant={DELIVERY_BADGE[d]}>{deliveryLabel(d, t)}</Badge>
+                        </TableCell>
+                        <TableCell
+                          className={cn(
+                            d === 'failed' ? 'text-down' : 'text-warning',
+                            'hidden max-w-[16rem] truncate lg:table-cell'
+                          )}
+                        >
+                          {d === 'failed' || d === 'unknown' ? <DeliveryReason entry={e} delivery={d} /> : ''}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button variant="ghost" size="sm" onClick={() => setDetail(e)}>
+                            {t('outgoing.detail', 'Detail')}
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
 
             <div className="flex items-center justify-between gap-3">
               <p className="text-muted-foreground text-2xs">

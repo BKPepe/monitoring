@@ -98,17 +98,16 @@ describe('ProfilePage: změna e-mailu', () => {
     expect(saves[0].email).toBe('stary@example.com');
   });
 
-  it('se změnou řekne proč, bez hesla neodešle, s heslem ho pošle a pak ho zapomene', async () => {
+  // The e-mail alone takes a password from the last ten minutes too (R356):
+  // the field may stay empty, and the server asks through the dialog if not.
+  it('se změnou řekne proč, heslo nechce povinně, vyplněné pošle a pak ho zapomene', async () => {
     const saves = stubApi();
     const { email, save } = await openForm();
     fireEvent.change(email, { target: { value: 'novy@example.com' } });
     expect(screen.getByText(HINT)).toBeTruthy();
     const current = currentPassword() as HTMLInputElement;
-    expect(current.required).toBe(true);
-
-    fireEvent.click(save);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(saves).toEqual([]);
+    expect(current.required).toBe(false);
+    expect(screen.getByText(/aplikace se na něj zeptá/)).toBeTruthy();
 
     fireEvent.change(current, { target: { value: 'moje-heslo' } });
     fireEvent.click(save);

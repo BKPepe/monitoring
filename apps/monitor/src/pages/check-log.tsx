@@ -188,7 +188,7 @@ export function CheckLogPage() {
               setParams(next);
               setState({ status: 'loading' });
             }}
-            className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring h-8 max-w-full rounded-md border px-2 text-xs"
+            className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring h-8 max-w-full rounded-md border px-2 text-xs max-sm:h-11 max-sm:text-base"
           >
             <option value="">{t('checklog.all_monitors', 'Všechny monitory')}</option>
             {/* The selected monitor stays listed even before (or without) the picker's list. */}

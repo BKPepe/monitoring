@@ -1,5 +1,6 @@
 import { AlertTriangle } from 'lucide-react';
 import type { ProbeFailure } from '@/api/use-admin-probe';
+import { AlertStrip } from '@/components/ui/alert-strip';
 import { useLanguage } from '@/context/language-context';
 
 /**
@@ -26,15 +27,11 @@ export function ProbeFailedNotice({ title, failure }: { title: string; failure: 
     }
   })();
   return (
-    <div role="alert" className="border-warning/60 bg-warning/10 space-y-1 rounded-lg border-2 p-4">
-      <p className="text-warning flex items-center gap-2 text-sm font-bold">
-        <AlertTriangle aria-hidden="true" className="size-5 shrink-0" />
-        {title}
-      </p>
-      <p className="text-xs">{detail}</p>
-      <p className="text-muted-foreground text-2xs">
+    <AlertStrip tone="warning" icon={<AlertTriangle />} title={title}>
+      <p>{detail}</p>
+      <p className="text-muted-foreground">
         {t('probe.failed_hint', 'Dokud kontrola neprojde, tahle stránka na problém neupozorní.')}
       </p>
-    </div>
+    </AlertStrip>
   );
 }

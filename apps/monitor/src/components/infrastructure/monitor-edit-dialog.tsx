@@ -198,8 +198,9 @@ export function MonitorEditDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {/* Modal tabs */}
-        <div className="flex border-b border-border gap-2 shrink-0 px-5 pt-4">
+        {/* Modal tabs. They scroll on their own on a phone, like the device
+            tab bar: the fourth step used to stick out past the dialog's edge. */}
+        <div className="flex shrink-0 gap-2 overflow-x-auto border-b border-border px-5 pt-4 *:shrink-0 *:whitespace-nowrap">
           {[
             { id: 'general', label: t('infra.tab_general', '1. Základní & Typ') },
             { id: 'metrics', label: t('infra.tab_metrics', '2. Sekce Dashboardu') },
@@ -211,7 +212,7 @@ export function MonitorEditDialog({
               type="button"
               onClick={() => onTabChange(tab.id as MonitorEditTab)}
               className={cn(
-                'px-3.5 py-2 text-xs font-semibold rounded-t-md transition-colors border-b-2 -mb-px',
+                'min-h-11 px-3.5 py-2 text-xs font-semibold rounded-t-md transition-colors border-b-2 -mb-px sm:min-h-0',
                 activeTab === tab.id
                   ? 'border-primary text-link bg-primary/10'
                   : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -324,7 +325,7 @@ export function MonitorEditDialog({
                         if (e.target.value !== '__custom__') setField('category', e.target.value);
                         else setField('category', '');
                       }}
-                      className="w-full rounded-md bg-background border border-border px-3 py-2 text-xs mb-1.5 cursor-pointer"
+                      className="w-full rounded-md bg-background border border-border px-3 py-2 text-xs mb-1.5 cursor-pointer max-sm:min-h-11 max-sm:text-base"
                     >
                       {existingCategories.map((cat) => (
                         <option key={cat} value={cat}>
@@ -483,17 +484,17 @@ export function MonitorEditDialog({
               </div>
             )}
 
-            {/* TAB 2: Displayed dashboard sections (Service Profiles / Enabled Metrics) */}
+            {/* TAB 2: the areas tips and findings cover (Service Profiles / Enabled Metrics) */}
             {activeTab === 'metrics' && (
               <div className="space-y-4">
                 <div className="p-3 rounded-lg bg-secondary/50 border border-border text-xs text-muted-foreground">
                   <p className="font-semibold text-foreground">
-                    {t('infra.service_profiles_title', 'Zobrazované sekce dashboardu (Service Profiles):')}
+                    {t('infra.service_profiles_title', 'Oblasti tipů a zjištění (Service Profiles):')}
                   </p>
                   <p className="text-2xs mt-0.5">
                     {t(
                       'infra.service_profiles_desc',
-                      'Řídí, které sekce ukáže veřejná stránka index.php a pro které oblasti se počítají tipy a zjištění. Rozložení stránek v /app nemění. Doporučené položky jsou zapnuty.'
+                      'Řídí, pro které oblasti se počítají tipy a zjištění. Rozložení stránek v /app nemění. Doporučené položky jsou zapnuty.'
                     )}
                   </p>
                 </div>
@@ -1106,7 +1107,7 @@ export function MonitorEditDialog({
                     <select
                       value={form.presetId}
                       onChange={(e) => setField('presetId', e.target.value)}
-                      className="w-full rounded-md bg-background border border-border px-3 py-2 text-sm"
+                      className="w-full rounded-md bg-background border border-border px-3 py-2 text-sm max-sm:min-h-11 max-sm:text-base"
                     >
                       <option value="">{t('infra.preset_none', 'Bez presetu (vlastní nastavení)')}</option>
                       {presets.map((p) => (

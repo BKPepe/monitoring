@@ -1,5 +1,7 @@
 import { AlertOctagon } from 'lucide-react';
 import type { ApiMonitor } from '@/api/app-api';
+import { AlertStrip } from '@/components/ui/alert-strip';
+import { Pill } from '@/components/ui/pill';
 import { useLanguage } from '@/context/language-context';
 
 /**
@@ -31,6 +33,8 @@ function issueKindLabel(type: string, t: (key: string, fallback?: string) => str
     ingest_dropped: t('collection.kind_ingest_dropped', 'Ukládání hlášení'),
     reports_missing: t('collection.kind_reports_missing', 'Minutová hlášení'),
     report_unreadable: t('collection.kind_report_unreadable', 'Formát hlášení'),
+    collector_stuck: t('collection.kind_collector_stuck', 'Zaseknutý příkaz'),
+    collector_timeout: t('collection.kind_collector_timeout', 'Nedoběhlý sběr'),
   };
   return byType[type] ?? null;
 }
@@ -42,31 +46,29 @@ export function CollectionIssuesBanner({ monitors }: { monitors: ApiMonitor[] })
 
   if (rows.length === 0) return null;
 
+  // Who is affected, folded; what failed is in the details.
+  const names = [...new Set(rows.map(({ monitor }) => monitor.name))];
   return (
-    <div role="alert" className="rounded-lg border-2 border-down/60 bg-down/10 p-4 space-y-2">
-      <div className="flex items-center gap-2">
-        <AlertOctagon className="size-5 text-down shrink-0" />
-        <h3 className="font-bold text-sm text-down">
-          {t('collection.heading', 'Výpadek sběru dat')} ({rows.length})
-        </h3>
-      </div>
-      <p className="text-xs text-muted-foreground">
+    <AlertStrip
+      tone="down"
+      icon={<AlertOctagon />}
+      title={`${t('collection.heading', 'Výpadek sběru dat')} (${rows.length})`}
+      summary={names.slice(0, 2).join(', ') + (names.length > 2 ? ` · +${names.length - 2}` : '')}
+    >
+      <p className="text-muted-foreground">
         {t('collection.intro', 'Monitoring běží, ale některá data se nesbírají. Grafy a statistiky mohou být neúplné:')}
       </p>
       <ul className="flex flex-col gap-1.5">
         {rows.map(({ monitor, issue }, i) => (
-          <li
-            key={`${monitor.id}-${issue.type}-${i}`}
-            className="rounded-md bg-background/50 border border-down/20 px-3 py-2 text-xs space-y-0.5"
-          >
+          <li key={`${monitor.id}-${issue.type}-${i}`} className="bg-inset space-y-0.5 rounded-md px-3 py-2">
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <span className="font-bold text-foreground">{monitor.name}</span>
+              <span className="text-foreground font-semibold">{monitor.name}</span>
               {issueKindLabel(issue.type, t) && (
-                <span className="rounded border border-down/30 bg-down/10 px-1.5 py-0.5 text-2xs font-semibold text-down">
+                <Pill tone="down" size="sm">
                   {issueKindLabel(issue.type, t)}
-                </span>
+                </Pill>
               )}
-              <span className="text-down font-medium">{issue.message}</span>
+              <span className="text-foreground">{issue.message}</span>
               {issue.since && (
                 <span className="text-muted-foreground font-mono text-2xs">
                   ({t('collection.since', 'od')}{' '}
@@ -78,6 +80,6 @@ export function CollectionIssuesBanner({ monitors }: { monitors: ApiMonitor[] })
           </li>
         ))}
       </ul>
-    </div>
+    </AlertStrip>
   );
 }

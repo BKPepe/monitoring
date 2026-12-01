@@ -3,6 +3,8 @@ import { BellRing, Check, Save } from 'lucide-react';
 import { Panel } from '@/components/ui/panel';
 import { useLanguage } from '@/context/language-context';
 import { LoadingState, ErrorState } from '@/components/ui/states';
+import { tapArea } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 
 interface SubEntry {
   id: number;
@@ -152,6 +154,14 @@ export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: 
         <p className="text-muted-foreground text-xs">{t('settings.subs_none', 'Žádné monitory k odběru.')}</p>
       ) : (
         <div className="space-y-2">
+          {/sms:0(?:\s|$)/.test(profileSwitches) && (
+            <p className="text-muted-foreground text-xs">
+              {t(
+                'settings.subs_sms_off',
+                'SMS máte v profilu vypnuté: nepřijde žádná, ať je tu u monitoru zaškrtnutá jakkoli.'
+              )}
+            </p>
+          )}
           <div className="text-muted-foreground grid grid-cols-[1fr_60px_60px_70px] gap-2 px-1 text-3xs font-bold tracking-wider uppercase">
             <span>{t('settings.subs_col_monitor', 'Monitor')}</span>
             <span className="text-center">E-mail</span>
@@ -182,7 +192,10 @@ export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: 
             <button
               type="button"
               onClick={save}
-              className="inline-flex items-center gap-1.5 rounded bg-primary text-primary-foreground hover:bg-primary/90 px-3 py-1.5 text-xs font-bold shadow-sm transition-colors"
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded bg-primary text-primary-foreground hover:bg-primary/90 px-3 py-1.5 text-xs font-bold shadow-sm transition-colors',
+                tapArea
+              )}
             >
               {saved ? <Check className="size-3.5" /> : <Save className="size-3.5" />}
               {saved ? t('settings.subs_saved', 'Uloženo!') : t('settings.subs_save', 'Uložit odběry')}

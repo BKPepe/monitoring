@@ -196,7 +196,7 @@ function DeviceCard({
       <div className="border-border mt-auto flex items-center gap-3 border-t pt-3">
         <div className="min-w-0 flex-1">
           {trace && trace.length >= 2 ? (
-            <Sparkline points={trace} window={window} tone="cpu" unit="%" />
+            <Sparkline points={trace} window={window} tone="neutral" unit="%" />
           ) : (
             <span className="text-muted-foreground text-2xs">{t('sparkline.too_few', 'Málo dat na průběh')}</span>
           )}

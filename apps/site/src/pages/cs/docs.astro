@@ -56,7 +56,7 @@ const groups = [
         <InstallServer lang="cs" />
 
         <h3>Pak: první monitor</h3>
-        <p>V aplikaci otevřete <strong>Infrastruktura → Přidat nový monitor</strong>. Hlídat můžete weby (HTTP/HTTPS), TCP porty, servery Minecraft, TeamSpeak a Discord, servery a routery OpenWrt s agentem, nebo <a href="#heartbeat">heartbeaty</a> úloh, které se hlásí samy. Starší PHP administrace (<code>admin.php</code>) je převážně česky; přehled na <code>/app</code> mluví česky i anglicky.</p>
+        <p>V aplikaci otevřete <strong>Infrastruktura → Přidat nový monitor</strong>. Hlídat můžete weby (HTTP/HTTPS), TCP porty, servery Minecraft, TeamSpeak a Discord, servery a routery OpenWrt s agentem, nebo <a href="#heartbeat">heartbeaty</a> úloh, které se hlásí samy. Přehled na <code>/app</code> mluví česky i anglicky.</p>
       </section>
 
       <!-- Section 2 -->
@@ -175,6 +175,10 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://vas-server/status/api.ph
           <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_DISCORD_WEBHOOK</code></pre>
         </div>
         <p>Bez toho hlídač kontroluje dál, ale umí jen logovat - a přizná to na <code>/api/watchdog</code>, místo aby jen budil dojem, že něco hlídá.</p>
+        <p>A kdo hlídá hlídače? Volitelně vnější spínač mrtvého muže, třeba bezplatná kontrola na <a href="https://healthchecks.io/">healthchecks.io</a> (perioda 5 minut, tolerance zhruba 10). Dejte Workeru její adresu pro ping a každý běh skončí pingem; když pingy přestanou chodit (pozastavený cron na Cloudflaru, rozbité nasazení) nebo běh nahlásí, že by jeho alert do Discordu nedošel (chybějící či smazaný webhook, odmítnutá zpráva), healthchecks.io vám pošle e-mail, a to cestou, která s Cloudflarem ani Discordem nic nesdílí. Z Workeru odchází jen čas běhu a pevně daný důvod.</p>
+        <div class="docs-code-wrapper">
+          <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_HEALTHCHECK_URL   # https://hc-ping.com/vase-uuid</code></pre>
+        </div>
       </section>
 
       <section id="agent-install" class="docs-section">

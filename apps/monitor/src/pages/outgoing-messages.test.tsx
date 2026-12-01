@@ -105,9 +105,10 @@ describe('Odchozí zprávy', () => {
     serve(() => json(page()));
     renderPage();
 
-    expect(await screen.findByText('admin@example.com')).toBeTruthy();
-    // Scoped to the table: the same words are also the filter's options.
-    const table = within(screen.getByRole('table'));
+    // Scoped to the table: the same words are also the filter's options, and
+    // the phone list below md holds the same rows.
+    const table = within(await screen.findByRole('table'));
+    expect(table.getByText('admin@example.com')).toBeTruthy();
     expect(table.getByText('Výpadek: Router - Praha')).toBeTruthy();
     // The kind is a readable name, not the server's key.
     expect(table.getByText('Výstraha výpadku')).toBeTruthy();
@@ -153,11 +154,28 @@ describe('Odchozí zprávy', () => {
     );
     renderPage();
 
-    expect(await screen.findByText('Neodesláno')).toBeTruthy();
-    expect(screen.getByText('SMTP connect() failed')).toBeTruthy();
+    const table = within(await screen.findByRole('table'));
+    expect(table.getByText('Neodesláno')).toBeTruthy();
+    expect(table.getByText('SMTP connect() failed')).toBeTruthy();
     const banner = screen.getByRole('alert');
     expect(banner.textContent).toContain('1');
     expect(banner.textContent).toContain('24 hodin');
+  });
+
+  it('na telefonu je zpráva jeden řádek, který nese důvod selhání a otevře detail', async () => {
+    // Below md the six columns become rows: a 360 px screen showed three
+    // columns and hid the result and the reason off its edge.
+    serve(() =>
+      json(page({ entries: [row({ id: 11, ok: false, delivery: 'failed', error: 'SMTP connect() failed' })] }))
+    );
+    renderPage();
+
+    const rowButton = await screen.findByRole('button', { name: /SMTP connect\(\) failed/ });
+    expect(rowButton.textContent).toContain('Neodesláno');
+    expect(rowButton.textContent).toContain('admin@example.com');
+    fireEvent.click(rowButton);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('SMTP connect() failed');
   });
 
   it('bez souhrnu ze serveru pruh přizná, že je to jen dolní odhad', async () => {
@@ -192,7 +210,7 @@ describe('Odchozí zprávy', () => {
   it('filtr druhu, kanálu a jen neodeslaných se promítne do dotazu na server', async () => {
     serve(() => json(page()));
     renderPage();
-    await screen.findByText('admin@example.com');
+    await screen.findByRole('table');
 
     fireEvent.change(screen.getByLabelText('Druh zprávy'), { target: { value: 'daily_reminder' } });
     await waitFor(() => expect(urls.some((u) => u.includes('kind=daily_reminder'))).toBe(true));
@@ -215,7 +233,7 @@ describe('Odchozí zprávy', () => {
   it('filtr bez výsledku neříká, že se nikdy nic neodeslalo', async () => {
     serve((url) => json(url.includes('kind=') ? page({ entries: [] }) : page()));
     renderPage();
-    await screen.findByText('admin@example.com');
+    await screen.findByRole('table');
 
     fireEvent.change(screen.getByLabelText('Druh zprávy'), { target: { value: 'daily_reminder' } });
 
@@ -232,12 +250,13 @@ describe('Odchozí zprávy', () => {
       )
     );
     renderPage();
-    await screen.findByText('admin@example.com');
+    await screen.findByRole('table');
 
     fireEvent.click(screen.getByRole('button', { name: 'Načíst starší' }));
 
-    expect(await screen.findByText('druhy@example.com')).toBeTruthy();
-    expect(screen.getByText('admin@example.com')).toBeTruthy();
+    const table = within(screen.getByRole('table'));
+    expect(await table.findByText('druhy@example.com')).toBeTruthy();
+    expect(table.getByText('admin@example.com')).toBeTruthy();
   });
 
   it('selhání načtení se ukáže a tabulka nepředstírá prázdný protokol', async () => {
@@ -283,9 +302,10 @@ describe('Odchozí zprávy', () => {
     );
     renderPage();
 
-    expect(await screen.findByText('Neodesláno, nebylo co hlásit')).toBeTruthy();
+    const table = within(await screen.findByRole('table'));
+    expect(table.getByText('Neodesláno, nebylo co hlásit')).toBeTruthy();
     expect(screen.queryByText('Odesláno')).toBeNull();
-    expect(screen.getByText('žádný kanál')).toBeTruthy();
+    expect(table.getByText('žádný kanál')).toBeTruthy();
   });
 
   it('detail ukáže celou chybu a připomene, že obsah zprávy se neukládá', async () => {
@@ -294,7 +314,7 @@ describe('Odchozí zprávy', () => {
       json(page({ entries: [row({ id: 4, ok: false, delivery: 'failed', error: longError, method: 'fallback' })] }))
     );
     renderPage();
-    await screen.findByText('Neodesláno');
+    await screen.findByRole('table');
 
     fireEvent.click(screen.getByRole('button', { name: 'Detail' }));
 
@@ -355,7 +375,7 @@ describe('Odchozí zprávy', () => {
       )
     );
     renderPage();
-    await screen.findByText('admin@example.com');
+    await screen.findByRole('table');
 
     fireEvent.click(screen.getByRole('button', { name: 'Detail' }));
     const dialog = await screen.findByRole('dialog');
@@ -367,7 +387,7 @@ describe('Odchozí zprávy', () => {
   it('detail ukáže odpověď poskytovatele a řekne, co „Odesláno“ znamená', async () => {
     serve(() => json(page()));
     renderPage();
-    await screen.findByText('admin@example.com');
+    await screen.findByRole('table');
 
     fireEvent.click(screen.getByRole('button', { name: 'Detail' }));
     const dialog = await screen.findByRole('dialog');

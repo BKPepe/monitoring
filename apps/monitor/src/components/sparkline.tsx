@@ -20,7 +20,14 @@ import { cn } from '@/lib/utils';
  * light theme stays flat. No end dot: a sparkline is not told how fresh its
  * newest sample is, and a dot would claim "now".
  */
-const toneClass: Record<MetricTone, string> = {
+/**
+ * `neutral` is for summary lists (the overview's device cards and monitor
+ * table): there a row of traces in the metric colours outshouted the states,
+ * and the latency's amber read as the amber of a warning. The metric colours
+ * stay where a chart has to tell metrics apart.
+ */
+const toneClass: Record<MetricTone | 'neutral', string> = {
+  neutral: 'text-muted-foreground',
   cpu: 'text-chart-cpu',
   memory: 'text-chart-memory',
   network: 'text-chart-network',
@@ -42,7 +49,7 @@ export function Sparkline({
   points: readonly SparkSample[];
   /** The period the trace stands for, so silence at its end stays visible. */
   window?: { from: number; to: number } | null;
-  tone?: MetricTone;
+  tone?: MetricTone | 'neutral';
   /** The metric's unit: sets the default y floor and formats the edge labels. */
   unit?: string;
   /** Smallest y span drawn; see lib/sparkline-segments.ts. */

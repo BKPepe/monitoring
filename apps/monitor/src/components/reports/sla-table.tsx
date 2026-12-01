@@ -4,6 +4,7 @@ import { DayStrip, DayStripLegend } from '@/components/day-strip';
 import { MonitorTypeIcon } from '@/components/monitor-type-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ErrorState } from '@/components/ui/states';
+import { tapArea } from '@/components/ui/button';
 import { useLanguage } from '@/context/language-context';
 import type { DayUptime } from '@/data/model';
 import { formatDuration, formatNumber } from '@/lib/metric-format';
@@ -110,7 +111,10 @@ export function SlaTable({
                       aria-expanded={expanded}
                       aria-controls={detailId}
                       onClick={() => setOpen(expanded ? null : item.id)}
-                      className="hover:text-primary flex max-w-full items-center gap-1.5 text-left font-semibold"
+                      className={cn(
+                        'hover:text-primary flex max-w-full items-center gap-1.5 text-left font-semibold',
+                        tapArea
+                      )}
                     >
                       <span className="min-w-0 break-words sm:truncate">{item.name}</span>
                       <ChevronDown

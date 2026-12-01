@@ -2,7 +2,7 @@ import * as React from 'react';
 import { ArrowDown, ArrowUp, Gauge, HelpCircle, SlidersHorizontal } from 'lucide-react';
 import { Panel } from '@/components/ui/panel';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, tapArea } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -544,7 +544,10 @@ function LimitsHelp({ data }: { data: WanBottleneckResponse }) {
       <TooltipTrigger asChild>
         <button
           type="button"
-          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex items-center rounded transition-colors focus-visible:ring-2 focus-visible:outline-none"
+          className={cn(
+            'text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex items-center rounded transition-colors focus-visible:ring-2 focus-visible:outline-none',
+            tapArea
+          )}
         >
           <HelpCircle aria-hidden="true" className="size-4" />
           <span className="sr-only">{t('wan.limits_title', 'Co z toho nepoznáte')}</span>

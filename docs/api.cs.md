@@ -69,6 +69,15 @@ Akce, které po přihlášeném účtu chtějí heslo, započítávají špatné
 přihlášení: po pěti za 15 minut, podle účtu nebo adresy, odpovídají ony i přihlášení
 15 minut kódem 429.
 
+Jedno heslo platí deset minut pro citlivé akce: `save_user`, `delete_user`,
+`generate_metrics_token`, `save_settings`, když mění tajný klíč, SMTP server,
+`site_url`, OAuth client ID nebo `trusted_proxies`, a pole na heslo u
+`update_profile` (nový e-mail), `oauth_link_start`, `oauth_unlink` a akcí 2FA,
+když přijdou prázdná. Okno otevře přihlášení heslem a také `POST action=reauth`
+s `{"password": "…"}` (400 pro špatné heslo). Přihlášení přes OAuth ho
+neotevře. Mimo okno tyto akce odpoví 403 s `code: "reauth_required"` a /app se
+na heslo zeptá a požadavek pošle znovu. Nové heslo chce staré pokaždé.
+
 Přihlášení přes OAuth je navigace prohlížeče, ne volání: `GET
 /status/api.php?action=oauth_start&provider=github` (nebo `google`,
 `discord`, `gitlab`) pošle prohlížeč k poskytovateli. Propojení s přihlášeným
@@ -140,7 +149,7 @@ i jméno operátora.
 |---|---|
 | 400 | Chybí nebo je neplatný parametr |
 | 401 | Nepřihlášen |
-| 403 | Bez role `admin` u akce pro administrátora. Nepřihlášený volající tam dostane také 403, kromě `users`, `audit_logs` a `metrics_history` za celou flotilu, které se nejdřív ptají na přihlášení (401). `install_cron` místo toho odpoví 409 `installer_locked`, a to po dokončené instalaci každému kromě administrátora |
+| 403 | Bez role `admin` u akce pro administrátora. Nepřihlášený volající tam dostane také 403, kromě `users` a `audit_logs`, které se nejdřív ptají na přihlášení (401). `install_cron` místo toho odpoví 409 `installer_locked`, a to po dokončené instalaci každému kromě administrátora |
 | 404 | Objekt neexistuje (nebo se to nemá prozradit - viz heartbeat) |
 | 405 | Špatná HTTP metoda |
 | 500 | Chyba na straně serveru |
@@ -473,7 +482,6 @@ v `action=findings`.
 
 | Endpoint | Přístup | Popis |
 |---|---|---|
-| `action=export_csv&monitor_id=&days=` | přiřazený monitor | Historie kontrol monitoru jako CSV včetně chybové hlášky každé kontroly |
 | `action=save_annotation` | admin | Poznámka ke grafu (`monitor_id`, `metric_key`, `timestamp`, `note`) |
 | `action=annotations&monitor_id=&metric=&hours=` | přiřazený monitor | Poznámky pro vykreslení. Anonym i monitor, ke kterému účet není přiřazený, dostanou prázdný seznam, ne 403 - graf bez poznámek není chyba |
 | `action=delete_annotation` | admin, POST | Smaže poznámku podle `id`. Poznámka je tvrzení a chybné tvrzení u grafu musí jít vzít zpět |
@@ -620,7 +628,6 @@ nálezů, postřehy, veřejné skóre zdraví, místa měření, přehled SLA), 
 | `action=storage_history&monitor_id=&days=` | přiřazený monitor | Denní historie jednotlivých disků (teplota, čítače chyb, zápisy hostitele, opotřebení). `days` se ořízne na 1-400; den, který nikdo nezměřil, je `null`, nikdy `0`. Viz „Zdraví routeru" níž |
 | `action=wan_bottleneck&monitor_id=` | přiřazený monitor | Co omezuje internetovou linku routeru, zvlášť pro každý směr, z jeho posledních měření rychlosti. Viz „Zdraví routeru" níž |
 | `action=speedtest_history&monitor_id=&limit=` | přiřazený monitor | Měření rychlosti routeru (nejnovější první, `limit` 1-200) a průměry za 7 / 30 / 365 dní, rozdělené podle linky, po které test běžel. Viz „Zdraví routeru" níž |
-| `action=metrics_history&monitor_id=&period=` | přiřazený monitor | Historie metrik agenta |
 | `action=daily_uptime&days=` | veřejný stav / přiřazené | Denní dostupnost v čase (viz „Dostupnost se měří v čase" níž): dnešek živě, uzavřené dny z `uptime_daily`. Den, kdy agent mlčel, je `down` a jeho `detail` říká, jak dlouho. Každý den nese své pokrytí (C-7): `status` je `up`, `warning`, `down`, `maintenance`, `partial` (nic horšího, ale změřeno méně než 90 % času dne) nebo `nodata` (nic nezměřeno) - nikdy `paused`. `warning` se počítá jako dostupnost: `uptimePct` je (up + warning) / změřeno a vedle něj `degradedMin`; dále `downMin`, `maintenanceMin`, `measuredSecs` a `expectedSecs` (čas, po který monitor ten den existoval, dnes do teď) a `coveragePct` (`null` u dne dopočítaného z počtů kontrol, jehož čas nikdo nezná). `day` je datum jako `Y-m-d`. `avgMs` a počty kontrol uzavřeného dne jdou také z `uptime_daily`, která přežije 30denní mazání logů, takže `days=90` drží křivku odezvy i větu o kontrolách i u dnů 31-90; surové logy se čtou jen pro dnešek a dny, kam souhrn ještě nedošel |
 | `action=uptime_windows` | veřejný stav / přiřazené | Dostupnost monitorů za 24 h / 7 d / 30 d / 90 d v čase; `d1` je posledních 24 hodin, ostatní jsou kalendářní dny včetně dneška. Nezměřené okno je `null`, nikdy 100. Každý řádek nese `since`, první den s daty v 90denním okně, a odpověď nese `windowStart` (`d7`, `d30`, `d90`: první den každého okna); obojí je místní `Y-m-d` serveru, takže „90 dní" nad šesti týdny historie řekne, odkud jeho data jsou |
 | `action=check_stages&monitor_id=` | přiřazený monitor | Rozpad kontroly (DNS/TCP/TLS/HTTP, ServerQuery) |
@@ -631,7 +638,7 @@ nálezů, postřehy, veřejné skóre zdraví, místa měření, přehled SLA), 
 | `action=websites_overview` | přiřazený monitor | Weby s certifikáty a dostupností v okně (`sla7` / `sla30` / `sla365` v čase, kalendářní dny včetně dneška; `null` = nic nenaměřeno). `sslAlertDays` je hranice, u které cron upozorňuje (`ssl_alert_days`). Webový monitor navíc nese `httpStatusCode`, kód HTTP, který zaznamenala poslední kontrola cronu (řádek vzdálené sondy žádný nemá; čte se čerstvě, ne z cache; `null` = ta kontrola žádný nezaznamenala), a `httpCheckedAt` |
 | `action=monitor_insights&monitor_id=` | přiřazený monitor | Odvozená pozorování k jednomu monitoru; `status` je stav monitoru ve sdíleném slovníku (`key`, `label`, `tone`, `icon`) a věta shrnutí je formulovaná podle stavu - údržba, pozastavení ani čekání na data už nejsou „aktuálně nedostupný“. `statusSentence` je totéž shrnutí bez hlavní starosti a bez „vše v pořádku“ (jen stav a věta o zátěži): stránka zařízení vypisuje zjištění hned pod ním. `health` je skóre zdraví monitoru s rozpadem (viz „Skóre zdraví“ níž; `null` = nešlo spočítat, `score` `null` = málo dat). Věta shrnutí TeamSpeaku cituje `health.score`; staré `healthScore` je vlastní skóre oblastí TeamSpeaku a zůstává jen kvůli starším klientům |
 | `action=findings&monitor_id=&limit=&offset=&lang=` (nebo `&summary=1`) | přiřazený monitor | Jeden seznam zjištění (C-12): důvody k pozornosti (výpadek, varování, mlčící agent, privátní cíl, certifikát, metrika nad limitem, nový agent), tipy, postřehy a doporučení pro router v jednom seznamu. Tip, který opakuje důvod k pozornosti téhož monitoru (tip o CPU/RAM/disku vedle jeho metriky, tip o certifikátu), se vynechá. Každé zjištění: `key`, `source` (`status`, `certificate`, `check`, `metric`, `tip`, `agent`, `insight`, `router`), `kind`, `severity` (`critical`, `warning`, `info`), `monitorId` / `monitorName` / `monitorType`, `title`, `detail`, `action`, `since` a u doporučení pro router celá položka v `rec`. U zjištění o stavu je `detail` zpráva nejnovější kontroly, která monitor v jeho současném stavu našla od chvíle, kdy do něj vstoupil (`last_status_change`, o 120 s dřív kvůli řádku, který stav nastavil; null, když taková není), ne novějšího řádku s jiným stavem, dřívějšího období téhož stavu ani řádku vzdálené sondy (`monitor_logs.source = 'probe'`). Seřazené od kritických. Stránkované přes `limit` (1-500, výchozí 50) a `offset`; `total`, `counts` podle závažnosti, `devices` (po zařízeních: `worst` a počty, přes celý seznam), `monitorsChecked`, `muted` (položky routeru, které vlastník ztlumil), `canMute`. `monitor_id` = jedno zařízení. Zdroj, který selhal, jmenuje `sourceErrors` - seznam pak není úplný, ne čistý. Položka v něm nese `source`, `monitorId` a `error`, jeden z kódů `attention_unavailable`, `tips_unavailable`, `insights_unavailable` a `router_recommendations_unavailable`. `summary=1` vrátí jen `total`, `counts`, `devicesWithFindings`, `monitorsChecked`, `sourceErrors` a `generatedAt`, pro zvonek nebo odznak, který se ptá opakovaně; počty celé flotily se drží minutu pro každý rozsah uživatele (`cachedAt`, když přišly odtud) a smaže je ztlumení nebo archivace. Plný seznam je vždy čerstvý |
-| `action=ui_config` | veřejné | Nastavení vzhledu pro frontend (logo, názvy) |
+| `action=ui_config` | veřejné | Nastavení vzhledu pro frontend (logo, názvy, akcentová barva jako `#rrggbb` nebo null) |
 | `action=alerts_read_state` | přihlášený | Meze přečtených upozornění (`readUpToId`) |
 | `action=convert_to_agent_check` | admin | Převede proces hlídaný agentem na samostatný monitor |
 
@@ -687,9 +694,8 @@ se jako celý naměřený den rozdělený podle nich.
 
 ### Skóre zdraví
 
-`action=health` (síť a každý monitor), `monitor_insights.health` (jeden
-monitor) a prstenec staré stránky `monitor.php` hodnotí zdraví 0-100 jedním
-zdokumentovaným vzorcem (`bk_health_score()`, `formulaVersion` 1), jen
+`action=health` (síť a každý monitor) a `monitor_insights.health` (jeden
+monitor) hodnotí zdraví 0-100 jedním zdokumentovaným vzorcem (`bk_health_score()`, `formulaVersion` 1), jen
 z naměřených hodnot. Každá složka dostane 0-100 bodů podle vlastní křivky, nebo
 je `null`, když ji nic nezměřilo. Skóre je vážený průměr změřených složek:
 neměřená vypadne a váhy se přepočtou, nikdy se nepočítá jako plný počet. Málo
@@ -995,7 +1001,7 @@ LTE zálohu; to číslo je skutečné, jen to není rychlost linky.
 | `action=generate_metrics_token` | admin | Token pro Prometheus exporter |
 | `action=upload_logo` | admin | Logo status stránky |
 | `action=send_digest&period=` | admin | Ruční odeslání souhrnu |
-| `action=digest_preview&period=` | admin | Týdenní (`period=weekly`) nebo měsíční (`period=monthly`) souhrn jako `text/html`, přesně ta stránka, kterou nese e-mail, v e-mailovém jazyce prohlížejícího admina (jinak v globálním). Nic se neodešle a snímek, se kterým příští ostrý souhrn srovnává trendy, zůstane, jak byl. Jiné `period`, i chybějící, je 400, ne týdenní souhrn. Aplikace otevírá tento náhled; ten vlastní v admin.php ukazuje tutéž stránku, dokud stará administrace nezmizí |
+| `action=digest_preview&period=` | admin | Týdenní (`period=weekly`) nebo měsíční (`period=monthly`) souhrn jako `text/html`, přesně ta stránka, kterou nese e-mail, v e-mailovém jazyce prohlížejícího admina (jinak v globálním). Nic se neodešle a snímek, se kterým příští ostrý souhrn srovnává trendy, zůstane, jak byl. Jiné `period`, i chybějící, je 400, ne týdenní souhrn. Aplikace otevírá tento náhled; dvojník v admin.php odešel se starou administrací (D1) |
 | `action=trigger_remote_action` | admin | Akce na routeru (jen povolené) |
 | `action=discovered_services` / `import_discovered_service` | admin | Service Discovery |
 | `action=get_subscriptions` / `save_subscriptions` | přihlášený | Odběr upozornění, jen pro monitory, které účet vidí; hodnoty jsou ty, podle kterých upozornění opravdu chodí (admin bez řádku se řídí přepínači monitoru a profilu). Uložení nahradí všechny řádky účtu: monitor, který v seznamu chybí, o svůj řádek přijde (admin se pak řídí těmi přepínači, `user` o něm upozornění nedostává). Každý řádek může nést `shown`, hodnoty, které formulář načetl, a změní se jen kanály, které se od nich liší; bez `shown` se za zobrazené berou uložené hodnoty, s 0 za NULL i za chybějící řádek (tak je ukazovali klienti před `shown`). Nedotčený kanál si drží uloženou hodnotu (adminovi zůstane NULL a řídí se těmi přepínači). Změněný kanál admina, který se rovná tomu, co dají ty přepínače, se uloží jako NULL, takže se jimi řídí dál. Řádek, který znamená totéž co žádný, se neuchová |
@@ -1043,6 +1049,18 @@ Odděleným lehkým POSTem chodí `action_result` - potvrzení provedené Remote
 Action. Nemá telemetrická pole, proto se zpracovává dřív než jejich validace.
 Jeho `status` je `executed` nebo `failed`, cokoli jiného se uloží jako
 `failed`. Agenti ho do plného hlášení nedávají a server ho tam nečte.
+
+**Životní signál po odmítnutém hlášení** (agent 0.1.15): když server hlášení
+odmítne celé (400, 413 nebo 422), agent za ním pošle
+`{"agent_key", "agent_type", "version", "uptime", "payload_rejected": true,
+"rejected_http", "payload_len", "suspect_keys"}` bez `cpu`. Není to hlášení:
+žádný řádek metrik, žádná změna stavu a v odpovědi (`{"success": true}`) žádná
+nabídka aktualizace ani akce; `agent_last_seen` zůstává poslední přijaté
+hlášení. Zapíše se do `last_details.report_unreadable` (`heartbeat_at`,
+`agent_http`, `agent_version`, `uptime`, `payload_len` a nejvýš 10
+`suspect_keys` tvaru `[a-z0-9_]{1,64}`, jen jména), což ukazuje problém se
+sběrem `report_unreadable`, a dokud série trvá, drží router mimo
+`agent_offline`, DOWN i `agent_silent`. Další přijaté hlášení záznam smaže.
 
 **Registrace** (`{"action": "register", "token": "…", "hostname": "…",
 "agent_type": "openwrt"|…}`; agenti pro bash a OpenWrt ji posílají při
@@ -1190,6 +1208,17 @@ Hodnota mimo rozsah, záporná, desetinná nebo nečíselná je `null`, nikdy me
   `true` = PHY uvnitř modulu má vlastní hwmon, tedy metalický modul; `false`
   o optice nic neříká). Jen v `last_details`, žádná řada. Sériové číslo ani
   obsah EEPROM se nikdy neposílá.
+
+**Agent 0.1.15 (OpenWrt) přidává** `collect_errors`: sběry, které běh vzdal,
+každý jako token `druh:tag[:jméno]` (`timeout:df_root`, `stuck:wifi:phy0-ap0`).
+Druh `stuck` je volání, které agent opustil, zatímco ho jádro dál drží, a
+vyvolá problém se sběrem `collector_stuck`; `timeout`, `skipped` a `budget`
+znamenají, že tenhle běh od daného sběru hodnotu nemá, a vyvolají
+`collector_timeout`; `error` se uloží, ale zatím nic nevyvolá. Server ponechá
+nejvýš 32 různých tokenů přesně téhle gramatiky a zbytek zahodí. Každé plné
+hlášení seznam nahradí (`[]` = nic neselhalo); hlášení bez klíče uloží `null` a
+zkrácený běh ponechá seznam posledního plného hlášení. Jen v `last_details`,
+žádná řada.
 
 ### `GET|POST node_api.php?action=get_monitors|post_results`
 

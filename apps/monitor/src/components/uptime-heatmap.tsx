@@ -43,12 +43,14 @@ export function UptimeHeatmap({ rows }: { rows: UptimeHistoryRow[] }) {
                     and left anonymous strips (V-05). */}
                 <th
                   scope="row"
-                  className="bg-card sticky left-0 z-10 w-28 max-w-28 truncate pr-3 text-left text-xs font-normal whitespace-nowrap sm:w-48 sm:max-w-48"
+                  className="bg-card sticky left-0 z-10 w-28 max-w-28 pr-3 text-left text-xs font-normal sm:w-48 sm:max-w-48"
                 >
+                  {/* Two lines on a phone: one line cut "Discord komunita" and
+                      "Turris Omnia Praha" to the same "… P…" stubs. */}
                   <Link
                     to={`/infrastructure/${row.monitorId}`}
                     title={row.name}
-                    className="text-foreground font-semibold hover:underline"
+                    className="text-foreground line-clamp-2 font-semibold break-words hover:underline sm:line-clamp-1 sm:break-all"
                   >
                     {row.name}
                   </Link>

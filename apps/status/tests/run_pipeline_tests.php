@@ -15,14 +15,14 @@ require_once __DIR__ . '/../lang.php';
 
 require_once __DIR__ . '/assert_helpers.php';
 bk_test_load_functions(__DIR__ . '/../functions.php', [
-    'bk_get_collection_issues', 'bk_agent_is_silent', 'bk_agent_offline_secs', 'bk_disk_label', 'bk_ranged_int', 'bk_get_network_insights', 'bk_lte_backup_state', 'bk_wan_link_state', 'bk_with_email_lang', 'bk_enrich_threshold_tip',
+    'bk_get_collection_issues', 'bk_agent_is_silent', 'bk_agent_is_gone', 'bk_agent_alive_at', 'bk_agent_report_unreadable', 'bk_agent_report_heartbeat', 'bk_agent_str', 'bk_agent_offline_secs', 'bk_disk_label', 'bk_ranged_int', 'bk_get_network_insights', 'bk_lte_backup_state', 'bk_wan_link_state', 'bk_with_email_lang', 'bk_enrich_threshold_tip',
     'bk_relative_time_label', 'bk_format_duration', 'bk_baseline_anomaly_from_stats',
     'bk_half_window_rate', 'bk_latency_score', 'bk_notification_kinds', 'bk_reports_24h_applies',
 ]);
 // Every check_* copy taken from functions.php below times its answer with
 // db.php's bk_response_ms(), which a functions.php extract does not carry.
 // The agent-silence rule reads the offline timeout through get_setting().
-bk_test_load_functions(__DIR__ . '/../db.php', ['bk_response_ms', 'get_setting', 'bk_settings_defaults']);
+bk_test_load_functions(__DIR__ . '/../db.php', ['bk_response_ms', 'get_setting', 'bk_settings_defaults', 'bk_monitor_details']);
 
 
 // =======================================================================
@@ -194,6 +194,123 @@ if (function_exists('bk_get_collection_issues')) {
         sprintf(t('collection_issue_ingest_dropped'), 'passthrough_too_large (logread), metrics_insert_failed'));
     check('prázdné ingest_issues nic nehlásí',
         count(bk_get_collection_issues($healthy_monitor, ['ingest_issues' => []])), 0);
+
+    // Agent 0.1.15: collectors a run gave up on. A call the kernel still holds
+    // is its own issue - the crash hunt must see it apart from a routine timeout.
+    $ci_ce = array_column(bk_get_collection_issues($healthy_monitor, ['collect_errors' => [
+        'stuck:wifi:phy0-ap0', 'timeout:df_root', 'skipped:wifi:wlan0', 'budget:wifi:wlan0', 'stuck:df_fs', 'error:ubus_dump',
+    ]]), null, 'type');
+    check('zaseknuté volání v jádře se jmenuje i s rádiem', $ci_ce['collector_stuck']['message'] ?? null,
+        sprintf(t('collection_issue_collector_stuck'), 'wifi (phy0-ap0), df_fs'));
+    check('vypršení, vynechání i vyčerpaný rozpočet jsou jeden problém, každý tag jednou', $ci_ce['collector_timeout']['message'] ?? null,
+        sprintf(t('collection_issue_collector_timeout'), 'df_root, wifi (wlan0)'));
+    check('error:* zatím nic nehlásí (H6)', array_keys($ci_ce), ['collector_stuck', 'collector_timeout']);
+    check('samé vypršení nehlásí zaseknutí',
+        array_column(bk_get_collection_issues($healthy_monitor, ['collect_errors' => ['timeout:nft']]), 'type'), ['collector_timeout']);
+    check('prázdný seznam, null ani starý agent nic nehlásí', [
+        count(bk_get_collection_issues($healthy_monitor, ['collect_errors' => []])),
+        count(bk_get_collection_issues($healthy_monitor, ['collect_errors' => null])),
+        count(bk_get_collection_issues($healthy_monitor, ['collect_errors' => ['error:ubus_dump']])),
+    ], [0, 0, 0]);
+    $ci_ce_cs = (require __DIR__ . '/../lang/cs.php');
+    $ci_ce_en = (require __DIR__ . '/../lang/en.php');
+    check('oba problémy mají český i anglický text s místem pro tagy', [
+        substr_count($ci_ce_cs['collection_issue_collector_stuck'] ?? '', '%s'), substr_count($ci_ce_en['collection_issue_collector_stuck'] ?? '', '%s'),
+        substr_count($ci_ce_cs['collection_issue_collector_timeout'] ?? '', '%s'), substr_count($ci_ce_en['collection_issue_collector_timeout'] ?? '', '%s'),
+    ], [1, 1, 1, 1]);
+    // A router that reported a held call and then went quiet (the crash) never
+    // replaces its list: the held call stays next to the silence, as the last
+    // thing the router said. So the sentence must not claim the router is alive.
+    check('umlčený agent: zaseknutí z posledního hlášení zůstane vedle ticha', array_column(bk_get_collection_issues($healthy_monitor,
+        ['agent_last_seen' => time() - 7200, 'collect_errors' => ['stuck:wifi:phy0-ap0']], 3000), 'type'), ['agent_silent', 'collector_stuck']);
+    check('a text zaseknutí netvrdí, že router žije', [
+        str_contains($ci_ce_cs['collection_issue_collector_stuck'] ?? '', 'žije'),
+        str_contains(strtolower($ci_ce_en['collection_issue_collector_stuck'] ?? ''), 'alive'),
+    ], [false, false]);
+
+    // Agent 0.1.15: a heartbeat after a refused report. The router is up, so
+    // it must not read as silent, while the refusal itself stays loud.
+    $hb_now = time();
+    $hb_details = ['agent_last_seen' => $hb_now - 7200, 'report_unreadable' => [
+        'at' => $hb_now - 60, 'since' => $hb_now - 7140, 'reason' => 'Syntax error', 'bytes' => 14000, 'heartbeat_at' => $hb_now - 60,
+    ]];
+    check('bez hlášení i bez signálu je agent slyšet nikdy', bk_agent_alive_at([]), 0);
+    check('bez signálu platí poslední hlášení', bk_agent_alive_at(['agent_last_seen' => $hb_now - 600]), $hb_now - 600);
+    check('signál běžící série je novější než poslední hlášení', bk_agent_alive_at($hb_details), $hb_now - 60);
+    check('signál série, kterou ukončilo pozdější hlášení, se nepočítá',
+        bk_agent_alive_at(['agent_last_seen' => $hb_now - 30] + $hb_details), $hb_now - 30);
+    check('nečitelné hlášení bez signálu router neoživí', bk_agent_alive_at(['agent_last_seen' => $hb_now - 7200,
+        'report_unreadable' => ['at' => $hb_now - 60, 'reason' => 'Syntax error', 'bytes' => 10]]), $hb_now - 7200);
+    check('signál bez platného času série ani report_unreadable mimo pole se nepočítají', [
+        bk_agent_alive_at(['agent_last_seen' => $hb_now - 7200, 'report_unreadable' => ['at' => 'x', 'heartbeat_at' => $hb_now - 60]]),
+        bk_agent_alive_at(['agent_last_seen' => $hb_now - 7200, 'report_unreadable' => 'x']),
+    ], [$hb_now - 7200, $hb_now - 7200]);
+    check('router se signálem nemlčí, odmítnuté hlášení se hlásí dál',
+        array_column(bk_get_collection_issues($healthy_monitor, $hb_details, 3000), 'type'), ['report_unreadable']);
+    // The silence counts its minutes from the last report the server holds.
+    $hb_quiet = bk_get_collection_issues($healthy_monitor,
+        array_replace_recursive($hb_details, ['report_unreadable' => ['heartbeat_at' => $hb_now - 3600]]), 3000);
+    check('po hodině bez signálu se ticho hlásí zase, minuty od posledního hlášení',
+        [array_column($hb_quiet, 'type'), $hb_quiet[0]['message'] ?? null],
+        [['agent_silent', 'report_unreadable'], sprintf(t('collection_issue_agent_silent'), 120)]);
+    check('přečtené hlášení: důvod serveru a jména podezřelých klíčů',
+        bk_get_collection_issues($healthy_monitor, array_replace_recursive($hb_details,
+            ['report_unreadable' => ['suspect_keys' => ['sqm_enabled', 'wan_link_mbit']]]), 3000)[0]['message'] ?? null,
+        sprintf(t('collection_issue_report_unreadable'), 'Syntax error') . ' '
+            . sprintf(t('collection_issue_report_suspect_keys'), 'sqm_enabled, wan_link_mbit'));
+    // A 413 never reached PHP: only the agent's word, so no claim about JSON.
+    check('hlášení, které server nečetl, se hlásí jako odmítnuté s kódem od agenta',
+        bk_get_collection_issues($healthy_monitor, ['agent_last_seen' => $hb_now - 7200, 'report_unreadable' => [
+            'at' => $hb_now - 60, 'since' => $hb_now - 60, 'reason' => 'HTTP 413 (agent)', 'heartbeat_at' => $hb_now - 60,
+            'agent_http' => 413, 'suspect_keys' => [],
+        ]], 3000)[0]['message'] ?? null,
+        sprintf(t('collection_issue_report_refused'), '413'));
+    check('odmítnutí a podezřelé klíče mají český i anglický text s jedním místem', [
+        substr_count($ci_ce_cs['collection_issue_report_refused'] ?? '', '%s'), substr_count($ci_ce_en['collection_issue_report_refused'] ?? '', '%s'),
+        substr_count($ci_ce_cs['collection_issue_report_suspect_keys'] ?? '', '%s'), substr_count($ci_ce_en['collection_issue_report_suspect_keys'] ?? '', '%s'),
+    ], [1, 1, 1, 1]);
+    check('a text odmítnutí netvrdí, že JSON byl neplatný', [
+        str_contains($ci_ce_cs['collection_issue_report_refused'] ?? 'JSON', 'JSON'),
+        str_contains($ci_ce_en['collection_issue_report_refused'] ?? 'JSON', 'JSON'),
+    ], [false, false]);
+
+    // One streak, a 400 the server read and then a 413 it never saw: the
+    // server's reading must not outlive the refusal it describes. The streak
+    // is already logged this hour, so nothing goes to the error log.
+    if (function_exists('bk_agent_report_heartbeat') && in_array('sqlite', PDO::getAvailableDrivers(), true)) {
+        $hs_pdo = new PDO('sqlite::memory:');
+        $hs_pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $hs_pdo->exec("CREATE TABLE monitors (id INTEGER PRIMARY KEY, agent_key TEXT, archived_at TEXT, last_details TEXT)");
+        $hs_key = 'hbtestkey0123456';
+        $hs_raw = '{"agent_key": "' . $hs_key . '", "cpu": 007}';
+        $hs_pdo->prepare("INSERT INTO monitors (id, agent_key, last_details) VALUES (2, ?, ?)")->execute([$hs_key, json_encode([
+            'agent_last_seen' => $hb_now - 600,
+            'report_unreadable' => ['at' => $hb_now - 300, 'since' => $hb_now - 300, 'reason' => 'Syntax error', 'bytes' => 10, 'logged_at' => $hb_now - 300],
+        ])]);
+        $hs_get = fn (): array => json_decode((string)$hs_pdo->query("SELECT last_details FROM monitors WHERE id = 2")->fetchColumn(), true);
+        $hs_beat = fn (int $code, int $at) => bk_agent_report_heartbeat($hs_pdo, 2, $hs_get(),
+            ['payload_rejected' => true, 'rejected_http' => $code, 'suspect_keys' => $code === 400 ? ['cpu'] : []], $at);
+        $hs_entry = fn (): array => $hs_get()['report_unreadable'] ?? [];
+        $hs_message = fn (): ?string => bk_get_collection_issues($healthy_monitor, $hs_get(), 3000)[0]['message'] ?? null;
+
+        bk_agent_report_unreadable($hs_pdo, $hs_raw, 'Syntax error', $hb_now - 120);
+        $hs_beat(400, $hb_now - 119);
+        check('signál po přečteném 400 drží důvod a velikost od serveru',
+            [$hs_entry()['reason'] ?? null, $hs_entry()['bytes'] ?? null, $hs_entry()['agent_http'] ?? null], ['Syntax error', strlen($hs_raw), 400]);
+        $hs_beat(413, $hb_now - 59);
+        check('signál po 413 v téže sérii dá důvod od agenta a velikost od serveru zahodí',
+            [$hs_entry()['reason'] ?? null, array_key_exists('bytes', $hs_entry()), $hs_entry()['since'] ?? null, $hs_entry()['logged_at'] ?? null],
+            ['HTTP 413 (agent)', false, $hb_now - 300, $hb_now - 300]);
+        check('a problém se sběrem netvrdí, že JSON byl neplatný', $hs_message(), sprintf(t('collection_issue_report_refused'), '413'));
+        $hs_beat(200, $hb_now - 30);
+        check('signál bez platného kódu důvod nezmění', [$hs_entry()['reason'] ?? null, array_key_exists('bytes', $hs_entry())], ['HTTP 413 (agent)', false]);
+        bk_agent_report_unreadable($hs_pdo, $hs_raw, 'Syntax error', $hb_now - 2);
+        $hs_beat(400, $hb_now - 1);
+        check('další přečtené 400 vrátí důvod serveru i se jménem podezřelého klíče', $hs_message(),
+            sprintf(t('collection_issue_report_unreadable'), 'Syntax error') . ' ' . sprintf(t('collection_issue_report_suspect_keys'), 'cpu'));
+    } else {
+        check_true('SQLite ovladač pro test série signálů je k dispozici', false);
+    }
 }
 
 // =======================================================================
@@ -612,6 +729,28 @@ $na_src = file_get_contents(__DIR__ . '/../node_api.php');
 check('node_api zapisuje řádek jako sondu, zdroj z požadavku nebere',
     preg_match_all("/INSERT INTO monitor_logs \(monitor_id, status, response_time, error_message, checked_from, source\) VALUES \(\?, \?, \?, \?, \?, 'probe'\)/", $na_src), 1);
 
+// A router whose reports are refused but which sends a heartbeat (agent
+// 0.1.15) is up. Both decisions that it is gone - the agent_offline alert and
+// DOWN - ask bk_agent_is_gone()/bk_agent_alive_at(), while their texts keep
+// naming the last report the server holds.
+$cron_check_src = (string)file_get_contents(__DIR__ . '/../cron_check.php');
+$cron_block = function (string $from, string $to) use ($cron_check_src): string {
+    $start = strpos($cron_check_src, $from);
+    $end = $start === false ? false : strpos($cron_check_src, $to, $start);
+    return $start !== false && $end !== false ? substr($cron_check_src, $start, $end - $start) : '';
+};
+$hb_offline = $cron_block('$offline_secs = bk_agent_offline_secs();', "'agent_disconnected'");
+check_true('upozornění agent_offline rozhoduje podle bk_agent_is_gone',
+    str_contains($hb_offline, 'if (bk_agent_is_gone($details_arr) === true && !$agent_alert_sent) {'));
+check_true('a jeho text jmenuje poslední uložené hlášení',
+    str_contains($hb_offline, '$seconds_since_report = time() - $agent_last_seen;')
+    && str_contains($hb_offline, "date('d.m.Y H:i', intval(\$agent_last_seen))"));
+$hb_down = $cron_block('$timeout_threshold = time() - $offline_secs;', 'neodpovídá déle než');
+check_true('DOWN rozhoduje podle bk_agent_alive_at',
+    str_contains($hb_down, '$last_alive = max((int)$last_report, bk_agent_alive_at($details_arr));')
+    && str_contains($hb_down, 'if ($last_alive < $timeout_threshold) {'));
+check_true('a jeho text jmenuje poslední hlášení', str_contains($hb_down, "date('d.m.Y H:i', intval(\$last_report))"));
+
 // Both branches of check_http must RETURN the verdict.
 $fn_src = file_get_contents(__DIR__ . '/../functions.php');
 check('check_http vrací verdikt bk_http_verdict v cURL i náhradní větvi',
@@ -899,10 +1038,12 @@ foreach (['functions.php', 'api.php', 'admin.php'] as $mail_file) {
     }
 }
 // Nine call sites when the log was built, ten since the daily reminder,
-// eleven since the admin notice (the self-check). The number is hard-coded on
-// purpose: a new send_email() has to be noticed here, where someone decides
-// which kind it writes into the log.
-check_true('kontrola opravdu našla všech jedenáct volání', $kind_calls === 11);
+// eleven since the admin notice (the self-check), nine since admin.php's
+// invitation and test e-mail went with its forms (D1; api.php and
+// functions.php send both). The number is hard-coded on purpose: a new
+// send_email() has to be noticed here, where someone decides which kind it
+// writes into the log.
+check_true('kontrola opravdu našla všech devět volání', $kind_calls === 9);
 check('každé volání send_email() uvádí druh zprávy', $kind_gaps, []);
 
 if (function_exists('bk_notification_kinds')) {
@@ -975,7 +1116,7 @@ foreach (['functions.php', 'api.php', 'admin.php', 'cron.php', 'agent_api.php'] 
 // here, where somebody decides what its row may claim. 14, then 12: the
 // reminder's four shared-channel calls became one in bk_send_shared_channels(),
 // and the admin notice added its WhatsApp row. 13 since the escalation logs.
-check('kontrola našla všech 13 volání protokolu', $delivery_calls, 13);
+check('kontrola našla všech 14 volání protokolu', $delivery_calls, 14);
 check('každé volání protokolu uvádí výsledek doručení (delivery:)', $delivery_gaps, []);
 
 // SMS: a refusal says why. Only the paths that stop before any request are
@@ -1327,7 +1468,8 @@ if (function_exists('send_email')) {
     exit(1);
 } else {
     function send_email($to, $subject, $html_body, array $extra_headers = [], array $context = []) {
-        $GLOBALS['bk_test_mails'][] = ['to' => $to, 'subject' => $subject, 'body' => $html_body, 'context' => $context];
+        $GLOBALS['bk_test_mails'][] = ['to' => $to, 'subject' => $subject, 'body' => $html_body, 'context' => $context,
+            'headers' => $extra_headers];
         // An address with "selze" is refused, the way an SMTP server refuses one.
         $ok = !str_contains((string)$to, 'selze');
         $GLOBALS['last_mail_error'] = $ok ? '' : 'SMTP Error: recipient refused';
@@ -1611,6 +1753,9 @@ if ($dr_pdo instanceof PDO) {
         && preg_match('/\nconst BK_PRIVATE_BY_DEFAULT_TYPES = [^;]+;/', (string)file_get_contents(__DIR__ . '/../functions.php'), $ps_const)) {
         eval(trim($ps_const[0]));
     }
+    // The links of these mails need site_url (R85), the block after these
+    // checks covers what happens without it.
+    $GLOBALS['system_settings']['site_url'] = 'https://status.example.cz/status';
     $dr_reset();
     $dr_pdo->exec("ALTER TABLE monitors ADD COLUMN is_public INTEGER");
     $dr_pdo->exec("CREATE TABLE public_subscribers (id INTEGER PRIMARY KEY, email TEXT, lang TEXT,
@@ -1663,6 +1808,48 @@ if ($dr_pdo instanceof PDO) {
     bk_public_sub_notify($ps_flaky, ['id' => 1, 'name' => 'Skrytý web'], 'down');
     check('chyba databáze: odběratelům nic, žádný odhad podle typu', count($GLOBALS['bk_test_mails']), 0);
     bk_public_monitor_ids($dr_pdo, true);
+
+    // R85: cron runs from the CLI, with no Host, and the links came from
+    // bk_link_origin(), which said http://localhost there. A subscriber got
+    // a status link, an unsubscribe link and a List-Unsubscribe that led
+    // nowhere. They come from site_url now, and without it nothing goes out.
+    $ps_server = $_SERVER;
+    unset($_SERVER['HTTP_HOST'], $_SERVER['SERVER_NAME'], $_SERVER['HTTPS'], $_SERVER['HTTP_X_FORWARDED_PROTO']);
+    $dr_pdo->exec("UPDATE monitors SET is_public = 1 WHERE id = 1");
+    bk_public_monitor_ids($dr_pdo, true);
+    $dr_pdo->exec('DELETE FROM notification_log');
+    $GLOBALS['bk_test_mails'] = [];
+    bk_public_sub_notify($dr_pdo, ['id' => 1, 'name' => 'Web'], 'down');
+    $ps_mail = $GLOBALS['bk_test_mails'][0] ?? ['body' => '', 'headers' => []];
+    preg_match_all('/href="([^"]+)"/', (string)$ps_mail['body'], $ps_hrefs);
+    check('odběratel: stav, odhlášení i List-Unsubscribe vedou na site_url, ne na localhost',
+        [$ps_hrefs[1], $ps_mail['headers']['List-Unsubscribe'] ?? null],
+        [['https://status.example.cz/app/public', 'https://status.example.cz/app/unsubscribe?token=tok'],
+            '<https://status.example.cz/app/unsubscribe?token=tok>']);
+    $ps_rows = fn (): array => $dr_pdo->query("SELECT monitor_id, status, channel, recipient, ok, kind, subject, delivery,
+        error_message FROM notification_log")->fetchAll(PDO::FETCH_ASSOC);
+    $dr_pdo->exec('DELETE FROM notification_log');
+    $GLOBALS['system_settings']['site_url'] = '';
+    $GLOBALS['bk_test_mails'] = [];
+    bk_public_sub_notify($dr_pdo, ['id' => 1, 'name' => 'Web'], 'down');
+    $ps_held = $ps_rows();
+    $ps_first = $ps_held[0] ?? [];
+    check('bez site_url: odběratelům nic, v odchozích zprávách jeden neodeslaný řádek',
+        [count($GLOBALS['bk_test_mails']), count($ps_held), (int)($ps_first['monitor_id'] ?? 0), $ps_first['status'] ?? null,
+            $ps_first['channel'] ?? null, array_key_exists('recipient', $ps_first) ? $ps_first['recipient'] : 'chybí', (int)($ps_first['ok'] ?? -1), $ps_first['kind'] ?? null,
+            $ps_first['subject'] ?? null, $ps_first['delivery'] ?? null],
+        [0, 1, 1, 'down', 'email', null, 0, 'subscriber_broadcast', 'Výpadek: Web', 'failed']);
+    check_true('a řádek říká proč', str_contains((string)($ps_first['error_message'] ?? ''), 'site_url'));
+    // Nothing was due for a monitor the public page does not show, or with
+    // nobody subscribed, so nothing is held either.
+    bk_public_sub_notify($dr_pdo, ['id' => 2, 'name' => 'Domácí router'], 'down');
+    $dr_pdo->exec("UPDATE public_subscribers SET confirmed_at = NULL");
+    bk_public_sub_notify($dr_pdo, ['id' => 1, 'name' => 'Web'], 'up');
+    $dr_pdo->exec("UPDATE public_subscribers SET confirmed_at = '2026-10-01 10:00:00'");
+    check('soukromý monitor ani prázdný seznam odběratelů žádný řádek nepřidají', count($ps_rows()), 1);
+    $_SERVER = $ps_server;
+    $GLOBALS['system_settings']['site_url'] = 'https://status.example.cz/status';
+    $dr_pdo->exec('DELETE FROM notification_log');
 
     // --- 6b. Every absolute link starts at bk_link_origin() -----------------
     // site_url first, else only a Host the server trusts. The reset link was
@@ -1805,7 +1992,7 @@ if ($dr_pdo instanceof PDO) {
     $dr_add(['id' => 1, 'name' => 'Web']);
     $dr_add(['id' => 2, 'name' => 'Server']);
     $dr_pdo->exec("UPDATE monitors SET email_notifications = 0, sms_notifications = 1 WHERE id = 2");
-    $dr_pdo->exec("UPDATE users SET whatsapp_notifications = 1 WHERE id = 1");
+    $dr_pdo->exec("UPDATE users SET whatsapp_notifications = 1, sms_notifications = 1 WHERE id = 1");
     $dr_pdo->exec("INSERT INTO users (id, email, email_lang, role, sms_notifications, whatsapp_notifications) VALUES
         (2, 'jana@example.com', 'en', 'user', 0, 0), (3, 'petr@example.com', NULL, 'user', 0, 0),
         (4, 'eva@example.com', NULL, 'user', 0, 0), (5, 'ota@example.com', NULL, 'user', 1, 1),
@@ -1822,7 +2009,9 @@ if ($dr_pdo instanceof PDO) {
         2 => [1 => $au_ch(1, 0, 0)],
         // A NULL in the row falls back to the monitor, then the profile.
         5 => [1 => $au_ch(0, 0, 1), 2 => $au_ch(0, 1, 0)],
-        6 => [1 => $au_ch(1, 0, 0), 2 => $au_ch(0, 1, 0)],
+        // The profile's SMS switch is the account's master switch (R100): the
+        // second administrator has it off, so the server's SMS skip them.
+        6 => [1 => $au_ch(1, 0, 0), 2 => $au_ch(0, 0, 0)],
     ]);
     check('bez monitoru jen administrátoři', $au_of([]), [1 => [], 6 => []]);
     check('vnitřnosti agenta jen administrátorům', array_keys($au_of([1, 2], true)), [1, 6]);

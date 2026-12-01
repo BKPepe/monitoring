@@ -19,6 +19,11 @@
   // ověřuje, že ho Discord pořád zná (alertChannelValid). Celou cestu včetně
   // doručení do kanálu otestuje POST /api/watchdog/test, který se odemyká:
   //   npx wrangler secret put WATCHDOG_TEST_TOKEN
+  //
+  // Who watches the watchdog: with a healthchecks.io ping URL every run ends
+  // with a ping (<url>/fail when an alert would not reach Discord), and
+  // healthchecks.io mails you when the pings stop:
+  //   npx wrangler secret put WATCHDOG_HEALTHCHECK_URL
   "triggers": {
     "crons": ["*/5 * * * *"],
   },

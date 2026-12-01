@@ -170,7 +170,7 @@ export function Header({
           to={meta.parent}
           aria-label={t('header.back', 'Zpět')}
           title={t('header.back', 'Zpět')}
-          className="text-muted-foreground hover:text-foreground hover:bg-accent focus-visible:ring-ring grid size-9 shrink-0 place-items-center rounded-lg border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none"
+          className="text-muted-foreground hover:text-foreground hover:bg-accent focus-visible:ring-ring grid size-11 shrink-0 sm:size-9 place-items-center rounded-lg border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none"
         >
           <ArrowLeft aria-hidden="true" className="size-4" />
         </Link>
@@ -190,6 +190,8 @@ export function Header({
           <Button
             variant="outline"
             size="icon"
+            // 44 px on a phone (touch), the 36 px of the toolbar from sm up.
+            className="size-11 sm:size-9"
             onClick={() => void refresh()}
             disabled={refreshing}
             aria-label={refreshing ? t('header.refreshing', 'Obnovuji…') : t('header.refresh', 'Obnovit data')}
@@ -214,7 +216,7 @@ export function Header({
             ref={bellRef}
             variant="outline"
             size="icon"
-            className="relative cursor-pointer"
+            className="relative size-11 cursor-pointer sm:size-9"
             aria-label={t('header.notifications_aria', 'Upozornění')}
             // A button that opens a panel has to say so, and the panel has to
             // close on Escape - otherwise a keyboard user opens it and has no

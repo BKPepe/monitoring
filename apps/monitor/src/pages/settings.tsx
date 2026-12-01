@@ -47,7 +47,7 @@ import { LoadingState, ErrorState } from '@/components/ui/states';
 const API_BASE = '/status/api.php';
 
 const inputCls =
-  'w-full rounded-md bg-secondary/60 border border-input px-3 py-2 text-xs placeholder:text-muted-foreground hover:border-border-strong focus-visible:border-ring transition-colors';
+  'w-full rounded-md bg-secondary/60 border border-input px-3 py-2 text-xs placeholder:text-muted-foreground hover:border-border-strong focus-visible:border-ring transition-colors max-sm:min-h-11 max-sm:text-base';
 const selectCls = inputCls;
 const labelCls = 'block micro-label mb-1.5';
 // Full muted colour at 11 px: the 70 % tint at 10 px was 2.65:1 in light (PA-6).
@@ -167,15 +167,21 @@ export function SettingsPage() {
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
+  // Loaded once per "may edit", not per session object: the re-check on every
+  // focus of the tab hands out a new object, and each one reloaded the form
+  // from the server - back from a password manager in another window, every
+  // unsaved edit was gone. A language switch did the same through `t`, which
+  // the load never used.
+  const canEdit = Boolean(session?.authenticated && session.user?.role === 'admin');
   useEffect(() => {
-    if (session?.authenticated && session.user?.role === 'admin') {
+    if (canEdit) {
       fetchSettings();
     } else {
       setLoading(false);
     }
-  }, [session, fetchSettings]);
+  }, [canEdit, fetchSettings]);
 
   // Update a single setting
   const set = (key: string, val: string) => setSettings((prev) => ({ ...prev, [key]: val }));
@@ -1086,7 +1092,9 @@ export function SettingsPage() {
               'Stáhne monitory, presety, status stránky a nastavení jako JSON. Hesla, tokeny, klíče agentů ani naměřená data v souboru nejsou — záloha ke stažení není místo na tajemství.'
             )}
             action={
-              <Button asChild variant="primary" size="sm">
+              // Full width under the text on a phone: beside it, the long
+              // description was squeezed into a column of two words a line.
+              <Button asChild variant="primary" size="sm" className="max-sm:w-full">
                 <a href="/status/api.php?action=export_config">{t('settings.export_btn', 'Stáhnout zálohu')}</a>
               </Button>
             }
@@ -1121,6 +1129,10 @@ export function SettingsPage() {
                   ctx={fieldCtx}
                   k="custom_color_theme"
                   label={t('settings.accent_color_label', 'Akcentová barva (Hex Color)')}
+                  hint={t(
+                    'settings.accent_color_hint',
+                    'Barva tlačítek a zvýraznění v /app i na veřejné stránce. Příliš světlou barvu aplikace ztmaví, aby bílý text na ní zůstal čitelný (WCAG AA). Prázdné pole nechá barvu designu.'
+                  )}
                   placeholder="#b00020"
                 />
               </div>
@@ -1296,7 +1308,7 @@ function SettingsField({
           type={isSecret && !visible ? 'password' : 'text'}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          className={`${inputCls} ${isSecret ? 'pr-9 font-mono' : ''}`}
+          className={`${inputCls} ${isSecret ? 'pr-9 font-mono max-sm:pr-11' : ''}`}
           placeholder={placeholder}
           disabled={locked || disabled}
           autoComplete={isSecret ? 'new-password' : undefined}
@@ -1313,7 +1325,9 @@ function SettingsField({
             }
             aria-pressed={visible}
             title={visible ? t('settings.hide_secret', 'Skrýt hodnotu') : t('settings.show_secret', 'Zobrazit hodnotu')}
-            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring absolute right-2 top-1/2 -translate-y-1/2 rounded transition-colors focus-visible:ring-2 focus-visible:outline-none"
+            // On a phone the whole right end of the 44 px field, not 14 px
+            // inside it. A tap area around the icon would reach the hint below.
+            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring absolute right-2 top-1/2 -translate-y-1/2 rounded transition-colors focus-visible:ring-2 focus-visible:outline-none max-sm:right-0 max-sm:top-0 max-sm:grid max-sm:h-full max-sm:w-11 max-sm:translate-y-0 max-sm:place-items-center"
           >
             {visible ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
           </button>
@@ -1353,7 +1367,8 @@ function HelpHint({ text, className }: { text: string; className?: string }) {
             aria-label={`${t('settings.hint_more', 'Víc o tomto nastavení')}: ${first}`}
             title={t('settings.hint_more', 'Víc o tomto nastavení')}
             // 24 × 24 px target around the 12 px icon (WCAG 2.5.8), without
-            // pushing the line apart.
+            // pushing the line apart. No 44 px tap area: the hint sits right
+            // under its field, and the area would take taps meant for it.
             className="text-muted-foreground hover:text-foreground focus-visible:ring-ring -my-1.5 -mr-1.5 shrink-0 rounded-full p-1.5 focus-visible:ring-2 focus-visible:outline-none"
           >
             <CircleHelp className="size-3" aria-hidden="true" />

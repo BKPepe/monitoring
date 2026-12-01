@@ -173,7 +173,7 @@ export default function DashboardTraffic({
               <StatBlock
                 variant="plain"
                 size="xs"
-                label={t('rsvc.wan_latency', 'Odezva k bráně')}
+                label={t('rsvc.wan_latency', 'Odezva WAN')}
                 // From the router's last report: as old as its traffic, so it
                 // goes when "Aktuální" goes (R66).
                 value={!fresh || gatewayLatencyMs == null ? null : formatNumber(gatewayLatencyMs, lang, 0)}

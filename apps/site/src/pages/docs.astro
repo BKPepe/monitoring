@@ -56,7 +56,7 @@ const groups = [
         <InstallServer lang="en" />
 
         <h3>Then: your first monitor</h3>
-        <p>In the app, open <strong>Infrastructure → Add New Monitor</strong>. You can track websites (HTTP/HTTPS), TCP ports, Minecraft, TeamSpeak and Discord servers, servers and OpenWrt routers with an agent, or <a href="#heartbeat">heartbeats</a> from jobs that report in on their own. The legacy PHP admin (<code>admin.php</code>) is mostly Czech; the <code>/app</code> dashboard is in English and Czech.</p>
+        <p>In the app, open <strong>Infrastructure → Add New Monitor</strong>. You can track websites (HTTP/HTTPS), TCP ports, Minecraft, TeamSpeak and Discord servers, servers and OpenWrt routers with an agent, or <a href="#heartbeat">heartbeats</a> from jobs that report in on their own. The <code>/app</code> dashboard is in English and Czech.</p>
       </section>
 
       <!-- Section 2 -->
@@ -175,6 +175,10 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://your-server/status/api.p
           <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_DISCORD_WEBHOOK</code></pre>
         </div>
         <p>Without that secret the watchdog still checks, but it can only log - and it admits as much on <code>/api/watchdog</code>, rather than looking like it is guarding something.</p>
+        <p>And who watches the watchdog? Optionally, an outside dead man's switch such as a free check on <a href="https://healthchecks.io/">healthchecks.io</a> (period 5 minutes, grace about 10). Give the Worker the check's ping URL and every run ends with a ping; when the pings stop (Cloudflare's cron paused, a broken deploy) or a run reports that its alert would not reach Discord (a missing or deleted webhook, a refused message), healthchecks.io e-mails you, on a path that shares nothing with Cloudflare or Discord. Only the run's timing and a fixed reason leave the Worker.</p>
+        <div class="docs-code-wrapper">
+          <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_HEALTHCHECK_URL   # https://hc-ping.com/your-uuid</code></pre>
+        </div>
       </section>
 
       <section id="agent-install" class="docs-section">

@@ -187,6 +187,10 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
     $ow_storage_sent = array_key_exists('storage_disks', $data);
     $ow_storage_disks = $ow_storage_sent ? bk_sanitize_storage_disks($data['storage_disks'], $bk_now) : null;
     $ow_agent_tools = bk_sanitize_agent_tools($data['agent_tools'] ?? null);
+    // The collectors this run gave up on (0.1.15): the collection issues
+    // collector_stuck and collector_timeout. Only tokens of the agreed grammar
+    // survive (bk_sanitize_collect_errors), so the tags can be named on the page.
+    $ow_collect_errors = bk_sanitize_collect_errors($data['collect_errors'] ?? null);
     $ow_wan_path = bk_sanitize_wan_path($data['wan_path'] ?? null);
     // The wired switch, every run (0.1.8). No carry-over of an older section on
     // purpose, unlike storage_disks: which cable is plugged in is live state, and
@@ -549,6 +553,17 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             // sanitized above: the pass-through below never overwrites a key the
             // server knows, so this is what makes an unchecked copy impossible.
             'agent_tools' => $ow_agent_tools,
+            // Every report replaces the list, so an issue ends with the first run
+            // that has nothing to report ([]), and a report without the key (an
+            // older agent) stores null and claims nothing. A reduced run (X15)
+            // skipped most collectors on purpose, so its list only adds to the
+            // last full report's: an empty one must not clear a stuck call it
+            // never looked at, and one it did name must not be lost.
+            // Never left out of $new_data: the pass-through below would store the
+            // raw list.
+            'collect_errors' => $ow_report_reduced && is_array($old_details['collect_errors'] ?? null)
+                ? bk_sanitize_collect_errors(array_merge($ow_collect_errors ?? [], $old_details['collect_errors']))
+                : $ow_collect_errors,
             'wan_path' => $ow_wan_path,
             'lan_ports' => $ow_lan_ports,
             'wan_link_dev' => $ow_wan_link_dev,
@@ -770,6 +785,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'agent_key', 'api_key', 'token', 'secret', 'password',
             // Handled by their own paths (action round-trip, service checks).
             'action_result', 'service_check_results', 'pending_action',
+            // The heartbeat's own keys (bk_agent_report_heartbeat). Stored at the
+            // top level, nothing would ever clear them.
+            'payload_rejected', 'rejected_http', 'payload_len', 'suspect_keys',
             // Stored as rows in speedtest_results (WAN 3.3). A batch of up to 50
             // results is far too large for the details blob, and it would push
             // the disk list out of it; it may be skipped here only BECAUSE the
@@ -1491,35 +1509,37 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             if (!empty($ra_allowed_here)) {
                 if ($pending_act && in_array($pending_act['action_type'], $ra_allowed_here, true)) {
                     $action_id = (int)$pending_act['id'];
-                    $action_type = $pending_act['action_type'];
-                    $timestamp = time();
-                    $nonce = bin2hex(random_bytes(8));
-
-                    // HMAC-SHA256 signature of the request with the monitor's key ($monitor['agent_key'])
-                    $sig_payload = "action={$action_type}|ts={$timestamp}|nonce={$nonce}";
-                    $signature = hash_hmac('sha256', $sig_payload, $monitor['agent_key']);
-
-                    $response_payload['pending_action'] = [
-                        'action_id' => $action_id,
-                        'action' => $action_type,
-                        'timestamp' => $timestamp,
-                        'nonce' => $nonce,
-                        'signature' => $signature
-                    ];
-                    // service_name travels outside the signed string - extending the signature
-                    // would break already-deployed agents (they compute HMAC from action|ts|nonce).
-                    // Agents validate the name with the [A-Za-z0-9_.@-] regex and transport is HTTPS.
-                    if (!empty($pending_act['service_name'])) {
-                        $response_payload['pending_action']['service_name'] = $pending_act['service_name'];
-                    }
-
-                    // Mark as 'sent' IMMEDIATELY, not only after the agent acks - otherwise
-                    // the same (still 'pending') action would be re-signed and re-sent
-                    // on every subsequent poll until the ack arrives. For reboot_router
-                    // that would mean a reboot loop on a router that recovers more
-                    // slowly than one cron interval.
-                    $stmt_mark_sent = $pdo->prepare("UPDATE agent_actions SET status = 'sent' WHERE id = ?");
+                    // Claimed BEFORE it goes out, and only from 'pending': two
+                    // reports of the same agent arriving together both read the
+                    // pending row, and both handed it out - a reboot_router twice.
+                    // Marked 'sent' at once, not after the ack: a still-pending
+                    // action would be re-signed and re-sent on every poll until
+                    // the ack arrived (a reboot loop on a slow router).
+                    $stmt_mark_sent = $pdo->prepare("UPDATE agent_actions SET status = 'sent' WHERE id = ? AND status = 'pending'");
                     $stmt_mark_sent->execute([$action_id]);
+                    if ($stmt_mark_sent->rowCount() === 1) {
+                        $action_type = $pending_act['action_type'];
+                        $timestamp = time();
+                        $nonce = bin2hex(random_bytes(8));
+
+                        // HMAC-SHA256 signature of the request with the monitor's key ($monitor['agent_key'])
+                        $sig_payload = "action={$action_type}|ts={$timestamp}|nonce={$nonce}";
+                        $signature = hash_hmac('sha256', $sig_payload, $monitor['agent_key']);
+
+                        $response_payload['pending_action'] = [
+                            'action_id' => $action_id,
+                            'action' => $action_type,
+                            'timestamp' => $timestamp,
+                            'nonce' => $nonce,
+                            'signature' => $signature
+                        ];
+                        // service_name travels outside the signed string - extending the signature
+                        // would break already-deployed agents (they compute HMAC from action|ts|nonce).
+                        // Agents validate the name with the [A-Za-z0-9_.@-] regex and transport is HTTPS.
+                        if (!empty($pending_act['service_name'])) {
+                            $response_payload['pending_action']['service_name'] = $pending_act['service_name'];
+                        }
+                    }
                 }
             }
         } catch (PDOException $e) {}

@@ -27,6 +27,13 @@ $metric_words = [
     'presence_count', 'members_online', 'players', 'players_online',
 ];
 
+/**
+ * Measured counts that end in _count like a COUNT() aggregate does, so the
+ * pattern below would let them through: how many people a Discord widget
+ * shows online is measured, and nobody measured is not 0 (R60).
+ */
+$measured_counts = ['presence_count'];
+
 /** Expressions where zero genuinely means zero (counts, identifiers, states). */
 $allowed_patterns = [
     '/\$_(GET|POST|REQUEST|SERVER)\[/',      // vstup z requestu
@@ -133,6 +140,11 @@ foreach ($targets as $file) {
             if (preg_match($pattern, $lower)) {
                 $allowed = true;
                 break;
+            }
+        }
+        foreach ($measured_counts as $measured) {
+            if ($allowed && str_contains($lower, $measured)) {
+                $allowed = false;
             }
         }
         if ($allowed) {

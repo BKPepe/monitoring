@@ -284,7 +284,7 @@ export function MuteDialog({
             onChange={(e) => setReason(e.target.value)}
             maxLength={255}
             rows={3}
-            className="border-border bg-background w-full rounded-md border px-2.5 py-1.5 text-xs"
+            className="border-border bg-background w-full rounded-md border px-2.5 py-1.5 text-xs max-sm:text-base"
           />
           {failed && <ErrorState size="inline" message={t('rec.mute_failed', 'Ztlumení se nepodařilo uložit.')} />}
         </div>

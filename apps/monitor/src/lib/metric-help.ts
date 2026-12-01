@@ -145,7 +145,10 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
     },
     wan_latency_ms: {
       what: t('help.wan_latency_ms_what', 'Odezva směrem do internetu měřená z routeru.'),
-      how: t('help.wan_latency_ms_how', 'Ping na bránu poskytovatele.'),
+      how: t(
+        'help.wan_latency_ms_how',
+        'Ping přes WAN na bránu poskytovatele; když brána na ping neodpovídá, na 1.1.1.1.'
+      ),
       source: agent,
       caveat: t(
         'help.wan_latency_ms_caveat',

@@ -15,7 +15,9 @@ export function TabsTrigger({ className, ...props }: React.ComponentProps<typeof
   return (
     <TabsPrimitive.Trigger
       className={cn(
-        'text-muted-foreground relative -mb-px inline-flex items-center gap-2 border-b-2 border-transparent px-3 py-2 text-sm font-medium transition-colors',
+        // 44 px on a phone, where the tab strip scrolls and clips a larger
+        // invisible tap area.
+        'text-muted-foreground relative -mb-px inline-flex items-center gap-2 border-b-2 border-transparent px-3 py-2 text-sm font-medium transition-colors max-sm:min-h-11',
         'hover:text-foreground disabled:pointer-events-none disabled:opacity-50',
         'data-[state=active]:border-primary data-[state=active]:text-foreground',
         className

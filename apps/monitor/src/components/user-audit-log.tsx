@@ -193,7 +193,7 @@ export function UserAuditLog() {
         <select
           value={filter}
           onChange={(e) => setFilterAndReset(e.target.value as typeof filter)}
-          className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring h-8 rounded-md border px-2 text-xs"
+          className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring h-8 rounded-md border px-2 text-xs max-sm:h-11 max-sm:text-base"
           aria-label={t('uaudit.filter_aria', 'Filtr záznamů')}
         >
           <option value="all">{t('uaudit.filter_all', 'Vše')}</option>

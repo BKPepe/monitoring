@@ -47,11 +47,35 @@ $rules = [
         'dejte klíč na začátek řádku a použijte prosté `sort -rn`',
     ],
     // Only at a command position: `curl --connect-timeout 5` and `timeout=5`
-    // are fine, `timeout 30 smartctl` is not.
+    // are fine, `timeout 30 smartctl` is not. Master has had the applet since
+    // 87f5376eb7 (2026-06-24, busybox 1.38.0); 24.10 (1.36.1) and 25.12
+    // (1.37.0) still build without it, the e2e image removes it on purpose,
+    // and the agent runs on both.
     '/(^|[|;&(`]|\$\(|\b(?:then|do|else|if|elif|while|until)\s|!\s)\s*timeout\s+(-|[0-9]|"?\$)/' => [
         'applet `timeout`',
-        'OpenWrt staví busybox bez něj (CONFIG_TIMEOUT is not set), příkaz skončí „not found“ a hlídaný program se vůbec nespustí',
+        'OpenWrt 24.10 (busybox 1.36.1) ani 25.12 (1.37.0) ho nemají (CONFIG_TIMEOUT is not set), příkaz tam skončí „not found“ a hlídaný program se vůbec nespustí; zapnul ho až master v 87f5376eb7 (busybox 1.38.0)',
         'pomalý příkaz spusťte odděleně na pozadí s vlastním zámkem a hlídejte jeho stáří (viz --smart-refresh)',
+    ],
+    // A literal fraction only: `read -t "$left"` cannot be judged from the
+    // line, and `bk_read` or `thread` are other words.
+    '/\bread\s+(?:-[A-Za-z]+\s+(?:[^-\s]\S*\s+)?)*-[A-Za-z]*t\s*["\']?[0-9]*\.[0-9]/' => [
+        '`read -t` se zlomkem sekundy',
+        'OpenWrt staví busybox bez FEATURE_SH_READ_FRAC, `read -t 0.5` hned skončí chybou „invalid timeout“, nepočká a nic nepřečte',
+        'čekejte celé sekundy (`read -t 1`)',
+    ],
+    // The same for sleep; `usleep` has its own rule below, `bk_sleep` is
+    // another word.
+    '/\bsleep\s+["\']?[0-9]*\.[0-9]/' => [
+        '`sleep` se zlomkem sekundy',
+        'OpenWrt staví busybox bez FLOAT_DURATION, `sleep 0.5` hned skončí chybou „invalid number“ a smyčka, která na něj čeká, se točí naprázdno',
+        'čekejte celé sekundy (`sleep 1`); `usleep` na routeru také není (CONFIG_USLEEP is not set)',
+    ],
+    // The obvious way around a whole-second sleep. At a command position
+    // only, like `timeout`, so a log text that names it is fine.
+    '/(^|[|;&(`]|\$\(|\b(?:then|do|else|if|elif|while|until)\s|!\s)\s*usleep\s/' => [
+        'applet `usleep`',
+        'OpenWrt ho nestaví na 24.10, 25.12 ani na masteru (CONFIG_USLEEP is not set), příkaz skončí „not found“, nepočká a smyčka, která na něj čeká, se točí naprázdno',
+        'čekejte celé sekundy (`sleep 1`)',
     ],
     '/\bstrtonum\s*\(/' => [
         'awk funkce `strtonum()`',
@@ -77,6 +101,14 @@ $must_catch = [
     '    if timeout -t 5 iwinfo "$dev" info; then',
     'out=$(timeout "$secs" ethtool -S eth2)',
     'ok=1 && timeout 5 nslookup example.com',
+    'if read -r -t 0.5 _rc <&3; then',
+    'IFS= read -rt .2 _line < "$fifo"',
+    'read -u 3 -t 1.5 _line',
+    'sleep 0.5',
+    'while [ -d "/proc/$_pid" ]; do sleep 0.2; done',
+    '[ -n "$_left" ] && sleep .5',
+    'usleep 200000',
+    'while [ -d "/proc/$_pid" ]; do usleep 100000; done',
     'awk \'{ v = strtonum("0x" $1) }\'',
     'p=$(readlink -e /sys/block/sda)',
     'p=$(readlink -m "$link")',
@@ -85,6 +117,12 @@ $must_pass = [
     'curl -s -m 20 --connect-timeout 5 "$API_URL"',
     'timeout=5',
     'wget -T "$timeout" -O - "$url"',
+    'if read -r -t 5 _rc <&3; then',
+    'read -t "$_left" _line < "$fifo"',
+    'while read -r _a _b; do v=1.5; done < "$f"',
+    'bk_logger_busy && sleep 1',
+    'sleep "$delay"',
+    'bk_log "busybox has no usleep 1 here"',
     'case "$(readlink -f "$(command -v top)")" in *busybox*) ;; esac',
     'sort -rn "$tmp" | head -5',
 ];

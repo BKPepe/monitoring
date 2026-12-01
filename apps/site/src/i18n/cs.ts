@@ -291,7 +291,6 @@ const raw: Dict = {
         'Žádné SNMP. Zařízení bez agenta se hlídá jen zvenku (HTTP, TCP).',
         'Nativní mobilní aplikace zatím není, je v roadmapě.',
         'Jen dvě role: admin a uživatel.',
-        'Starší PHP administrace (admin.php) je převážně česky; přehled na /app mluví česky i anglicky.',
         'Agent pro routery potřebuje cron a ubus, takže běží na OpenWrt a Turris OS, ne na firmwaru výrobce.',
       ],
       roadmap: 'Podívat se na roadmapu',

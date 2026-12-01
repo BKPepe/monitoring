@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { MoreHorizontal, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { tapArea } from '@/components/ui/button';
 
 export interface OverflowMenuItem {
   label: string;
@@ -81,7 +82,11 @@ export function OverflowMenu({
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen((v) => !v)}
-        className="text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:ring-ring grid size-7 place-items-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none"
+        // 28 px in a card header, 44 px to a finger.
+        className={cn(
+          'text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:ring-ring grid size-7 place-items-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none',
+          tapArea
+        )}
       >
         <MoreHorizontal aria-hidden="true" className="size-4" />
       </button>
@@ -103,7 +108,8 @@ export function OverflowMenu({
                 close(true);
                 item.onSelect();
               }}
-              className="hover:bg-muted focus-visible:bg-muted focus-visible:ring-ring flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset disabled:opacity-50"
+              // 40 px rows on a phone, stacked rows have no room for a tap area.
+              className="hover:bg-muted focus-visible:bg-muted focus-visible:ring-ring flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset disabled:opacity-50 max-sm:min-h-10"
             >
               {item.icon && <item.icon aria-hidden="true" className="text-muted-foreground size-3.5" />}
               {item.label}

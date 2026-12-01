@@ -6,7 +6,8 @@ version: 2
 # fixes are not grouped and still come at once. The weekly npm-update.yml
 # workflow, which did the same job a second time, is gone.
 updates:
-  # npm: the root workspace (apps/site, apps/worker, apps/monitor)
+  # npm: the root workspace (apps/site, apps/worker, apps/monitor; apps/status
+  # has no package.json since it loads no CDN library any more)
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
@@ -17,28 +18,6 @@ updates:
       prefix: "deps"
     groups:
       npm:
-        patterns:
-          - "*"
-
-  # apps/status CDN libs (ECharts, FontAwesome, QRCode) - bump PR requires
-  # updating the matching BK_CDN_* constant in functions.php. The manifest
-  # names the versions the CDN URLs load; ECharts stays on 5.x (see the
-  # comment above the constants), so a 5.x fix opens a PR and 6 does not.
-  # An entry of its own: apps/monitor is on ECharts 6, and the ignore below
-  # must not hold it back.
-  - package-ecosystem: "npm"
-    directory: "/apps/status"
-    schedule:
-      interval: "monthly"
-    ignore:
-      - dependency-name: "echarts"
-        versions: [">=6"]
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "deps(status)"
-    groups:
-      status-cdn:
         patterns:
           - "*"
 

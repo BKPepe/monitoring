@@ -260,9 +260,8 @@ je neumí ověřit.
 
 ## 7. Co zůstalo mimo rozsah
 
-- **`apps/status`** (PHP dashboard) redesignem neprošel. Tokeny z části 2 jsou
-  ale úmyslně přenositelné — `assets/style.css` může převzít stejná jména
-  proměnných a stavové barvy budou sedět mezi webem a aplikací.
+- **`apps/status`** už žádný PHP dashboard nemá: staré stránky jsou od přechodu
+  na `/app` (D1) jen přesměrování, takže tokeny z části 2 sdílí web a aplikace.
 - Astro hlásí při buildu varování, že Shiki používá inline styly nekompatibilní
   s CSP. Web zatím žádnou Markdown stránku nemá, takže se to neprojeví. Jakmile
   se přidá první `.md`, je potřeba přepnout `markdown.syntaxHighlight` na

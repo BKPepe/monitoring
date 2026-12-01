@@ -5,6 +5,16 @@
  * Running:
  *   php apps/status/tests/run_page_smoke.php
  *   BK_SMOKE_BASE=http://localhost:8080/status php .../run_page_smoke.php
+ *   BK_SMOKE_BASE=http://127.0.0.1:8123 BK_SMOKE_LOCAL=1 php .../run_page_smoke.php
+ *
+ * The deploy runs it against production after its upload. The API suite
+ * (run_api_tests.php) runs it with BK_SMOKE_LOCAL=1 against its php -S
+ * instance of the tree under test, which is how the Quality Gate requests
+ * every page before anything is deployed (R352). php -S knows nothing of the
+ * hosting's server rules - it would serve schema.sql and run
+ * tests/run_tests.php - and the agents reach /status/ only through the
+ * deploy, so a local run leaves out what only production can answer: the
+ * server rules, the agents and the deep error page.
  *
  * Why it exists: widget.php and badge.php returned HTTP 500 for months for
  * every existing monitor, because they called a function that did not exist.
@@ -18,6 +28,13 @@
  */
 
 $base = rtrim(getenv('BK_SMOKE_BASE') ?: 'https://bloodkings.eu/status', '/');
+// /app next to the status directory, as bk_app_url() builds it: the target of
+// the legacy pages' old addresses (D1).
+$app = (function (string $base): string {
+    $p = parse_url($base);
+    $origin = $p['scheme'] . '://' . $p['host'] . (isset($p['port']) ? ':' . $p['port'] : '');
+    return $origin . rtrim(dirname(rtrim($p['path'] ?? '', '/') ?: '/'), '/') . '/app';
+})($base);
 
 /** A real monitor id for pages that require one. */
 $monitor_id = getenv('BK_SMOKE_MONITOR_ID') ?: null;
@@ -32,17 +49,19 @@ if ($monitor_id === null) {
 /**
  * page => [description, expected status codes, optional redirect target]
  *
- * 403 for admin.php is the right answer (an unauthenticated user), 404 for a
- * nonexistent monitor too - the test guards crashes, not authorisation. With
+ * 404 for a nonexistent monitor is the right answer - the test guards
+ * crashes, not authorisation. With
  * a redirect target, a 3xx answer must point exactly there: accepting a
  * redirect by its status alone would also accept one to anywhere.
  */
 $pages = [
-    '/' => ['veřejná status stránka', [200]],
-    '/index.php' => ['status stránka přímo', [200]],
-    // The per-monitor detail needs a login and access to that monitor since
-    // monitors belong to users; an anonymous visitor is sent to the login.
-    "/monitor.php?id={$monitor_id}" => ['detail monitoru (bez přihlášení na login)', [302]],
+    // Old addresses since D1: the public status page is /app/public.
+    '/' => ['veřejná status stránka (stará adresa)', [301], $app . '/public'],
+    '/index.php' => ['status stránka přímo (stará adresa)', [301], $app . '/public'],
+    '/index.php?page=neexistuje' => ['stará adresa neexistující stránky stavu', [404]],
+    // An old address since D1: the monitor's page in /app, for everyone.
+    "/monitor.php?id={$monitor_id}" => ['detail monitoru (stará adresa)', [301], $app . "/infrastructure/{$monitor_id}"],
+    '/monitor.php?id=0' => ['stará adresa monitoru bez id', [404]],
     // badge.php je od konsolidace 302 alias na api.php?action=badge -
     // both the redirect AND the target action are checked (right below).
     "/badge.php?id={$monitor_id}" => ['odznak (alias, stav)', [302]],
@@ -71,7 +90,13 @@ $pages = [
     '/heartbeat.php?token=' . str_repeat('f', 48) => ['příjem heartbeatu', [404]],
     '/heartbeat.php' => ['heartbeat bez tokenu', [404]],
     '/metrics.php' => ['Prometheus exportér', [200, 401, 403]],
-    '/admin.php' => ['admin (nepřihlášený)', [200, 302, 403]],
+    '/admin.php' => ['administrace (stará adresa)', [301], $app . '/'],
+];
+
+/**
+ * What the hosting's server rules (.htaccess) answer, not PHP: production only.
+ */
+$server_pages = [
     // Code and deploy files that were served to anyone until 09/2026: the test
     // suites ran on an anonymous GET, and schema.sql plus the deploy sync state
     // mapped the database and every file. They must stay closed; a change that
@@ -96,11 +121,19 @@ $pages = [
     '/uploads' => ['adresář nahraných souborů bez lomítka se nevypisuje', [301, 404], $base . '/uploads/'],
     // assets/ listed its files until W1-F3; the files themselves stay served.
     '/assets/' => ['adresář stylů a log se nevypisuje', [404]],
-    '/assets/style.css' => ['styl stránek se dál poskytuje', [200]],
     // PHP's per-directory settings (the session cookie flags) are read from
     // disk by the server and are nobody's business over HTTP.
     '/.user.ini' => ['nastavení PHP není veřejné', [403, 404]],
 ];
+
+$local = getenv('BK_SMOKE_LOCAL') === '1';
+/** Checks a local run leaves to production (see the top of this file). */
+$left_out = 0;
+if ($local) {
+    $left_out += count($server_pages);
+} else {
+    $pages += $server_pages;
+}
 
 /** Strings that mean a broken page even with a 200 status. */
 $fatal_markers = [
@@ -206,9 +239,8 @@ foreach ($pages as $path => $case) {
  * The body is checked, not just the status - a missing file answers with the
  * styled error page, and a quarantined or half-written one would answer 200
  * with nothing usable in it. The served version is only printed, not compared
- * with the repository: the quality gate runs this test in parallel with the
- * deploy, so right after a version bump the two legitimately differ for a
- * minute.
+ * with the repository. A local run has no agents to ask: they come from the
+ * agents submodule, and only the deploy puts them in /status/.
  */
 $agent_files = [
     'agent.sh' => 'agent pro Linux (bash)',
@@ -216,6 +248,10 @@ $agent_files = [
     'agent.ps1' => 'agent pro Windows (PowerShell)',
     'agent_openwrt.sh' => 'agent pro OpenWrt',
 ];
+if ($local) {
+    $left_out += count($agent_files);
+    $agent_files = [];
+}
 
 foreach ($agent_files as $file => $label) {
     [$code, $body, $attempts] = bk_smoke_request($base . '/' . $file, [200]);
@@ -250,15 +286,20 @@ foreach ($agent_files as $file => $label) {
  * "index.php" it used to print led from /status/foo/bar.php to
  * /status/foo/index.php, which is another 404. It must not point at the admin
  * login, must stay out of search results, and has to exist for 410 and 503 as
- * well - db.php shows it with 503 whenever the database is down.
+ * well - db.php shows it with 503 whenever the database is down. The deep path
+ * reaches it through the server's ErrorDocument: production only.
  */
 $error_pages = [
-    '/neexistuje/stranka.php' => ['chybová stránka (hluboká cesta)', 404],
-    '/error.php?code=410' => ['chybová stránka 410', 410],
-    '/error.php?code=503' => ['chybová stránka 503', 503],
-    '/error.php?code=404&lang=en' => ['chybová stránka anglicky', 404],
+    '/neexistuje/stranka.php' => ['chybová stránka (hluboká cesta)', 404, true],
+    '/error.php?code=410' => ['chybová stránka 410', 410, false],
+    '/error.php?code=503' => ['chybová stránka 503', 503, false],
+    '/error.php?code=404&lang=en' => ['chybová stránka anglicky', 404, false],
 ];
-foreach ($error_pages as $path => [$label, $status]) {
+foreach ($error_pages as $path => [$label, $status, $server_rule]) {
+    if ($local && $server_rule) {
+        $left_out++;
+        continue;
+    }
     [$code, $body, $attempts] = bk_smoke_request($base . $path, [$status]);
 
     $problem = null;
@@ -375,6 +416,11 @@ if ($failed > 0) {
     $noun = $failed === 1 ? '1 adresa je rozbitá' : ($failed < 5 ? "{$failed} adresy jsou rozbité" : "{$failed} adres je rozbitých");
     fwrite(STDERR, "\n{$noun}.\n");
     exit(1);
+}
+if ($local) {
+    echo "\nVšechny stránky tohoto stromu odpovídají bez pádu. {$left_out} kontrol odpovídá až produkce"
+        . " (pravidla serveru, agenti, hluboká chybová stránka); ty běží po deployi.\n";
+    exit(0);
 }
 echo "\nVšechny stránky odpovídají bez pádu a agenti se poskytují.\n";
 exit(0);

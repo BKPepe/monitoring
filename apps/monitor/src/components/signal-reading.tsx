@@ -1,6 +1,8 @@
 import { Link } from 'react-router';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { tapArea } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import * as React from 'react';
 import { HelpCircle } from 'lucide-react';
 import { RangeMeter } from '@/components/meter';
@@ -58,7 +60,13 @@ export function SignalReading({
                 <button
                   type="button"
                   aria-label={t('signal.aria_help', { label }, `Co znamená ${label}`)}
-                  className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex transition-colors focus-visible:ring-2 focus-visible:outline-none"
+                  // z-10 on touch: the meter under this line is positioned and
+                  // would cover the lower half of the tap area. It stays under
+                  // the sticky tabs (z-20).
+                  className={cn(
+                    'text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex transition-colors focus-visible:ring-2 focus-visible:outline-none pointer-coarse:z-10',
+                    tapArea
+                  )}
                 >
                   <HelpCircle className="size-3.5" />
                 </button>

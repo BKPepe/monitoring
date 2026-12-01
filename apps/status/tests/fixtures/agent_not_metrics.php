@@ -105,6 +105,10 @@ return [
     // last accepted report, cleared by the next one, so a chart of it would be
     // a sawtooth of the agent's own bookkeeping.
     'agent_prev_total_ms', 'runs_skipped_lock', 'runs_skipped_post', 'runs_skipped_killed',
+    // collect_errors (agent 0.1.15): `kind:tag[:name]` tokens naming the
+    // collectors a run gave up on. Read into the collection issues
+    // collector_stuck and collector_timeout; a list of labels, not a series.
+    'collect_errors',
     // The --selfcheck line (agent 0.1.12+): the updater reads it on the
     // host before a swap; it is never sent to the server.
     'agent_version', 'payload',

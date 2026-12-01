@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Link } from 'react-router';
-import { ChevronRight, Cpu, Gauge, Globe, HardDrive, Users, Wifi } from 'lucide-react';
+import { ChevronDown, ChevronRight, Cpu, Gauge, Globe, HardDrive, Users, Wifi } from 'lucide-react';
 import type { ChartData, MetricPoint, StorageDisk, WifiRadio } from '@/api/types';
 import { MetricChart } from '@/components/charts/metric-chart';
 import { displayData, formatChartTime, summarizeSeries } from '@/components/charts/chart-style';
@@ -22,6 +22,7 @@ import { statusLabel, statusMeta, type StatusKey } from '@/lib/status';
 import { wanLinkState } from '@/lib/wan-link';
 import { bandLabel, radioGenerationLabel } from '@/lib/wifi-profile';
 import { cn } from '@/lib/utils';
+import { tapArea } from '@/components/ui/button';
 import { localStamp } from '@/lib/local-stamp';
 import type { MaintenanceState } from '@/lib/maintenance';
 
@@ -89,10 +90,27 @@ export function AssetHeaderPanel({
   const { t } = useLanguage();
   const meta = statusMeta(statusKey);
   const scored = health.status === 'ok' ? health.health : null;
+  const [scoreOpen, setScoreOpen] = React.useState(false);
+  const scoreId = React.useId();
+  const showBreakdown = scored != null && scored.score != null;
+  const deductions = (scored?.deductions ?? []).filter((d) => Number.isFinite(d.points) && d.points > 0);
+  const worst = deductions[0] ?? null;
+  // HeaderRing draws nothing for an unscored or paused monitor.
+  const ringShown = !(health.status === 'ok' && (health.health === undefined || health.health?.paused));
+  const ring = <HeaderRing health={health} name={name} />;
+
   return (
-    <Panel bodyClassName="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <nav aria-label={t('asset.breadcrumb', 'Umístění')} className="text-muted-foreground min-w-0 text-2xs">
+    <Panel className="relative" bodyClassName="flex flex-col gap-4">
+      {/* The breadcrumb and the actions share a row from sm. On a phone the
+          breadcrumb goes (the shell's title and the h1 name the device
+          already - it read three times) and the actions keep the card's
+          corner: a row of their own pushed the tabs down. One actions element
+          either way (`contents` below sm), so no dialog is mounted twice. */}
+      <div className="contents sm:flex sm:flex-wrap sm:items-center sm:justify-between sm:gap-2">
+        <nav
+          aria-label={t('asset.breadcrumb', 'Umístění')}
+          className="text-muted-foreground hidden min-w-0 text-2xs sm:block"
+        >
           <ol className="flex flex-wrap items-center gap-1.5">
             <li>
               <Link
@@ -118,16 +136,16 @@ export function AssetHeaderPanel({
             </li>
           </ol>
         </nav>
-        {actions}
+        <div className="absolute top-5 right-5 sm:static">{actions}</div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-4 sm:flex-nowrap">
+      <div className="flex items-center gap-4 pr-12 sm:pr-0">
         {/* By type, from the one shared map (V-17). */}
-        <span className="bg-inset grid size-14 shrink-0 place-items-center rounded-xl border border-border">
+        <span className="bg-inset grid size-12 shrink-0 place-items-center rounded-xl border border-border sm:size-14">
           <MonitorTypeIcon type={kind} className="text-foreground size-6" />
         </span>
         <div className="min-w-0 flex-1">
-          <h1 className="text-2xl font-semibold tracking-tight break-words">{name}</h1>
+          <h1 className="text-xl font-semibold tracking-tight break-words sm:text-2xl">{name}</h1>
           <p className="text-muted-foreground mt-0.5 text-sm break-words">{subtitle}</p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {/* One status vocabulary (C-11): "Agent mlčí" and "Čeká na první data" are two states. */}
@@ -149,28 +167,66 @@ export function AssetHeaderPanel({
             {archived && <Pill tone="neutral">{t('asset.archived_pill', 'Archivováno')}</Pill>}
           </div>
         </div>
-        <div className="flex w-full justify-center sm:w-auto">
-          <HeaderRing health={health} name={name} />
-        </div>
+        {/* The score beside the name from sm: a small ring with its grade.
+            The big ring under the name filled the first screen of a phone and
+            put the first measured tile 750 px down on a desktop. */}
+        {ringShown && <div className="hidden shrink-0 sm:block">{ring}</div>}
       </div>
 
-      {/* While the score loads, the breakdown's place is held: it arriving
-          under the ring pushed the whole page down, most on a phone (PA-R3). */}
+      {/* While the score loads, its place is held at the size it will have
+          (PA-R3): the summary line below lg, the two columns from lg. */}
       {health.status === 'loading' && (
-        <div aria-hidden="true" className="border-border grid gap-4 border-t pt-4 lg:grid-cols-2 lg:gap-8">
-          <Skeleton className="h-24 w-full" />
-          <Skeleton className="h-24 w-full" />
+        <div aria-hidden="true" className="border-border border-t pt-4">
+          <Skeleton className="h-11 w-full lg:hidden" />
+          <div className="hidden gap-8 lg:grid lg:grid-cols-2">
+            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-24 w-full" />
+          </div>
         </div>
       )}
-      {/* What the score is made of and what took points off, under the ring's
-          row (owner decision); only for a score the server could give. */}
-      {scored && scored.score != null && (
-        // Two columns from lg, split by a rule: side by side without one, the
-        // first deduction read as part of the last bar ("92 RAM 41 %", V-19).
-        <div className="border-border grid gap-4 border-t pt-4 lg:grid-cols-2 lg:gap-8">
-          <HealthBreakdown components={scored.components} />
-          <div className="lg:border-border min-w-0 lg:border-l lg:pl-8">
-            <HealthDeductions deductions={scored.deductions} />
+      {/* No breakdown to show (failed, no data): on a phone the ring or its
+          error still says so, under the name. */}
+      {health.status !== 'loading' && !showBreakdown && ringShown && <div className="sm:hidden">{ring}</div>}
+      {/* What the score is made of and what took points off (owner decision:
+          the breakdown with the score). Always open from lg; below lg one line
+          says how many deductions and the worst, and the rest folds - it was
+          a screen of bars before the first tile. Folded, it stays in the
+          document. Two columns from lg, split by a rule: side by side without
+          one, the first deduction read as part of the last bar (V-19). */}
+      {showBreakdown && (
+        <div className="border-border flex flex-col gap-3 border-t pt-4">
+          {/* Phone: ring and toggle on one line, the summary under them at
+              full width (squeezed between them it took four lines). */}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 lg:hidden">
+            <div className="shrink-0 sm:hidden">{ring}</div>
+            <p className="text-muted-foreground order-last min-w-0 basis-full text-xs sm:order-none sm:flex-1 sm:basis-auto">
+              {worst
+                ? t(
+                    'asset.score_summary',
+                    { count: deductions.length, worst: worst.label ?? worst.kind },
+                    `Co ubírá body: ${deductions.length} · ${worst.label ?? worst.kind}`
+                  )
+                : t('asset.score_summary_none', 'Nic body neubírá.')}
+            </p>
+            <button
+              type="button"
+              aria-expanded={scoreOpen}
+              aria-controls={scoreId}
+              onClick={() => setScoreOpen((v) => !v)}
+              className="text-muted-foreground hover:text-foreground focus-visible:ring-ring ml-auto inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium focus-visible:ring-2 focus-visible:outline-none"
+            >
+              {scoreOpen ? t('alert_strip.hide', 'Skrýt') : t('alert_strip.details', 'Podrobnosti')}
+              <ChevronDown
+                aria-hidden="true"
+                className={cn('size-4 transition-transform', scoreOpen && 'rotate-180')}
+              />
+            </button>
+          </div>
+          <div id={scoreId} className={cn('gap-4 lg:grid lg:grid-cols-2 lg:gap-8', scoreOpen ? 'grid' : 'hidden')}>
+            <HealthBreakdown components={scored.components} />
+            <div className="lg:border-border min-w-0 lg:border-l lg:pl-8">
+              <HealthDeductions deductions={scored.deductions} />
+            </div>
           </div>
         </div>
       )}
@@ -182,8 +238,8 @@ function HeaderRing({ health, name }: { health: AssetHealthState; name: string }
   const { t } = useLanguage();
   if (health.status === 'loading') {
     return (
-      <div aria-busy="true" className="flex flex-col items-center gap-2">
-        <Skeleton className="size-28 rounded-full" />
+      <div aria-busy="true" className="flex items-center gap-2">
+        <Skeleton className="size-11 rounded-full" />
         <span className="sr-only">{t('dashboard.health_loading', 'Počítám skóre zdraví…')}</span>
       </div>
     );
@@ -207,7 +263,10 @@ function HeaderRing({ health, name }: { health: AssetHealthState; name: string }
     <HealthRing
       score={health.health.score}
       grade={health.health.grade}
-      size="md"
+      size="sm"
+      // The grade beside the small ring: 'sm' leaves it out by default.
+      showGrade
+      className="flex-row"
       caption={t('asset.health_caption', { name }, `Zdraví: ${name}`)}
     />
   );
@@ -327,7 +386,7 @@ export function LatencyPanel({
   current: number | null;
   /** The latency limit configured on the monitor; null = none. */
   limitMs: number | null;
-  /** A router measures the echo to its gateway, not a check from outside. */
+  /** A router measures the echo over its WAN (to the gateway, or 1.1.1.1), not a check from outside. */
   router: boolean;
   metricHref: (id: string) => string;
   className?: string;
@@ -335,7 +394,7 @@ export function LatencyPanel({
   const { t, lang } = useLanguage();
   const points = chart?.series[0]?.points ?? [];
   const facts = seriesFacts(points);
-  const title = router ? t('rsvc.wan_latency', 'Odezva k bráně') : t('common.response', 'Odezva');
+  const title = router ? t('rsvc.wan_latency', 'Odezva WAN') : t('common.response', 'Odezva');
   const share = current != null && limitMs != null && limitMs > 0 ? Math.min(1, current / limitMs) : null;
   const breach = current != null && limitMs != null && limitMs > 0 && current >= limitMs;
   const r = 44;
@@ -552,7 +611,10 @@ export function WifiSummaryPanel({
         <button
           type="button"
           onClick={onOpen}
-          className="text-link focus-visible:ring-ring inline-flex items-center gap-1 rounded-sm text-xs font-semibold hover:underline focus-visible:ring-2 focus-visible:outline-none"
+          className={cn(
+            'text-link focus-visible:ring-ring inline-flex items-center gap-1 rounded-sm text-xs font-semibold hover:underline focus-visible:ring-2 focus-visible:outline-none',
+            tapArea
+          )}
         >
           {t('asset.wifi_details', 'Podrobnosti')}
           <ChevronRight aria-hidden="true" className="size-3.5" />
@@ -698,7 +760,10 @@ export function StorageSummaryPanel({
         <button
           type="button"
           onClick={onOpen}
-          className="text-link focus-visible:ring-ring inline-flex items-center gap-1 rounded-sm text-xs font-semibold hover:underline focus-visible:ring-2 focus-visible:outline-none"
+          className={cn(
+            'text-link focus-visible:ring-ring inline-flex items-center gap-1 rounded-sm text-xs font-semibold hover:underline focus-visible:ring-2 focus-visible:outline-none',
+            tapArea
+          )}
         >
           {t('asset.wifi_details', 'Podrobnosti')}
           <ChevronRight aria-hidden="true" className="size-3.5" />

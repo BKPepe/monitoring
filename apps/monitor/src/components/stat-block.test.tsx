@@ -15,13 +15,14 @@ describe('StatBlock (C-1)', () => {
     expect(container.querySelector('.text-2xl')?.textContent).toBe('—');
   });
 
-  it('hodnotu píše barvou popředí strojovým písmem s číslicemi stejné šířky, pokud mez není překročena', () => {
+  it('hodnotu píše barvou popředí jako číslo (figure: číslice stejné šířky), pokud mez není překročena', () => {
     const { container } = renderCs(<StatBlock label="CPU" value="12,4" secondary="%" />);
     const value = container.querySelector('.text-2xl') as HTMLElement;
     expect(value.className).not.toMatch(/text-(up|down|warning|chart)/);
-    // apps/site DESIGN.md: figures are mono and tabular, like main's MetricTile.
-    expect(value.className).toContain('font-mono');
-    expect(value.className).toContain('tabular-nums');
+    // The figure utility (theme.css): sans with tabular digits since phase A
+    // of the redesign; mono stays for IPs, ids and logs.
+    expect(value.className).toContain('figure');
+    expect(value.className).not.toContain('font-mono');
   });
 
   it('překročenou mez obarví stavovou barvou', () => {

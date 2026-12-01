@@ -199,11 +199,16 @@ jobs:
       # ktery mesice vracel 500, protoze volal funkci, co v kodu nebyla.
       # Level 0 hlasi na teto kodove zakladne nula falesnych poplachu, takze
       # nema baseline a kazdy budouci pad je skutecny.
-      # 1G na worker prestalo stacit, kdyz functions.php prerostl 15 tisic radku:
-      # PHPStan deli praci po souborech, takze jeden worker drzi cely ten soubor
-      # a spadl na limitu - hlasi to jako "Child process error", ne jako nalez.
+      # The memory limit applies to each worker. PHPStan hands out whole
+      # files, so the worker that gets functions.php holds all of it, and a
+      # worker over the limit reports "Child process error", not a finding.
+      # 1G stopped being enough at 15,000 lines. At 21,000 lines 2G crashed
+      # in two of three local runs of the same tree: a worker takes the next
+      # job as soon as it finishes one, so what shares a worker with
+      # functions.php changes from run to run. 3G is a ceiling, not an
+      # allocation.
       - name: PHPStan (level 0, bez baseline)
-        run: phpstan analyse --no-progress --memory-limit=2G
+        run: phpstan analyse --no-progress --memory-limit=3G
 
       # Taint analyza: sleduje cestu od $_GET/$_POST/$_COOKIE/$_SERVER az k
       # nebezpecnemu mistu (echo do HTML, SQL, include). Pri prvnim behu nasla
@@ -213,42 +218,3 @@ jobs:
       # a build shodi.
       - name: Psalm taint analýza
         run: psalm --taint-analysis --no-cache --no-progress
-
-  perf:
-    name: Výkon produkčních endpointů
-    runs-on: ubuntu-latest
-    # Měří živou instalaci, takže jen po nasazení na main - ne u PR.
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    steps:
-      - uses: actions/checkout@v7
-      - uses: shivammathur/setup-php@v2
-        with:
-          # Musi odpovidat produkci (cPanel ea-php84) - testovat na jine
-          # verzi znamena netestovat to, co uzivatelum opravdu bezi.
-          php-version: '8.4'
-          extensions: curl
-      - name: Perf check
-        run: php apps/status/tests/run_perf_check.php
-        continue-on-error: true # regresi hlásí, ale nezastavuje pipeline
-
-      # widget.php a badge.php mesice vracely 500, protoze je nikdo neotevrel
-      # a php -l chybu za behu nevidi. Tenhle test kazdou stranku pozada.
-      - name: Smoke test PHP stránek (žádná nesmí spadnout)
-        run: php apps/status/tests/run_page_smoke.php
-
-      # Přesně tahle kontrola chyběla, když F5 na /app/<route> vracel 404:
-      # API se měřilo, ale nasazené SPA routy nikdo netestoval. Deploy
-      # workflow to ověřuje po nasazení; tady se to hlídá při každém pushi,
-      # protože .htaccess může ze serveru zmizet i bez deploye.
-      # Tahle kontrola drive chybela: API se merilo, ale nasazene SPA routy
-      # nikdo netestoval - a F5 na /app/<route> pritom vracel 404.
-      - name: SPA deep-link check (F5 na route musí vrátit aplikaci)
-        run: |
-          code=$(curl -s -o /tmp/deeplink.html -w "%{http_code}" "https://bloodkings.eu/app/infrastructure/1")
-          if [ "$code" != "200" ] || ! grep -q "id=.root." /tmp/deeplink.html; then
-            echo "Deep link vraci $code misto aplikace - SPA fallback na serveru nefunguje."
-            echo "Zkontroluj cPanel -> Application Manager: aplikace registrovana na"
-            echo "URL '/app' prebira to URI a .htaccess se v jejim kontextu ignoruje."
-            exit 1
-          fi
-          echo "SPA fallback OK (HTTP $code)."

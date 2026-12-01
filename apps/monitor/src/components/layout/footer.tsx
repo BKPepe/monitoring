@@ -30,14 +30,16 @@ export function Footer({ version }: { version: string }) {
 
   return (
     <>
-      <footer className="text-muted-foreground flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border px-6 py-3 text-xs print:hidden">
+      <footer className="text-muted-foreground flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border px-6 py-3 text-xs print:hidden max-sm:gap-y-0">
         {/* The version links to the exact commit on GitHub - one click from a
             running install tells precisely what is deployed. */}
         <a
           href={versionCommitUrl(version)}
           target="_blank"
           rel="noreferrer"
-          className="hover:text-foreground transition-colors underline decoration-dotted underline-offset-2"
+          // 40 px lines on a phone. The two buttons wrap under this link, so
+          // a tap area would reach from one line into the other.
+          className="hover:text-foreground transition-colors underline decoration-dotted underline-offset-2 max-sm:inline-flex max-sm:min-h-10 max-sm:items-center"
           title={t('footer.version_link_title', 'Otevřít zdrojový kód této verze na GitHubu')}
         >
           Blood Kings Monitoring v{version}
@@ -49,7 +51,7 @@ export function Footer({ version }: { version: string }) {
           <button
             type="button"
             onClick={() => setShowDocsModal(true)}
-            className="hover:text-foreground transition-colors cursor-pointer bg-transparent border-0 p-0 text-xs text-muted-foreground underline"
+            className="hover:text-foreground transition-colors cursor-pointer bg-transparent border-0 p-0 text-xs text-muted-foreground underline max-sm:min-h-10"
           >
             {t('footer.docs', 'Dokumentace')}
           </button>
@@ -57,7 +59,7 @@ export function Footer({ version }: { version: string }) {
           <button
             type="button"
             onClick={() => setShowSupportModal(true)}
-            className="hover:text-foreground transition-colors cursor-pointer bg-transparent border-0 p-0 text-xs text-muted-foreground underline"
+            className="hover:text-foreground transition-colors cursor-pointer bg-transparent border-0 p-0 text-xs text-muted-foreground underline max-sm:min-h-10"
           >
             {t('footer.support', 'Podpora & Kontakt')}
           </button>
@@ -68,7 +70,7 @@ export function Footer({ version }: { version: string }) {
           near-black box over a white page, no focus trap and no Escape. The
           Dialog primitive gives them the page's own surface and the keyboard. */}
       <Dialog open={showDocsModal} onOpenChange={setShowDocsModal}>
-        <DialogContent className="max-h-[85dvh] max-w-2xl overflow-y-auto">
+        <DialogContent className="max-h-[85dvh] max-w-2xl">
           <DialogHeader className="flex-row items-center gap-3 border-b border-border">
             <FileText aria-hidden="true" className="size-6 shrink-0 text-primary" />
             <div>

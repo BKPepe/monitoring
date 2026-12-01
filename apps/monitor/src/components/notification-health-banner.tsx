@@ -4,6 +4,7 @@ import type { NotificationHealth } from '@/api/types';
 import { useAdminProbe } from '@/api/use-admin-probe';
 import { useSession } from '@/api/use-session';
 import { ProbeFailedNotice } from '@/components/probe-failed-notice';
+import { AlertStrip } from '@/components/ui/alert-strip';
 import { useLanguage } from '@/context/language-context';
 import { groupNotificationProblems } from '@/lib/notification-health';
 import { channelLabel } from '@/lib/outgoing-message';
@@ -50,21 +51,28 @@ export function NotificationHealthBanner() {
   const when = (iso: string) => new Date(iso).toLocaleString(locale);
   const anyFailed = lines.some((l) => l.state === 'failed');
 
+  const head = lines[0];
   return (
-    <div
-      role="alert"
-      className={cn(
-        'space-y-2 rounded-lg border-2 p-4',
-        anyFailed ? 'border-down/60 bg-down/10' : 'border-warning/60 bg-warning/10'
-      )}
-    >
-      <p className={cn('flex items-center gap-2 text-sm font-bold', anyFailed ? 'text-down' : 'text-warning')}>
-        <BellOff aria-hidden="true" className="size-5 shrink-0" />
-        {anyFailed
+    <AlertStrip
+      tone={anyFailed ? 'down' : 'warning'}
+      icon={<BellOff />}
+      title={
+        anyFailed
           ? t('notifhealth.title_failed', 'Upozornění někomu nedoráží')
-          : t('notifhealth.title_unknown', 'Doručení upozornění nikdo nepotvrdil')}
-      </p>
-      <ul className="space-y-2 text-xs">
+          : t('notifhealth.title_unknown', 'Doručení upozornění nikdo nepotvrdil')
+      }
+      summary={`${channelLabel(head.channel, t)}: ${
+        head.state === 'failed'
+          ? t('outgoing.result_failed', 'Neodesláno')
+          : t('outgoing.result_unknown', 'Nepotvrzeno')
+      }${lines.length > 1 ? ` · +${lines.length - 1}` : ''}`}
+      action={
+        <Link to="/outgoing-messages" className="text-link underline underline-offset-2">
+          {t('notifhealth.link', 'Otevřít odchozí zprávy')}
+        </Link>
+      }
+    >
+      <ul className="space-y-2">
         {lines.map((line) => {
           const more = line.who.length - NAMED;
           return (
@@ -111,12 +119,9 @@ export function NotificationHealthBanner() {
         {t(
           'notifhealth.hint',
           'Výpadek, o kterém tímhle kanálem nepřijde zpráva, se tihle příjemci nemusí vůbec dozvědět.'
-        )}{' '}
-        <Link to="/outgoing-messages" className="text-link underline underline-offset-2">
-          {t('notifhealth.link', 'Otevřít odchozí zprávy')}
-        </Link>
+        )}
         {health.truncated ? ` ${t('notifhealth.truncated', 'Přečteno jen posledních 5000 zpráv.')}` : ''}
       </p>
-    </div>
+    </AlertStrip>
   );
 }

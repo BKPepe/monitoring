@@ -3,8 +3,8 @@ import type { ConfigOutput, SelfCheck, SiteHealth } from '@/api/types';
 import { useAdminProbe } from '@/api/use-admin-probe';
 import { useSession } from '@/api/use-session';
 import { ProbeFailedNotice } from '@/components/probe-failed-notice';
+import { AlertStrip } from '@/components/ui/alert-strip';
 import { useLanguage } from '@/context/language-context';
-import { cn } from '@/lib/utils';
 
 function isSiteHealth(data: unknown): data is SiteHealth {
   return typeof data === 'object' && data !== null && 'configOutput' in data;
@@ -44,18 +44,19 @@ export function SiteHealthBanner() {
       {out && <ConfigOutputAlert out={out} />}
       {self && selfFailed && <SelfCheckFailedAlert check={self} />}
       {selfOff && (
-        <div role="alert" className="border-warning/60 bg-warning/10 space-y-1 rounded-lg border-2 p-4">
-          <p className="text-warning flex items-center gap-2 text-sm font-bold">
-            <Globe aria-hidden="true" className="size-5 shrink-0" />
-            {t('sitehealth.self_off_title', 'Kontrola vlastního API neběží')}
-          </p>
-          <p className="text-xs">
+        <AlertStrip
+          tone="warning"
+          icon={<Globe />}
+          title={t('sitehealth.self_off_title', 'Kontrola vlastního API neběží')}
+          summary={t('sitehealth.self_off_short', 'V nastavení chybí adresa webu (site_url).')}
+        >
+          <p>
             {t(
               'sitehealth.self_off_body',
-              'V nastavení chybí adresa webu (site_url), takže cron neví, kde veřejné API číst. Když přestane odpovídat, nikdo se to nedozví.'
+              'V nastavení chybí adresa webu (site_url), takže cron neví, kde veřejné API číst. Když přestane odpovídat, nikdo se to nedozví. Bez ní také odběratelé veřejné stránky nedostanou žádné upozornění, protože odkazy v něm by vedly na localhost.'
             )}
           </p>
-        </div>
+        </AlertStrip>
       )}
     </>
   );
@@ -71,25 +72,25 @@ function ConfigOutputAlert({ out }: { out: ConfigOutput }) {
   const where = out.where.map((w) => whereLabels[w] ?? w).join(', ');
 
   return (
-    <div role="alert" className="border-down/60 bg-down/10 space-y-1 rounded-lg border-2 p-4">
-      <p className="text-down flex items-center gap-2 text-sm font-bold">
-        <FileWarning aria-hidden="true" className="size-5 shrink-0" />
-        {t(
-          'sitehealth.config_title',
-          { bytes: out.bytes, where },
-          `config.php vypisuje ${out.bytes} B (${where}): opravte soubor`
-        )}
-      </p>
-      <p className="text-xs">
+    <AlertStrip
+      tone="down"
+      icon={<FileWarning />}
+      title={t(
+        'sitehealth.config_title',
+        { bytes: out.bytes, where },
+        `config.php vypisuje ${out.bytes} B (${where}): opravte soubor`
+      )}
+    >
+      <p>
         {t('sitehealth.config_excerpt', 'Začíná takhle')}: <code className="font-mono">{out.excerpt}</code>
       </p>
-      <p className="text-muted-foreground text-2xs leading-relaxed">
+      <p className="text-muted-foreground leading-relaxed">
         {t(
           'sitehealth.config_hint',
           'Server tyhle bajty ze všech odpovědí vynechává, takže API i aplikace fungují. Soubor ale někdo upravil ručně: smažte vše před <?php, a je-li na konci ?>, i všechno za ním (nebo ?> smažte).'
         )}
       </p>
-    </div>
+    </AlertStrip>
   );
 }
 
@@ -115,19 +116,14 @@ function SelfCheckFailedAlert({ check }: { check: SelfCheck }) {
   };
 
   return (
-    <div
-      role="alert"
-      className={cn(
-        'space-y-1 rounded-lg border-2 p-4',
-        confirmed ? 'border-down/60 bg-down/10' : 'border-warning/60 bg-warning/10'
-      )}
+    <AlertStrip
+      tone={confirmed ? 'down' : 'warning'}
+      icon={<Globe />}
+      title={t('sitehealth.self_failed_title', 'Samokontrola webu selhala')}
+      summary={check.reason ?? '—'}
     >
-      <p className={cn('flex items-center gap-2 text-sm font-bold', confirmed ? 'text-down' : 'text-warning')}>
-        <Globe aria-hidden="true" className="size-5 shrink-0" />
-        {t('sitehealth.self_failed_title', 'Samokontrola webu selhala')}
-      </p>
-      <p className="text-xs break-words">{check.reason ?? '—'}</p>
-      <p className="text-muted-foreground text-2xs">
+      <p className="break-words">{check.reason ?? '—'}</p>
+      <p className="text-muted-foreground">
         {t(
           'sitehealth.self_failed_since',
           { since: when(check.since), n: check.failures, ok: when(check.lastOkAt) },
@@ -137,7 +133,7 @@ function SelfCheckFailedAlert({ check }: { check: SelfCheck }) {
           ? `${told[check.alertResult] ?? check.alertResult} (${when(check.alertAttemptAt)}).`
           : t('sitehealth.self_told_pending', 'Upozornění odejde po druhé neúspěšné kontrole za sebou.')}
       </p>
-      {check.url && <p className="text-muted-foreground font-mono text-2xs break-all">{check.url}</p>}
-    </div>
+      {check.url && <p className="text-muted-foreground font-mono break-all">{check.url}</p>}
+    </AlertStrip>
   );
 }

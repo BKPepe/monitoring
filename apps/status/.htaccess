@@ -31,8 +31,8 @@ ErrorDocument 503 /status/error.php?code=503
 
 # Cache hlavičky jen pro statické assety (podle MIME typu - PHP výstup má vždy
 # text/html a sem proto nespadá, i kdyby se v budoucnu accidentally rozšířilo).
-# CSS/JS mají delší TTL, protože assets/style.css se už linkuje s cache-busting
-# parametrem (?v=<?php echo filemtime(...) ?>), takže obsahová změna = nová URL.
+# CSS/JS mají delší TTL; /status je od přechodu na /app (D1) nepodává, a kdyby
+# se vrátily, patří k nim cache-busting parametr (obsahová změna = nová URL).
 # Obrázky/favicon zatím verzované nejsou, proto kratší TTL jako bezpečnější default.
 <IfModule mod_expires.c>
     ExpiresActive On
@@ -98,8 +98,8 @@ ErrorDocument 503 /status/error.php?code=503
 # agent_api.php, heartbeat.php and cron.php included. Only the constructs this
 # file already relies on are used here.
 #
-# assets/ (style.css, the logos, the favicon) listed its files the same way;
-# its files are linked from every page, only the listing itself closes.
+# assets/ (the logos /app links, the favicon of health.php) listed its files
+# the same way; the files stay served, only the listing closes.
 <IfModule mod_rewrite.c>
     RewriteEngine On
     RewriteRule ^(tests|lib|lang)(/|$) - [R=404,L]

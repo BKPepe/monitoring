@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   WATCHDOG_DEFAULT_TARGET,
+  healthcheckSignal,
+  pingHealthcheck,
   probeWebhook,
   runWatchdogCheck,
   sendWatchdogAlert,
@@ -15,6 +17,7 @@ import {
 // The watchdog is the one alert left when cron on the hosting dies. Every
 // branch runs here on a fake fetch and a fake cache, never the network.
 const WEBHOOK = 'https://discord.com/api/webhooks/1/test';
+const HEALTHCHECK = 'https://hc-ping.com/00000000-0000-4000-8000-000000000000';
 const STATUS_OK = { stale: false, lastRunAt: '2026-11-01T10:00:00+01:00', ageSecs: 42, maxAgeSecs: 900 };
 
 /** The Cache API as a Map: what was put is matched until deleted. */
@@ -37,22 +40,40 @@ type Answer = Response | Error | (() => Response);
  * Answers the status URL with `status` and the webhook with `discord`; records
  * every call. An Error is thrown as a network failure would be.
  */
-function fakeFetch(status: Answer, discord: Answer = new Response(null, { status: 204 })) {
+function fakeFetch(
+  status: Answer,
+  discord: Answer = new Response(null, { status: 204 }),
+  healthcheck: Answer = new Response('OK')
+) {
   const answer = (a: Answer) => {
     if (a instanceof Error) throw a;
     return typeof a === 'function' ? a() : a.clone();
   };
-  return vi.fn(async (input: string, _init?: RequestInit) => answer(input === WEBHOOK ? discord : status));
+  return vi.fn(async (input: string, _init?: RequestInit) =>
+    answer(input === WEBHOOK ? discord : input.startsWith(HEALTHCHECK) ? healthcheck : status)
+  );
 }
 
-function deps(fetch: WatchdogDeps['fetch'], options: { webhook?: string | null; cache?: WatchdogCache | null } = {}) {
+function deps(
+  fetch: WatchdogDeps['fetch'],
+  options: { webhook?: string | null; cache?: WatchdogCache | null; healthcheck?: string } = {}
+) {
   const webhook = options.webhook === undefined ? WEBHOOK : options.webhook;
   return {
-    env: webhook === null ? {} : { WATCHDOG_DISCORD_WEBHOOK: webhook },
+    env: {
+      ...(webhook === null ? {} : { WATCHDOG_DISCORD_WEBHOOK: webhook }),
+      ...(options.healthcheck ? { WATCHDOG_HEALTHCHECK_URL: options.healthcheck } : {}),
+    },
     fetch,
     cache: options.cache === undefined ? new FakeCache() : options.cache,
   } satisfies WatchdogDeps;
 }
+
+/** The pings the outside switch got: the URL and the body sent along. */
+const healthcheckPings = (fetch: ReturnType<typeof fakeFetch>) =>
+  fetch.mock.calls
+    .filter(([url]) => url.startsWith(HEALTHCHECK))
+    .map(([url, init]) => ({ url, body: String(init?.body ?? '') }));
 
 const discordPosts = (fetch: ReturnType<typeof fakeFetch>) =>
   fetch.mock.calls
@@ -107,6 +128,16 @@ describe('kontrola sběru dat', () => {
     });
     const html = await runWatchdogCheck(deps(fakeFetch(new Response('<html>', { status: 200 }))));
     expect(html).toMatchObject({ healthy: false, reason: 'Odpověď status serveru nejde přečíst jako JSON' });
+  });
+
+  it('odpověď bez pole stale (prázdný objekt, cizí JSON) není zdravá', async () => {
+    for (const body of [{}, { ok: true }, { stale: 'no' }]) {
+      const result = await runWatchdogCheck(deps(fakeFetch(Response.json(body))));
+      expect(result).toMatchObject({
+        healthy: false,
+        reason: 'Odpověď status serveru neobsahuje stav sběru (chybí pole stale)',
+      });
+    }
   });
 
   it('nedosažitelný server nemá odezvu, jen důvod', async () => {
@@ -247,6 +278,103 @@ describe('odeslání a ověření webhooku', () => {
     const fetch = fakeFetch(Response.json(STATUS_OK));
     expect(await probeWebhook(deps(fetch, { webhook: null }))).toEqual({ valid: null, detail: null });
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('externí hlídač hlídače', () => {
+  const state = {
+    webhookConfigured: true,
+    webhookValid: true as boolean | null,
+    alertDue: false,
+    alertDelivered: false,
+  };
+
+  it('signál: chybí webhook, alert nedošel, webhook neplatí = selhání; jinak v pořádku', () => {
+    expect(healthcheckSignal(state)).toEqual({ ok: true, reason: null });
+    expect(healthcheckSignal({ ...state, webhookValid: null })).toEqual({ ok: true, reason: null });
+    expect(healthcheckSignal({ ...state, webhookConfigured: false }).reason).toContain('WATCHDOG_DISCORD_WEBHOOK');
+    expect(healthcheckSignal({ ...state, alertDue: true }).reason).toContain('Discord ho nepřevzal');
+    expect(healthcheckSignal({ ...state, webhookValid: false }).reason).toContain('neplatí');
+    // A message that got through just now beats an hour-old probe.
+    expect(healthcheckSignal({ ...state, webhookValid: false, alertDue: true, alertDelivered: true }).ok).toBe(true);
+  });
+
+  it('bez adresy se nepinguje a webhook se při běhu neověřuje', async () => {
+    const fetch = fakeFetch(Response.json(STATUS_OK));
+    expect((await watchdogTick(deps(fetch))).externalPing).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('zdravý běh pošle ping na samotnou adresu; webhook se ověří jednou za hodinu', async () => {
+    const fetch = fakeFetch(Response.json(STATUS_OK));
+    const d = deps(fetch, { healthcheck: HEALTHCHECK });
+    expect((await watchdogTick(d)).externalPing).toBe(true);
+    expect((await watchdogTick(d)).externalPing).toBe(true);
+    expect(healthcheckPings(fetch)).toEqual([
+      { url: HEALTHCHECK, body: '' },
+      { url: HEALTHCHECK, body: '' },
+    ]);
+    expect(fetch.mock.calls.filter(([url, init]) => url === WEBHOOK && init?.method === 'GET')).toHaveLength(1);
+  });
+
+  it('ohlášený výpadek sběru je úspěch hlídače, ne selhání', async () => {
+    const fetch = fakeFetch(Response.json({ ...STATUS_OK, stale: true }));
+    const result = await watchdogTick(deps(fetch, { healthcheck: HEALTHCHECK }));
+    expect(result).toMatchObject({ healthy: false, alertSent: true, externalPing: true });
+    expect(healthcheckPings(fetch)).toEqual([{ url: HEALTHCHECK, body: '' }]);
+  });
+
+  it('alert, který Discord nepřevzal, jde na /fail s důvodem', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetch = fakeFetch(
+      Response.json({ ...STATUS_OK, stale: true }),
+      new Response('rate limited', { status: 429 })
+    );
+    expect((await watchdogTick(deps(fetch, { healthcheck: HEALTHCHECK }))).alertSent).toBe(false);
+    expect(healthcheckPings(fetch)).toEqual([
+      { url: `${HEALTHCHECK}/fail`, body: 'Hlídač měl poslat alert do Discordu, ale Discord ho nepřevzal.' },
+    ]);
+  });
+
+  it('smazaný webhook i chybějící webhook jdou na /fail, i když se nic hlásit nemuselo', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const gone = fakeFetch(Response.json(STATUS_OK), new Response(null, { status: 404 }));
+    await watchdogTick(deps(gone, { healthcheck: `${HEALTHCHECK}/` }));
+    expect(healthcheckPings(gone)).toEqual([
+      {
+        url: `${HEALTHCHECK}/fail`,
+        body: 'Discord webhook hlídače neplatí (smazaný nebo přegenerovaný): alert by nedorazil.',
+      },
+    ]);
+    const none = fakeFetch(Response.json(STATUS_OK));
+    await watchdogTick(deps(none, { webhook: null, healthcheck: HEALTHCHECK }));
+    expect(healthcheckPings(none)[0].url).toBe(`${HEALTHCHECK}/fail`);
+    expect(healthcheckPings(none)[0].body).toContain('WATCHDOG_DISCORD_WEBHOOK');
+  });
+
+  it('nedostupný externí hlídač běh nerozbije a jeho adresa se nezaloguje', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetch = fakeFetch(
+      Response.json(STATUS_OK),
+      undefined,
+      new TypeError(`Fetch API cannot load: ${HEALTHCHECK}`)
+    );
+    const result = await watchdogTick(deps(fetch, { healthcheck: HEALTHCHECK }));
+    expect(result).toMatchObject({ healthy: true, externalPing: false });
+    expect(error).toHaveBeenCalledWith('[watchdog] Ping externího hlídače selhal: TypeError');
+    expect(JSON.stringify(error.mock.calls)).not.toContain('hc-ping.com');
+  });
+
+  it('odpověď 200 bez "OK" (neznámá kontrola, omezení) se nepočítá za doručenou', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const d = deps(fakeFetch(Response.json(STATUS_OK), undefined, new Response('not found')), {
+      healthcheck: HEALTHCHECK,
+    });
+    expect(await pingHealthcheck(d, { ok: true, reason: null })).toBe(false);
+    const padded = fakeFetch(Response.json(STATUS_OK));
+    await pingHealthcheck(deps(padded, { healthcheck: ` ${HEALTHCHECK}/ ` }), { ok: true, reason: null });
+    expect(healthcheckPings(padded)).toEqual([{ url: HEALTHCHECK, body: '' }]);
+    expect(await pingHealthcheck(deps(fakeFetch(Response.json(STATUS_OK))), { ok: true, reason: null })).toBeNull();
   });
 });
 

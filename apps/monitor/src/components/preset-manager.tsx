@@ -88,7 +88,10 @@ export function PresetManager() {
         'Pojmenovaná sada zobrazených metrik a prahů. Přiřadíte ji více monitorům a měníte na jednom místě.'
       )}
       action={
-        <Button size="sm" onClick={() => setEditing('new')} className="gap-1.5 font-semibold">
+        // type="button" on all three: the panel sits inside the Settings
+        // form, and a plain button there submitted it. "Nový preset" saved
+        // every setting and never opened its dialog.
+        <Button type="button" size="sm" onClick={() => setEditing('new')} className="gap-1.5 font-semibold">
           <Plus className="size-4" /> {t('presets.new', 'Nový preset')}
         </Button>
       }
@@ -129,6 +132,7 @@ export function PresetManager() {
               </div>
               <div className="flex gap-1">
                 <Button
+                  type="button"
                   variant="ghost"
                   size="sm"
                   onClick={() => setEditing(p)}
@@ -136,7 +140,13 @@ export function PresetManager() {
                 >
                   <Pencil />
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => remove(p)} aria-label={t('common.delete', 'Smazat')}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => remove(p)}
+                  aria-label={t('common.delete', 'Smazat')}
+                >
                   <Trash2 />
                 </Button>
               </div>
@@ -246,7 +256,7 @@ function PresetDialog({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t('presets.name_placeholder', 'např. Produkční web')}
-              className="border-border bg-background w-full rounded-md border px-3 py-2 text-sm"
+              className="border-border bg-background w-full rounded-md border px-3 py-2 text-sm max-sm:min-h-11 max-sm:text-base"
             />
           </Field>
 
@@ -254,7 +264,7 @@ function PresetDialog({
             <input
               value={description ?? ''}
               onChange={(e) => setDescription(e.target.value)}
-              className="border-border bg-background w-full rounded-md border px-3 py-2 text-sm"
+              className="border-border bg-background w-full rounded-md border px-3 py-2 text-sm max-sm:min-h-11 max-sm:text-base"
             />
           </Field>
 
@@ -265,7 +275,7 @@ function PresetDialog({
                 setServiceType(e.target.value);
                 setMetrics([]);
               }}
-              className="border-border bg-background w-full rounded-md border px-3 py-2 text-sm"
+              className="border-border bg-background w-full rounded-md border px-3 py-2 text-sm max-sm:min-h-11 max-sm:text-base"
             >
               <option value="">{t('presets.type_any', 'Jakýkoli (jen prahy)')}</option>
               {Object.entries(catalog).map(([key, entry]) => (
@@ -314,7 +324,7 @@ function PresetDialog({
                   value={value}
                   onChange={(e) => (setter as (v: string) => void)(e.target.value)}
                   placeholder={t('presets.threshold_placeholder', 'neřešit')}
-                  className="border-border bg-background w-full rounded-md border px-3 py-2 text-sm"
+                  className="border-border bg-background w-full rounded-md border px-3 py-2 text-sm max-sm:min-h-11 max-sm:text-base"
                 />
               </Field>
             ))}

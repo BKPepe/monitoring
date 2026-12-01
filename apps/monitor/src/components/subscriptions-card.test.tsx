@@ -166,6 +166,14 @@ describe('SubscriptionsCard', () => {
     expect(screen.queryByText('Žádné monitory k odběru.')).toBeNull();
   });
 
+  it("says the profile's SMS switch is off, as nothing ticked here sends one then (R100)", async () => {
+    stubApi(ROWS);
+    const profileSaved = renderCard('sms:0 whatsapp:1');
+    expect(await screen.findByText(/SMS máte v profilu vypnuté/)).toBeTruthy();
+    profileSaved('sms:1 whatsapp:1');
+    await waitFor(() => expect(screen.queryByText(/SMS máte v profilu vypnuté/)).toBeNull());
+  });
+
   it.each([
     ['the profile changes its switches again', (profileSaved: (s: string) => void) => profileSaved('sms:1 whatsapp:0')],
     [

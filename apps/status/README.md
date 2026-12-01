@@ -5,8 +5,9 @@ An open-source, ultra-fast server and service status monitoring application buil
 ---
 
 ## Folder Structure
-* `index.php` - Public status dashboard with responsive dark glassmorphic design.
-* `admin.php` - Admin control panel for monitor CRUD, 2FA setup, webhooks, and system configuration.
+* `index.php` - Deprecated address: a 301 to the public status page in `/app/public` (`?page=` to that status page; a hidden or missing page is a 404).
+* `monitor.php` - Deprecated address: a 301 to the monitor's page in `/app/infrastructure/N`.
+* `admin.php` - Deprecated address: a 301 to the administration in `/app`; it stays the OAuth callback URL the providers have registered.
 * `cron.php` - Active probing runner executed via server CLI cron.
 * `cron_check.php` - `bk_cron_check_monitor()`, cron's check of one monitor, and the active checks it runs.
 * `node_api.php` - API endpoint for remote probes that measure from other locations.
@@ -72,7 +73,7 @@ dead" can be told apart from "our server cannot see it". The probe is the
 Cloudflare Worker in the agents repository (`cloudflare-agent.js`): it fetches
 the monitors with `action=get_monitors`, checks them from a Cloudflare location
 and posts the results with `action=post_results`. Both calls carry the
-**Cron / Node API Key** from `admin.php` -> **System Settings** (`cron_key`);
+**Cron / Node API Key** from the settings in `/app` (`cron_key`);
 with the key empty the endpoint answers 403. The protocol is in `docs/api.md`.
 
 ---
@@ -122,7 +123,7 @@ powershell.exe -ExecutionPolicy Bypass -File C:\bloodkings\agent.ps1
 ## 6. Integrations & Exporters
 * **Prometheus Exporter**: Endpoint `/status/metrics.php?token=YOUR_TOKEN` exposes metrics for Grafana and Prometheus scrapers.
 * **SVG Badges**: Embed shields.io vector status badges in READMEs: `<img src="https://your-server.com/status/badge.php?id=12&type=status">`
-* **Notifications**: Configure Pushover, PagerDuty, Discord, Telegram, Slack, Webhooks, or SMTP Email alerts in `admin.php`.
+* **Notifications**: Configure Pushover, PagerDuty, Discord, Telegram, Slack, Webhooks, or SMTP Email alerts in the settings of `/app`.
 
 ---
 

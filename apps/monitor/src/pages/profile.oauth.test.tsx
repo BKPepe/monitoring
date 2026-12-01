@@ -111,7 +111,8 @@ describe('ProfilePage OAuth linking', () => {
     const calls = stubLink({ status: 200, body: { url: LINK_URL } });
     const { assign, password, submit } = await openLink();
     expect(calls).toEqual([]);
-    expect(submit.disabled).toBe(true);
+    // The field may stay empty: a password from the last ten minutes covers it (R356).
+    expect(submit.disabled).toBe(false);
 
     fireEvent.change(password, { target: { value: 'moje-heslo' } });
     fireEvent.click(submit);

@@ -314,7 +314,7 @@ function bk_response_ms(mixed $ms, bool $answered = false): ?int {
  * broken JSON; `?? ''` and `(string)` gave NULL for all four; the ternary on
  * the raw value gave NULL; `?: []` gave [] for all four. Each reader then
  * read NULL and [] alike (`??`, isset, empty, is_array), so one answer
- * serves them all. index.php keeps its own decode, see there.
+ * serves them all.
  */
 function bk_monitor_details(array $row): array {
     $raw = $row['last_details'] ?? null;
@@ -712,7 +712,7 @@ try {
     // bk_schema_migrations_version() there. Thanks to this, migrations run
     // only once, not on every request: the version is stored after a run
     // without a real error.
-    define('BK_SCHEMA_VERSION', '20261111r215');
+    define('BK_SCHEMA_VERSION', '20261115r100');
 
     $bk_current_schema = false;
     $bk_schema_rows = [];
@@ -1016,4 +1016,19 @@ function bk_settings_secret_keys(): array {
         'agent_registration_token', 'telegram_bot_token',
         'discord_webhook_url', 'slack_webhook_url', 'escalation_webhook_url',
     ];
+}
+
+/**
+ * The settings whose change needs a password from the last few minutes
+ * (R356): every secret, and what decides where mail, sign-in and links go.
+ * The SMTP server takes the password-reset mail, site_url builds the reset
+ * and invitation links, an OAuth client id picks whose app signs people in,
+ * and trusted_proxies decides which client IP the login lockout counts. A new
+ * secret is covered by being a secret.
+ */
+function bk_settings_sensitive_keys(): array {
+    return array_values(array_unique(array_merge(bk_settings_secret_keys(), [
+        'smtp_host', 'smtp_port', 'smtp_user', 'smtp_secure', 'site_url', 'trusted_proxies',
+        'oauth_github_client_id', 'oauth_google_client_id', 'oauth_discord_client_id', 'oauth_gitlab_client_id',
+    ])));
 }

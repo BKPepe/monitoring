@@ -323,9 +323,9 @@ function ForgotPassword() {
             placeholder={t('setup.forgot_email_placeholder', 'Váš e-mail')}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            className="bg-secondary/60 border-input h-9 min-w-0 flex-1 rounded-md border px-3 text-sm"
+            className="bg-secondary/60 border-input h-9 min-w-0 flex-1 rounded-md border px-3 text-sm max-sm:h-11 max-sm:text-base"
           />
-          <Button type="submit" disabled={loading}>
+          <Button type="submit" disabled={loading} className="max-sm:h-11">
             {loading ? '…' : t('setup.forgot_submit', 'Odeslat')}
           </Button>
         </form>

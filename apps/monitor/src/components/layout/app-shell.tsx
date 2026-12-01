@@ -6,6 +6,7 @@ import { Footer } from './footer';
 import { UserMenu } from './user-menu';
 import { TabBar } from './tab-bar';
 import { ServerStatusCard } from './server-status-card';
+import { ReauthDialog } from '@/components/reauth-dialog';
 import { ShellProvider, useShellChrome } from './shell-context';
 import { useShellCounts } from './use-shell-counts';
 
@@ -183,7 +184,15 @@ function AppShellInner() {
       if (event.key === 'Escape') setMobileNavOpen(false);
     };
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
+    // The document scrolls now, so the page under the open drawer would
+    // scroll with a finger on the backdrop; it holds still until it closes.
+    const root = document.documentElement;
+    const overflow = root.style.overflow;
+    root.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      root.style.overflow = overflow;
+    };
   }, [mobileNavOpen]);
 
   // The app needs a login. It used to render every page for an anonymous
@@ -237,9 +246,13 @@ function AppShellInner() {
   );
 
   return (
-    <div className="flex h-dvh overflow-hidden print:block print:h-auto print:overflow-visible">
+    // The document scrolls, not a box inside it: on a phone a page that
+    // scrolled inside a fixed-height <main> kept the address bar from
+    // collapsing and pull-to-refresh from working. The desktop rail stays
+    // in view by being sticky.
+    <div className="flex min-h-dvh print:block">
       {/* Desktop sidebar */}
-      <div className="hidden lg:flex print:hidden">
+      <div className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:self-start print:hidden">
         <Sidebar
           collapsed={collapsed}
           onToggle={() => setCollapsed((v) => !v)}
@@ -302,11 +315,7 @@ function AppShellInner() {
           onRefresh={onRefresh}
         />
 
-        <main
-          id="main"
-          tabIndex={-1}
-          className="pb-tabbar flex-1 overflow-y-auto lg:pb-0 print:h-auto print:overflow-visible print:pb-0"
-        >
+        <main id="main" tabIndex={-1} className="pb-tabbar flex-1 lg:pb-0 print:pb-0">
           {/* The 12-column grid is available to pages inside; the shell just
               holds the max width and padding. */}
           <div className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 print:max-w-none print:px-0 print:py-0">
@@ -324,6 +333,7 @@ function AppShellInner() {
 
         <TabBar findings={counts.findings} onMore={() => setMobileNavOpen(true)} moreOpen={mobileNavOpen} />
       </div>
+      <ReauthDialog />
     </div>
   );
 }

@@ -513,8 +513,18 @@ export function AssetDetailPage() {
     // The section exists only once its tab has rendered.
     window.requestAnimationFrame(() => {
       const el = document.getElementById(anchor);
-      el?.scrollIntoView({ block: 'start' });
-      el?.focus({ preventScroll: true });
+      if (!el) return;
+      // The section lands under the header and the sticky tab bar, not
+      // behind them. A fixed scroll margin of 80 px left it 80 px under the
+      // bar on a desktop and 156 px on a phone, and the bar's height changes
+      // as it wraps, so it is read at the moment of the jump. Whichever of
+      // the two boxes is not display: contents is the one that sticks.
+      const bar = Array.from(document.querySelectorAll<HTMLElement>('[data-sticky-tabs]')).find(
+        (b) => getComputedStyle(b).display !== 'contents'
+      );
+      const covered = bar ? parseFloat(getComputedStyle(bar).top) + bar.offsetHeight : 0;
+      window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - covered - 8 });
+      el.focus({ preventScroll: true });
     });
   }, []);
   // Ticks, so a scheduled maintenance window turns active on the page too.
@@ -574,6 +584,10 @@ export function AssetDetailPage() {
 
   return (
     <div className="space-y-6">
+      {/* First, as on the overview: a device whose data stopped coming is
+          the first thing to know, before its name and score. */}
+      <CollectionIssuesBanner monitors={rawMonitor && !asset.archived ? [rawMonitor] : []} />
+
       <AssetHeaderPanel
         name={asset.name}
         kind={asset.kind}
@@ -626,51 +640,64 @@ export function AssetDetailPage() {
         />
       )}
 
-      <CollectionIssuesBanner monitors={rawMonitor && !asset.archived ? [rawMonitor] : []} />
-
       <Tabs value={tab} onValueChange={setTab} className="space-y-6">
-        {/* Sticky under the header (h-16): on a long detail the tabs and
-            the range switcher stay at hand without scrolling back up. */}
-        {/* Two things about this bar. On a phone five triggers do not fit: the
-            strip used to overflow and drag the whole page sideways, so the last
-            tabs were unreachable - it scrolls on its own now. And the offset is
-            top-0, not top-16: the header lives OUTSIDE the scrolling main, so
-            sticking 4rem below the top of that container left a 64px band the
-            content slid through in the open. */}
-        <div className="bg-background/95 sticky top-0 z-20 -mx-1 flex flex-wrap items-center justify-between gap-4 border-b border-border px-1 pb-3 pt-1 backdrop-blur-sm">
-          {/* Short labels that never wrap (clutter-27): on a phone "Přehled &
+        {/* Sticky under the header: on a long detail the tabs and the range
+            switcher stay at hand without scrolling back up. On a phone five
+            triggers do not fit: the strip used to overflow and drag the whole
+            page sideways, so the last tabs were unreachable - it scrolls on its
+            own now. The offset is the header's height (h-14, sm:h-16): the
+            document scrolls since phase A of the redesign, so the bar sticks
+            to the viewport and at 0 it slid behind the header. (While main
+            scrolled with the header outside it, the offset was 0.)
+            Below sm only the tab row sticks. With the range switcher and the
+            report time wrapped under it the bar was 180 px tall and covered a
+            quarter of a phone screen. This box is then display: contents and
+            the inner box carries the sticky position. From sm up the inner
+            boxes are display: contents and the bar is exactly as before. */}
+        <div
+          data-sticky-tabs
+          className="bg-background/95 sticky top-14 z-20 -mx-1 flex flex-wrap items-center justify-between gap-4 border-b border-border px-1 pb-3 pt-1 backdrop-blur-sm max-sm:contents sm:top-16"
+        >
+          <div
+            data-sticky-tabs
+            className="bg-background/95 sticky top-14 z-20 -mx-1 border-b border-border px-1 pt-1 pb-2 backdrop-blur-sm sm:contents"
+          >
+            {/* Short labels that never wrap (clutter-27): on a phone "Přehled &
               Výkon" broke over three lines and "Události (204)" was cut. */}
-          <TabsList className="bg-secondary/40 max-w-full flex-nowrap overflow-x-auto p-1 *:whitespace-nowrap">
-            <TabsTrigger value="overview">{t('asset.tab_overview', 'Přehled')}</TabsTrigger>
-            <TabsTrigger value="processes">
-              {t('asset.tab_processes_short', 'Procesy')}
-              <TabCount n={asset.processes.length} />
-            </TabsTrigger>
-            {hasNetworkData(asset.rawDetails) && (
-              <TabsTrigger value="network">{t('asset.tab_network', 'Síť')}</TabsTrigger>
-            )}
-            <TabsTrigger value="services">
-              {/* A router's and a server's tab holds their disks; certificates
+            <TabsList className="bg-secondary/40 max-w-full flex-nowrap overflow-x-auto p-1 *:whitespace-nowrap">
+              <TabsTrigger value="overview">{t('asset.tab_overview', 'Přehled')}</TabsTrigger>
+              <TabsTrigger value="processes">
+                {t('asset.tab_processes_short', 'Procesy')}
+                <TabCount n={asset.processes.length} />
+              </TabsTrigger>
+              {hasNetworkData(asset.rawDetails) && (
+                <TabsTrigger value="network">{t('asset.tab_network', 'Síť')}</TabsTrigger>
+              )}
+              <TabsTrigger value="services">
+                {/* A router's and a server's tab holds their disks. Certificates
                   and protocol checks are what a web target has. */}
-              {isStorage ? t('asset.tab_storage', 'Úložiště') : t('asset.tab_services', 'Služby & Certifikáty')}
-            </TabsTrigger>
-            <TabsTrigger value="events">
-              {/* Counts what needs a look, not two hundred passed checks (C-10). */}
-              {t('asset.tab_events', 'Události')}
-              {/* What the tab itself lists (V-15): the check log moved to its
+                {isStorage ? t('asset.tab_storage', 'Úložiště') : t('asset.tab_services', 'Služby & Certifikáty')}
+              </TabsTrigger>
+              <TabsTrigger value="events">
+                {/* Counts what needs a look, not two hundred passed checks (C-10). */}
+                {t('asset.tab_events', 'Události')}
+                {/* What the tab itself lists (V-15): the check log moved to its
                   own page, so its failures made "Události 5" over "Vše (4)". */}
-              <TabCount n={countAttention(systemEvents)} />
-            </TabsTrigger>
-          </TabsList>
-          <RangePicker value={range} onChange={setRange} />
-          {/* Every tab shows data from this moment - the Network, Processes and
+                <TabCount n={countAttention(systemEvents)} />
+              </TabsTrigger>
+            </TabsList>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-3 pb-2 sm:contents">
+            <RangePicker value={range} onChange={setRange} />
+            {/* Every tab shows data from this moment - the Network, Processes and
               Services tabs used to present the last report as "now". */}
-          {asset.lastCheck && (
-            <p className="text-muted-foreground basis-full text-2xs">
-              {t('asset.data_as_of', 'Data z posledního hlášení')}: {timeAgo(asset.lastCheck, t)} (
-              {new Date(asset.lastCheck).toLocaleString(localeFor(lang))})
-            </p>
-          )}
+            {asset.lastCheck && (
+              <p className="text-muted-foreground basis-full text-2xs">
+                {t('asset.data_as_of', 'Data z posledního hlášení')}: {timeAgo(asset.lastCheck, t)} (
+                {new Date(asset.lastCheck).toLocaleString(localeFor(lang))})
+              </p>
+            )}
+          </div>
         </div>
 
         <TabsContent value="overview">
@@ -2242,7 +2269,7 @@ function NetworkTab({
               value={d.wan_link_mbit != null ? `${d.wan_link_mbit} Mbit/s` : null}
             />
             <Row
-              label={t('rsvc.wan_latency', 'Odezva k bráně')}
+              label={t('rsvc.wan_latency', 'Odezva WAN')}
               value={d.wan_latency_ms != null ? `${d.wan_latency_ms} ms` : null}
             />
             {d.mwan3_active_gw != null && <Row label="mwan3" value={String(d.mwan3_active_gw)} />}
@@ -2304,9 +2331,13 @@ function NetworkTab({
             )}
             <Row label={t('net.dns_encryption', 'Šifrování')} value={d.dns_encryption} dash />
             <Row label={t('net.dns_servers', 'Servery')} value={d.dns_servers} dash />
-            <Row label={t('net.dns_queries', 'Dotazy')} value={d.dns_queries} to={history('dns_queries')} />
             <Row
-              label={t('net.dns_cache', 'Cache hit rate')}
+              label={t('net.dns_queries', 'Dotazy od startu dnsmasq')}
+              value={d.dns_queries}
+              to={history('dns_queries')}
+            />
+            <Row
+              label={t('net.dns_cache', 'Cache hit rate od startu')}
               value={dnsTotal > 0 ? `${Math.round((Number(d.dns_cache_hits) / dnsTotal) * 100)} %` : null}
             />
             <Row

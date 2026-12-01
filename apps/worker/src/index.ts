@@ -22,6 +22,8 @@ type Bindings = {
    * Bez něj endpoint neexistuje - jinak by kdokoli mohl zaplavit kanál.
    */
   WATCHDOG_TEST_TOKEN?: string;
+  /** The outside dead man's switch that watches the watchdog (watchdog.ts: pingHealthcheck). Optional. */
+  WATCHDOG_HEALTHCHECK_URL?: string;
 };
 
 const app = new Hono<{ Bindings: Bindings }>();
@@ -270,15 +272,27 @@ const BLOCKED_HOSTNAME_PATTERNS: RegExp[] = [
   /^172\.(1[6-9]|2\d|3[01])\./,
   /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // CGNAT
   /^\[?::1\]?$/,
+  /^\[?::\]?$/, // the unspecified address
   /^\[?f[cd][0-9a-f]{2}:/i, // unique local IPv6
-  /^\[?fe80:/i, // link-local IPv6
+  /^\[?fe[89ab][0-9a-f]:/i, // link-local IPv6, fe80::/10
+  /^\[?ff[0-9a-f]{2}:/i, // IPv6 multicast
+  /^\[?::ffff:/i, // IPv4-mapped IPv6: [::ffff:127.0.0.1] arrives as [::ffff:7f00:1]
+  /^\[?64:ff9b:/i, // NAT64, an IPv4 address in disguise
+  /^(22[4-9]|2[3-5]\d)\./, // IPv4 multicast, reserved and broadcast (224.0.0.0 and up)
 ];
 
 function isBlockedTarget(url: URL): string | null {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     return 'Only http and https URLs can be tested.';
   }
-  const host = url.hostname.toLowerCase();
+  // The scheme's own port only: the playground measures web pages, and any
+  // port turned it into a port scanner run from Cloudflare.
+  if (url.port !== '' && url.port !== '80' && url.port !== '443') {
+    return 'Only the standard ports 80 and 443 can be tested.';
+  }
+  // "localhost." is localhost: a trailing dot is the root of the DNS name,
+  // and it slipped past every pattern below.
+  const host = url.hostname.toLowerCase().replace(/\.+$/, '');
   if (BLOCKED_HOSTNAME_PATTERNS.some((pattern) => pattern.test(host))) {
     return 'Testing private, loopback or link-local addresses is not allowed.';
   }
@@ -488,6 +502,8 @@ app.get('/api/watchdog', async (c) => {
       // Nastavený a funkční nejsou totéž. `null` = nedalo se ověřit.
       alertChannelValid: probe.valid,
       alertChannelDetail: probe.detail,
+      // Whether something outside watches this watchdog; never the URL itself.
+      externalPingConfigured: Boolean(c.env?.WATCHDOG_HEALTHCHECK_URL),
     },
     result.healthy ? 200 : 503
   );
@@ -531,6 +547,7 @@ export default {
       watchdogTick(watchdogDeps(env)).then((result) => {
         console.log(
           `[watchdog] healthy=${result.healthy} latencyMs=${result.latencyMs ?? '-'} alertSent=${result.alertSent}` +
+            ` externalPing=${result.externalPing ?? '-'}` +
             (result.reason ? ` reason=${result.reason}` : '')
         );
       })

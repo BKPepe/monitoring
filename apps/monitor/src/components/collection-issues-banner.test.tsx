@@ -72,6 +72,23 @@ describe('CollectionIssuesBanner', () => {
     expect(screen.queryByText('Agent')).toBeNull();
   });
 
+  it('tells a command stuck in the kernel apart from a collector that ran out of time', () => {
+    // Agent 0.1.15: the stuck one matters to the crash hunt (a held call is
+    // what a router may last report before it goes quiet), so it must not
+    // read as a routine timeout.
+    renderBanner([
+      {
+        type: 'collector_stuck',
+        message: 'Podle posledního hlášení visí na routeru příkaz zaseknutý v jádře: wifi (phy0-ap0).',
+        since: null,
+      },
+      { type: 'collector_timeout', message: 'Agent na routeru nestihl nebo vynechal: df_root.', since: null },
+    ]);
+    expect(screen.getByText('Zaseknutý příkaz')).toBeTruthy();
+    expect(screen.getByText('Nedoběhlý sběr')).toBeTruthy();
+    expect(screen.getByText(/wifi \(phy0-ap0\)/)).toBeTruthy();
+  });
+
   it('still shows a type it does not know, instead of swallowing the row', () => {
     // The server may add a type before the app does; the loud banner is the
     // point, the chip is the extra.

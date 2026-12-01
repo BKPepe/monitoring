@@ -1,6 +1,7 @@
 import { AlertOctagon } from 'lucide-react';
 import { useAdminProbe } from '@/api/use-admin-probe';
 import { ProbeFailedNotice } from '@/components/probe-failed-notice';
+import { AlertStrip } from '@/components/ui/alert-strip';
 import { useLanguage } from '@/context/language-context';
 
 interface Health {
@@ -51,12 +52,17 @@ export function CollectorHealthBanner() {
   const limit = Math.round(health.maxAgeSecs / 60);
 
   return (
-    <div role="alert" className="border-down/60 bg-down/10 space-y-1 rounded-lg border-2 p-4">
-      <p className="text-down flex items-center gap-2 text-sm font-bold">
-        <AlertOctagon className="size-5 shrink-0" />
-        {t('collector.heading', 'Sběr dat neběží')}
-      </p>
-      <p className="text-xs">
+    <AlertStrip
+      tone="down"
+      icon={<AlertOctagon />}
+      title={t('collector.heading', 'Sběr dat neběží')}
+      summary={
+        minutes == null
+          ? t('collector.never_short', 'Cron se nikdy nepřihlásil.')
+          : t('collector.stale_short', { minutes }, `Poslední běh cronu před ${minutes} min.`)
+      }
+    >
+      <p>
         {minutes == null
           ? t('collector.never', 'Cron se nikdy nepřihlásil, takže žádná hodnota na téhle stránce není čerstvá.')
           : t(
@@ -79,6 +85,6 @@ export function CollectorHealthBanner() {
           'Nejčastější příčina: cron úloha na hostingu se přestala spouštět, nebo běh spadl na chybě. Zkontrolujte plánovač a log cronu.'
         )}
       </p>
-    </div>
+    </AlertStrip>
   );
 }

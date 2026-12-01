@@ -1179,7 +1179,7 @@ export function MetricDetailPage() {
               onChange={(e) => setAnnText(e.target.value)}
               maxLength={500}
               placeholder={t('ann.placeholder', 'Co se v tu chvíli stalo (deploy, výměna disku, změna konfigurace…)')}
-              className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+              className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs max-sm:min-h-11 max-sm:text-base"
             />
             {annError && <ErrorState size="inline" message={annError} />}
             <div className="flex gap-2">
@@ -1476,7 +1476,7 @@ function UnitPicker({ value, onChange }: { value: RateUnit; onChange: (u: RateUn
       <select
         value={value}
         onChange={(e) => onChange(e.target.value as RateUnit)}
-        className="rounded-md border border-border bg-background px-2 py-1 text-xs"
+        className="rounded-md border border-border bg-background px-2 py-1 text-xs max-sm:min-h-11 max-sm:text-base"
       >
         {RATE_UNITS.map((u) => (
           <option key={u} value={u}>

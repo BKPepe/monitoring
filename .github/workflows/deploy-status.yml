@@ -292,3 +292,12 @@ jobs:
         run: |
           sleep 5
           php apps/status/tests/run_page_smoke.php
+
+      # The public API's response times, measured on what this run has just
+      # uploaded. The Quality Gate measured them on every push to main while
+      # this upload was still running (R352). A regression is reported and
+      # stops nothing: the thresholds guard an order of magnitude on shared
+      # hosting, not tenths of a second.
+      - name: Výkon API po nasazení
+        run: php apps/status/tests/run_perf_check.php
+        continue-on-error: true

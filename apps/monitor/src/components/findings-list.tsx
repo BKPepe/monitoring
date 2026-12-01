@@ -105,7 +105,13 @@ function FindingRow({
           <p className="min-w-0 text-sm">
             {showDevice && (
               <>
-                <Link to={`/infrastructure/${finding.monitorId}`} className="text-link font-semibold hover:underline">
+                {/* The device in the text colour, a link by its underline on
+                    hover: in the accent red every finding opened with what
+                    read as an error. The accent stays on buttons and "all". */}
+                <Link
+                  to={`/infrastructure/${finding.monitorId}`}
+                  className="text-foreground font-semibold hover:underline"
+                >
                   {finding.monitorName}
                 </Link>
                 {': '}
@@ -262,7 +268,7 @@ export function FindingsList({
         groupByDevice({ ...data, findings }).map(({ device, findings: list }) => (
           <section key={device.monitorId} aria-label={device.monitorName} className="space-y-1">
             <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-              <Link to={`/infrastructure/${device.monitorId}`} className="text-link hover:underline">
+              <Link to={`/infrastructure/${device.monitorId}`} className="text-foreground hover:underline">
                 {device.monitorName}
               </Link>
               <span className="text-muted-foreground text-xs font-normal tabular-nums">({list.length})</span>

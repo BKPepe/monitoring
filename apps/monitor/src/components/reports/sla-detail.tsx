@@ -2,6 +2,8 @@ import { Link } from 'react-router';
 import { ArrowRight, CircleCheck, HelpCircle, History } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { tapArea } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { useLanguage } from '@/context/language-context';
 import { formatDuration, formatNumber } from '@/lib/metric-format';
 import { monitorTypeLabel } from '@/lib/monitor-type';
@@ -100,7 +102,7 @@ export function SlaDetail({ item, days }: { item: MonitorSla; days: number }) {
             <TooltipTrigger asChild className="print:hidden">
               <button
                 type="button"
-                className="text-muted-foreground hover:text-foreground cursor-help print:hidden"
+                className={cn('text-muted-foreground hover:text-foreground cursor-help print:hidden', tapArea)}
                 aria-label={t('reports.percentile_aria', 'Co znamenají percentily odezvy')}
               >
                 <HelpCircle className="size-3.5" />

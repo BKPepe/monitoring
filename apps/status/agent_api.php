@@ -30,6 +30,37 @@ if (!$data || !is_array($data)) {
     exit;
 }
 
+// --- Heartbeat after a refused report (agent 0.1.15) ---
+// The server refused this minute's report whole (a 400 above, or a 413 that
+// never reached PHP), and the agent follows it with a small POST of a fixed
+// shape. It keeps the router alive and says why, nothing more: no metrics
+// row, no status change, no rebuilt details, no alert latch, and no update
+// offer or action in the answer - those ride on accepted reports only. Down
+// the report path below it would pass as a report with every value null,
+// move agent_last_seen and hide the very failure it reports.
+if (isset($data['payload_rejected']) && $data['payload_rejected'] === true && !isset($data['cpu'])) {
+    $hb_agent_key = bk_agent_str($data, 'agent_key', 128) ?? '';
+    if (empty($hb_agent_key)) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'message' => 'Chybí agent_key.']);
+        exit;
+    }
+    $stmt_hb_mon = $pdo->prepare("SELECT id, archived_at, last_details FROM monitors WHERE agent_key = ? LIMIT 1");
+    $stmt_hb_mon->execute([$hb_agent_key]);
+    $hb_row = $stmt_hb_mon->fetch();
+    if (!$hb_row) {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'message' => 'Neplatný agent_key.']);
+        exit;
+    }
+    if (!empty($hb_row['archived_at'])) {
+        bk_agent_refuse_archived();
+    }
+    bk_agent_report_heartbeat($pdo, (int)$hb_row['id'], bk_monitor_details($hb_row), $data);
+    echo json_encode(['success' => true]);
+    exit;
+}
+
 // --- Standalone Remote Action result acknowledgement ---
 // Every agent sends this as a lightweight follow-up POST right after
 // executing an action, separately from the main telemetry (already sent

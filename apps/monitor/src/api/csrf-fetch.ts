@@ -1,5 +1,6 @@
 import { getCsrfToken, setCsrfToken } from './app-api';
 import { requestSessionRecheck } from './session-recheck';
+import { isReauthRequired, requestReauth } from './reauth';
 
 /**
  * Actions whose 401 is an answer about credentials (a wrong password, an
@@ -60,6 +61,18 @@ export function installCsrfFetch(): void {
     }
 
     const res = await origFetch(input as RequestInfo, init);
+    // A sensitive action with a password older than ten minutes (R356): the
+    // dialog asks for it, and the request goes once more. Only the server's
+    // code counts, because a missing CSRF token is a 403 too. A Request
+    // object has spent its body, so only a URL is sent again.
+    if (res.status === 403 && method === 'POST' && url.includes('/api.php') && !(input instanceof Request)) {
+      const body: unknown = await Promise.resolve()
+        .then(() => res.clone().json())
+        .catch(() => null);
+      if (isReauthRequired(body) && (await requestReauth())) {
+        return origFetch(input, init);
+      }
+    }
     // Any api.php call answered 401 while the app thinks someone is signed in:
     // the session expired or was deleted. Ask once who is signed in, so the
     // shell goes to the login instead of rendering anonymous answers (W1-A7).

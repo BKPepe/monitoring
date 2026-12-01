@@ -48,8 +48,8 @@ export function Pill({
       data-slot="pill"
       data-tone={tone}
       className={cn(
-        'inline-flex shrink-0 items-center gap-1.5 rounded-full border font-semibold tracking-[0.08em] whitespace-nowrap uppercase',
-        size === 'sm' ? 'px-1.5 py-px text-3xs' : 'px-2 py-0.5 text-2xs',
+        'inline-flex shrink-0 items-center gap-1.5 rounded-full border font-medium whitespace-nowrap',
+        size === 'sm' ? 'px-1.5 py-px text-2xs' : 'px-2 py-0.5 text-xs',
         TONE[tone],
         className
       )}

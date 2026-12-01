@@ -362,7 +362,7 @@ function UserDialog({
               <select
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
-                className="bg-secondary/60 h-9 w-full rounded-md border border-input px-3 text-sm"
+                className="bg-secondary/60 h-9 w-full rounded-md border border-input px-3 text-sm max-sm:h-11 max-sm:text-base"
               >
                 <option value="user">{t('users.role_user', 'Uživatel')}</option>
                 <option value="admin">{t('users.role_admin', 'Administrátor')}</option>
@@ -503,7 +503,9 @@ function MonitorAccessField({
   };
 
   return (
-    <fieldset className="flex flex-col gap-1.5">
+    // min-w-0: a fieldset is as wide as its widest content by default, so
+    // one long monitor address pushed the whole dialog past a phone's edge.
+    <fieldset className="flex min-w-0 flex-col gap-1.5">
       <legend className="text-muted-foreground mb-1.5 text-xs font-medium">
         {t('users.field_monitors', 'Přístup k monitorům')}
         <span className="ml-1.5 tabular-nums">

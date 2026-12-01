@@ -167,6 +167,35 @@ function bk_api_password_ok(PDO $pdo, array $user, string $password): bool {
 }
 
 /**
+ * A sensitive action (R356) goes on only with a password from the last ten
+ * minutes. Without one the answer is 403 with code reauth_required: /app asks
+ * for the password, sends it to action=reauth and repeats the request. The
+ * code tells it apart from the other 403s (a missing CSRF token, no rights).
+ */
+function bk_require_recent_password(): void {
+    $at = $_SESSION['reauth_at'] ?? null;
+    if (!bk_reauth_fresh(is_int($at) ? $at : null, time())) {
+        bk_api_error(403, 'Potvrďte prosím své heslo.', ['code' => 'reauth_required']);
+    }
+}
+
+/**
+ * The password an inline field sent, or, when it sent none, the window of
+ * bk_require_recent_password(). A typed password is checked as before. Only
+ * the sign-in and action=reauth open the window, the actions that hold the
+ * session open for it.
+ *
+ * @param array{id: int|string, username: string, password_hash: string} $user
+ */
+function bk_api_password_or_window(PDO $pdo, array $user, string $password): bool {
+    if ($password === '') {
+        bk_require_recent_password();
+        return true;
+    }
+    return bk_api_password_ok($pdo, $user, $password);
+}
+
+/**
  * Release the session lock for endpoints that only read from it.
  *
  * config.php calls session_start() on every request and PHP holds an exclusive
@@ -184,7 +213,7 @@ function bk_api_password_ok(PDO $pdo, array $user, string $password): bool {
  * Keeping that list correct is not left to memory - run_session_lock_lint.php
  * re-derives it from the code and fails the build when the two disagree.
  */
-$bk_session_writers = ['login', 'login_2fa', 'oauth_start', 'oauth_link_start', 'oauth_callback', 'logout', 'setup', 'totp_setup', 'totp_confirm'];
+$bk_session_writers = ['login', 'login_2fa', 'oauth_start', 'oauth_link_start', 'oauth_callback', 'logout', 'setup', 'totp_setup', 'totp_confirm', 'reauth'];
 if (!in_array($action, $bk_session_writers, true) && session_status() === PHP_SESSION_ACTIVE) {
     session_write_close();
 }
@@ -206,7 +235,7 @@ $bk_post_only_actions = [
     'clear_monitor_history', 'redetect_location',
     'generate_metrics_token', 'incident_action', 'create_incident',
     'save_preset', 'delete_preset',
-    'update_profile', 'oauth_link_start', 'oauth_unlink', 'totp_setup', 'totp_confirm', 'totp_disable', 'totp_recovery_regenerate',
+    'update_profile', 'reauth', 'oauth_link_start', 'oauth_unlink', 'totp_setup', 'totp_confirm', 'totp_disable', 'totp_recovery_regenerate',
     'save_status_page', 'delete_status_page', 'send_digest', 'save_subscriptions',
     'save_annotation', 'delete_annotation', 'save_user', 'delete_user',
     'router_recommendation_mute', 'wan_settings_save',
@@ -441,6 +470,25 @@ if ($action === 'oauth_start') {
 // A linked provider signs in without the password, so a link outlives the
 // session that made it: a stolen session could otherwise add its own provider
 // account and keep coming back. Unlinking asks for the password for the same reason.
+// The password again, for the sensitive actions of the next ten minutes
+// (R356). A wrong one counts against the login lockout like any other.
+if ($action === 'reauth') {
+    bk_require_login();
+    $ra_input = json_decode(file_get_contents('php://input'), true) ?: [];
+    try {
+        $stmt_ra = $pdo->prepare("SELECT id, username, password_hash FROM users WHERE id = ? LIMIT 1");
+        $stmt_ra->execute([(int)$_SESSION['admin_id']]);
+        $ra_me = $stmt_ra->fetch();
+    } catch (Throwable $e) {
+        bk_api_fail('reauth', 500, $e, 'Heslo se nepodařilo ověřit.');
+    }
+    if ($ra_me === false || !bk_api_password_ok($pdo, $ra_me, (string)($ra_input['password'] ?? ''))) {
+        bk_api_error(400, 'Nesprávné heslo.');
+    }
+    bk_reauth_mark();
+    bk_api_json(['success' => true]);
+}
+
 if ($action === 'oauth_link_start') {
     bk_require_login();
     $ol_input = json_decode(file_get_contents('php://input'), true) ?: [];
@@ -453,7 +501,7 @@ if ($action === 'oauth_link_start') {
     } catch (Throwable $e) {
         bk_api_fail('oauth_link_start', 500, $e, 'Propojení se nepodařilo zahájit.');
     }
-    if ($ol_me === false || !bk_api_password_ok($pdo, $ol_me, (string)($ol_input['password'] ?? ''))) {
+    if ($ol_me === false || !bk_api_password_or_window($pdo, $ol_me, (string)($ol_input['password'] ?? ''))) {
         bk_api_error(400, 'Nesprávné heslo - účet se nepropojí.');
     }
     bk_api_json(['url' => bk_oauth_authorize_url($ol_provider, $ol_uid) ?? bk_oauth_problem_url('unavailable', $ol_provider, true)]);
@@ -1331,7 +1379,12 @@ if ($action === 'discovered_services') {
                 $svc_proc = isset($svc['process']) && $svc['process'] !== '' ? (string)$svc['process'] : null;
                 $cron_checkable_types = ['web', 'port', 'minecraft', 'teamspeak', 'discord'];
                 $svc_type_lc = strtolower((string)($svc['type'] ?? 'web'));
+                // A VPN listens on UDP - WireGuard always, OpenVPN by default -
+                // which the hosting's port check (a TCP connect) cannot reach:
+                // only the agent can check it (R106 made both detectable).
+                $udp_only_types = ['wireguard', 'vpn'];
                 $active_possible = $import_blocked === null
+                    && !in_array($svc_type_lc, $udp_only_types, true)
                     && (in_array($svc_type_lc, $cron_checkable_types, true) || ($port !== null && $port > 0));
 
                 $import_mode = 'active';
@@ -1544,8 +1597,8 @@ if ($action === 'upload_logo') {
     exit;
 }
 
-// 2b2e. Public appearance config for the React app - the same data index.php
-// already renders publicly (title, logo, custom menu links).
+// 2b2e. Public appearance config for the React app - data the public page
+// shows anyway (title, logo, custom menu links).
 if ($action === 'ui_config') {
     $links_raw = json_decode(get_setting('custom_nav_links'), true);
     $links = [];
@@ -1565,6 +1618,9 @@ if ($action === 'ui_config') {
         // For the public page footer - the © line links to the main portal,
         // same as the legacy footer.
         'portalUrl' => trim((string)get_setting('portal_url')),
+        // The accent of buttons and highlights in /app and on the public page,
+        // null for the design's own (R119). /app fits it to each theme.
+        'accentColor' => bk_accent_color((string)get_setting('custom_color_theme', '')),
     ], JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -1866,17 +1922,8 @@ if ($action === 'clear_monitor_history') {
             bk_api_error(400, 'Pro potvrzení opište přesný název monitoru.');
         }
 
+        bk_clear_monitor_history($pdo, $ch_id);
         bk_audit_log($pdo, 'monitor_history_cleared', (string)$ch_name, 'monitor', $ch_id);
-        $pdo->prepare("DELETE FROM monitor_logs WHERE monitor_id = ?")->execute([$ch_id]);
-        $pdo->prepare("DELETE FROM vps_metrics WHERE monitor_id = ?")->execute([$ch_id]);
-        $pdo->prepare("DELETE FROM metrics_daily WHERE monitor_id = ?")->execute([$ch_id]);
-        // The state goes with it: keeping "up" next to an empty history would
-        // claim a measurement that no longer exists.
-        $pdo->prepare("
-            UPDATE monitors
-            SET status = 'unknown', last_checked = NULL, last_status_change = NULL, last_details = NULL
-            WHERE id = ?
-        ")->execute([$ch_id]);
 
         echo json_encode(['success' => true, 'message' => 'Historie monitoru byla smazána.'], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
@@ -2488,6 +2535,18 @@ if ($action === 'save_settings') {
         }
     }
 
+    // A sensitive key that really changes asks for the password before
+    // anything is written (R356).
+    $bk_sensitive = bk_settings_sensitive_keys();
+    $bk_current = [];
+    foreach ($bk_sensitive as $bk_key) {
+        $bk_current[$bk_key] = (string)get_setting($bk_key, '');
+    }
+    $bk_env_locked = array_values(array_filter($bk_sensitive, 'is_setting_env_defined'));
+    if (bk_settings_sensitive_changes($input['settings'], $bk_current, $bk_sensitive, $secret_keys, $bk_env_locked) !== []) {
+        bk_require_recent_password();
+    }
+
     try {
         $pdo->beginTransaction();
         // Not bk_setting_set(): after a rollback the snapshot would hold values
@@ -2530,6 +2589,7 @@ if ($action === 'save_settings') {
 // 2b5. Generate and activate the Prometheus token (admin-only)
 if ($action === 'generate_metrics_token') {
     bk_require_admin();
+    bk_require_recent_password();
 
     try {
         $new_token = bin2hex(random_bytes(16));
@@ -3559,6 +3619,9 @@ if ($action === 'badge') {
     $bdg_colors = ['up' => '#3fb950', 'down' => '#f85149', 'warning' => '#d29922', 'maintenance' => '#d29922', 'unknown' => '#8b949e'];
 
     $bdg_mid = (int)($_GET['monitor_id'] ?? 0);
+    // The fleet badge counts only public monitors; a monitor's badge is
+    // public when the monitor is (set below).
+    $bdg_public = true;
     try {
         if ($bdg_mid > 0) {
             $stmt_bdg = $pdo->prepare("SELECT name, status, maintenance, last_checked FROM monitors WHERE id = ? AND archived_at IS NULL LIMIT 1");
@@ -3567,7 +3630,8 @@ if ($action === 'badge') {
             // A monitor off the public page (W1-G3) answers like a missing one
             // to anyone who may not see it: the badge prints its name, and ids
             // are easy to count through.
-            $bdg_allowed = in_array($bdg_mid, bk_public_monitor_ids($pdo), true)
+            $bdg_public = in_array($bdg_mid, bk_public_monitor_ids($pdo), true);
+            $bdg_allowed = $bdg_public
                 || (!empty($_SESSION['admin_logged_in']) && bk_can_view_monitor($pdo, $bdg_mid));
             if (!$bdg_row || !$bdg_allowed) {
                 bk_api_error(404, 'Monitor nenalezen.');
@@ -3638,7 +3702,15 @@ if ($action === 'badge') {
     header('Content-Type: image/svg+xml; charset=utf-8');
     // Short cache: a badge on a foreign site must not hammer the DB on every
     // view, but must not claim "online" about a dead server for an hour either.
-    header('Cache-Control: public, max-age=60');
+    // A monitor off the public page is drawn only for a signed-in viewer:
+    // `public` let a shared proxy or CDN keep that badge and hand it to
+    // anyone.
+    if ($bdg_public) {
+        header('Cache-Control: public, max-age=60');
+    } else {
+        header('Cache-Control: private, max-age=60');
+        header('Vary: Cookie');
+    }
     echo <<<SVG
 <svg xmlns="http://www.w3.org/2000/svg" width="{$bdg_w}" height="20" role="img" aria-label="{$bdg_label_x}: {$bdg_value_x}">
   <linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient>
@@ -3683,16 +3755,18 @@ if ($action === 'incidents') {
         // No inner catch any more: a failed read here used to leave the list
         // empty, and the page said "no outages" during one. Every query of
         // this action now fails the whole answer (the outer catch -> 500).
+        // The newest down row of each down monitor, looked up once per
+        // monitor. The subquery used to sit in the WHERE of a scan over every
+        // log row of the down monitors, so it ran once per row - 60 s on 26k
+        // demo rows; MAX(id) over (monitor_id, status) reads only the down rows.
         $stmt_logs = $pdo->prepare("
             SELECT l.id, l.monitor_id, l.checked_at, l.error_message,
                    m.name as monitor_name, m.target, m.type, m.last_status_change
-            FROM monitor_logs l
-            JOIN monitors m ON l.monitor_id = m.id
+            FROM monitors m
+            JOIN monitor_logs l ON l.id = (SELECT MAX(l2.id) FROM monitor_logs l2
+                                           WHERE l2.monitor_id = m.id AND l2.status = 'down'
+                                             AND (l2.source IS NULL OR l2.source <> 'probe'))
             WHERE m.status = 'down' AND {$inc_scope}
-              AND l.id = (SELECT l2.id FROM monitor_logs l2
-                          WHERE l2.monitor_id = l.monitor_id AND l2.status = 'down'
-                            AND (l2.source IS NULL OR l2.source <> 'probe')
-                          ORDER BY l2.id DESC LIMIT 1)
             ORDER BY l.id DESC
         ");
         $stmt_logs->execute($inc_scope_params);
@@ -4269,7 +4343,7 @@ if ($action === 'my_profile' || $action === 'update_profile' || $action === 'oau
         if ($action === 'oauth_unlink') {
             // Odpojeni chce heslo - ukradena session nesmi tise odpojit
             // prihlasovani a prevzit ucet pres OAuth provider.
-            if (!bk_api_password_ok($pdo, $mp_me, (string)($mp_input['password'] ?? ''))) {
+            if (!bk_api_password_or_window($pdo, $mp_me, (string)($mp_input['password'] ?? ''))) {
                 bk_api_error(400, 'Nesprávné heslo - účet zůstává propojený.');
             }
             $pdo->prepare("UPDATE users SET oauth_provider = NULL, oauth_id = NULL WHERE id = ?")->execute([$mp_uid]);
@@ -4287,7 +4361,7 @@ if ($action === 'my_profile' || $action === 'update_profile' || $action === 'oau
         // the account: it asks for the same proof as a new password. A stolen
         // session has the session and nothing else.
         $mp_email_changed = $mp_email !== (string)($mp_me['email'] ?? '');
-        if ($mp_email_changed && !bk_api_password_ok($pdo, $mp_me, (string)($mp_input['oldPassword'] ?? ''))) {
+        if ($mp_email_changed && !bk_api_password_or_window($pdo, $mp_me, (string)($mp_input['oldPassword'] ?? ''))) {
             bk_api_error(400, 'Změna e-mailu vyžaduje stávající heslo. Změna neproběhla.');
         }
         $mp_phone = trim((string)($mp_input['phone'] ?? ''));
@@ -4406,7 +4480,7 @@ if ($action === 'totp_setup' || $action === 'totp_confirm' || $action === 'totp_
             if ($totp_pending === '') {
                 bk_api_error(400, '2FA nastavení vypršelo, začněte prosím znovu.');
             }
-            if (!bk_api_password_ok($pdo, $totp_me, (string)($totp_input['password'] ?? ''))) {
+            if (!bk_api_password_or_window($pdo, $totp_me, (string)($totp_input['password'] ?? ''))) {
                 bk_api_error(400, 'Nesprávné heslo - 2FA zůstává vypnuté.');
             }
             if (!bk_totp_verify_code($totp_pending, $totp_code)) {
@@ -4430,7 +4504,7 @@ if ($action === 'totp_setup' || $action === 'totp_confirm' || $action === 'totp_
             if (empty($totp_me['totp_enabled'])) {
                 bk_api_error(400, 'Záložní kódy mají smysl jen se zapnutým 2FA.');
             }
-            if (!bk_api_password_ok($pdo, $totp_me, (string)($totp_input['password'] ?? ''))) {
+            if (!bk_api_password_or_window($pdo, $totp_me, (string)($totp_input['password'] ?? ''))) {
                 bk_api_error(400, 'Nesprávné heslo - kódy zůstávají beze změny.');
             }
             $totp_recovery = bk_totp_generate_recovery_codes($pdo, $totp_uid);
@@ -4441,7 +4515,7 @@ if ($action === 'totp_setup' || $action === 'totp_confirm' || $action === 'totp_
 
         // totp_disable: vypnuti chce aktualni heslo - ukradena session bez
         // znalosti hesla 2FA tise nevypne.
-        if (!bk_api_password_ok($pdo, $totp_me, (string)($totp_input['password'] ?? ''))) {
+        if (!bk_api_password_or_window($pdo, $totp_me, (string)($totp_input['password'] ?? ''))) {
             bk_api_error(400, 'Nesprávné heslo - 2FA zůstává zapnuté.');
         }
         $stmt_t = $pdo->prepare("UPDATE users SET totp_secret = NULL, totp_enabled = 0 WHERE id = ?");
@@ -4683,6 +4757,9 @@ if ($action === 'regions') {
             FROM monitor_logs
             WHERE checked_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
               AND status IN ('up', 'down', 'warning')
+              -- An agent's own report and a heartbeat's ping are no checks
+              -- made from a place: the public map listed them as two (R253).
+              AND COALESCE(checked_from, '') NOT IN ('Agent', 'Heartbeat')
               AND {$rg_scope}
             GROUP BY checked_from
             ORDER BY checks DESC
@@ -6374,6 +6451,9 @@ if ($action === 'save_subscriptions') {
 // and the UI reported "saved" while nothing happened at all. Same logic as the admin.php handlers.
 if ($action === 'save_user' || $action === 'delete_user') {
     bk_require_admin();
+    // Any account's e-mail, password and role, the admin's own included: the
+    // proof R337 asks of the profile, asked here too (R356).
+    bk_require_recent_password();
     $su_input = json_decode(file_get_contents('php://input'), true) ?: [];
 
     if ($action === 'delete_user') {
@@ -6564,109 +6644,6 @@ if ($action === 'users') {
     } catch (Throwable $e) {
         bk_api_fail('users_unavailable', 500, $e, 'Seznam uživatelů se nepodařilo načíst.');
     }
-    exit;
-}
-
-// 4. Historie metrik pro grafy
-if ($action === 'metrics_history') {
-    $monitor_id = (int)($_GET['monitor_id'] ?? 0);
-    $period = $_GET['period'] ?? '24h';
-    // One monitor for the users it belongs to; monitor_id=0 averages every
-    // agent in the fleet, which only an admin may see.
-    if ($monitor_id > 0) {
-        bk_require_monitor_view($pdo, $monitor_id);
-    } else {
-        bk_require_login();
-        bk_require_admin();
-    }
-
-    $result = [
-        'labels' => [], 'cpu' => [], 'ram' => [], 'hdd' => [], 'net' => [],
-        'cpu_avg' => 0, 'cpu_max' => 0, 'ram_avg' => 0, 'ram_max' => 0, 'hdd_avg' => 0, 'hdd_max' => 0, 'net_avg' => 0, 'net_max' => 0,
-    ];
-
-    try {
-        if ($period === '7d') {
-            $stmt = $pdo->prepare("
-                SELECT DATE_FORMAT(MIN(checked_at), '%d.%m. %H:00') AS label,
-                       AVG(cpu_usage) AS cpu, MAX(cpu_usage) AS cpu_peak,
-                       AVG(ram_usage) AS ram, MAX(ram_usage) AS ram_peak,
-                       AVG(hdd_usage) AS hdd, MAX(hdd_usage) AS hdd_peak,
-                       AVG(net_usage) AS net, MAX(net_usage) AS net_peak
-                FROM vps_metrics
-                WHERE (monitor_id = ? OR ? = 0) AND checked_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
-                GROUP BY DATE_FORMAT(checked_at, '%Y-%m-%d %H')
-                ORDER BY MIN(checked_at) ASC
-            ");
-            $stmt->execute([$monitor_id, $monitor_id]);
-        } elseif ($period === '30d') {
-            $stmt = $pdo->prepare("
-                SELECT DATE_FORMAT(MIN(checked_at), '%d.%m.') AS label,
-                       AVG(cpu_usage) AS cpu, MAX(cpu_usage) AS cpu_peak,
-                       AVG(ram_usage) AS ram, MAX(ram_usage) AS ram_peak,
-                       AVG(hdd_usage) AS hdd, MAX(hdd_usage) AS hdd_peak,
-                       AVG(net_usage) AS net, MAX(net_usage) AS net_peak
-                FROM vps_metrics
-                WHERE (monitor_id = ? OR ? = 0) AND checked_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
-                GROUP BY DATE(checked_at)
-                ORDER BY MIN(checked_at) ASC
-            ");
-            $stmt->execute([$monitor_id, $monitor_id]);
-        } else {
-            $stmt = $pdo->prepare("
-                SELECT DATE_FORMAT(checked_at, '%H:%i') AS label,
-                       cpu_usage AS cpu, cpu_usage AS cpu_peak,
-                       ram_usage AS ram, ram_usage AS ram_peak,
-                       hdd_usage AS hdd, hdd_usage AS hdd_peak,
-                       net_usage AS net, net_usage AS net_peak
-                FROM vps_metrics
-                WHERE (monitor_id = ? OR ? = 0) AND checked_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
-                ORDER BY checked_at ASC
-            ");
-            $stmt->execute([$monitor_id, $monitor_id]);
-        }
-        $rows = $stmt->fetchAll();
-
-        // No rows = no chart. A synthetic sine series used to be generated here
-        // "for a natural look" - invented data passed off as measurements.
-        // An empty array lets the frontend say "no data", which is the truth.
-        $peaks = ['cpu' => [], 'ram' => [], 'hdd' => [], 'net' => []];
-        foreach ($rows as $r) {
-            $result['labels'][] = $r['label'];
-            // A NULL metric (e.g. cpuusage without CloudLinux) stays NULL -
-            // the chart shows a gap, not a false zero.
-            $result['cpu'][] = $r['cpu'] !== null ? round((float)$r['cpu'], 1) : null;
-            $result['ram'][] = $r['ram'] !== null ? round((float)$r['ram'], 1) : null;
-            $result['hdd'][] = $r['hdd'] !== null ? round((float)$r['hdd'], 1) : null;
-            $result['net'][] = $r['net'] !== null ? round((float)$r['net'], 1) : null;
-            foreach ($peaks as $mk => $list) {
-                if ($r["{$mk}_peak"] !== null) {
-                    $peaks[$mk][] = round((float)$r["{$mk}_peak"], 1);
-                }
-            }
-        }
-
-        // Averages/maxima only from actually measured values; without a single
-        // value it stays null and the frontend prints a dash instead of a zero.
-        // The maximum is the highest single reading. Over 7 and 30 days the
-        // points are hourly or daily averages, and their maximum hid a minute
-        // at 100 % behind "13 %".
-        foreach (['cpu', 'ram', 'hdd', 'net'] as $mk) {
-            $valid = array_filter($result[$mk], fn($v) => $v !== null);
-            if (!empty($valid)) {
-                $result["{$mk}_avg"] = round(array_sum($valid) / count($valid), 1);
-                $result["{$mk}_max"] = $peaks[$mk] !== [] ? max($peaks[$mk]) : max($valid);
-            } else {
-                $result["{$mk}_avg"] = null;
-                $result["{$mk}_max"] = null;
-            }
-        }
-    } catch (Throwable $e) {
-        // The zero averages of the empty $result above went out as measurements.
-        bk_api_fail('metrics_history_unavailable', 500, $e, 'Historii metrik se nepodařilo načíst.');
-    }
-
-    echo json_encode($result, JSON_UNESCAPED_UNICODE);
     exit;
 }
 
@@ -7710,6 +7687,9 @@ if ($action === 'setup') {
         $_SESSION['admin_id'] = $new_user_id;
         $_SESSION['admin_username'] = $su_username;
         $_SESSION['admin_role'] = 'admin';
+        // The password was typed a moment ago, and the wizard goes on to the
+        // settings (R356).
+        bk_reauth_mark();
 
         bk_audit_log($pdo, 'setup_completed', $su_username, 'user', $new_user_id, $new_user_id, $su_username);
         // The CSRF token a login hands out. Without it the session had none, so
@@ -7720,77 +7700,6 @@ if ($action === 'setup') {
     } catch (PDOException $e) {
         error_log('[api] setup selhal: ' . $e->getMessage());
         bk_api_error(500, 'Účet se nepodařilo založit.');
-    }
-    exit;
-}
-
-/**
- * Export historie kontrol jednoho monitoru do CSV.
- *
- * The "Export CSV" button on the monitor detail pointed at this action, but
- * it never existed - the visitor downloaded the default JSON service
- * overview with a 200 instead of a table and had no way to see the failure.
- *
- * Error texts go only to the logged-in: the monitor page is public and error
- * messages can carry internal server names that are not visible on it.
- */
-if ($action === 'export_csv') {
-    $csv_monitor_id = (int)($_GET['monitor_id'] ?? 0);
-    $csv_days = max(1, min(366, (int)($_GET['days'] ?? 30)));
-    bk_require_monitor_view($pdo, $csv_monitor_id);
-    $csv_is_admin = !empty($_SESSION['admin_logged_in']);
-
-    try {
-        $stmt_mon = $pdo->prepare("SELECT id, name FROM monitors WHERE id = ? LIMIT 1");
-        $stmt_mon->execute([$csv_monitor_id]);
-        $csv_monitor = $stmt_mon->fetch();
-
-        if (!$csv_monitor) {
-            bk_api_error(404, 'Monitor nenalezen.');
-        }
-
-        $stmt_logs = $pdo->prepare("
-            SELECT checked_at, status, response_time, checked_from, error_message
-            FROM monitor_logs
-            WHERE monitor_id = ? AND checked_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
-            ORDER BY id DESC
-        ");
-        $stmt_logs->execute([$csv_monitor_id, $csv_days]);
-
-        // The JSON header is set at the top of the file; for a download it must
-        // be overridden, or the browser displays the file instead of saving it.
-        header('Content-Type: text/csv; charset=utf-8');
-        header('Content-Disposition: attachment; filename="monitor-' . $csv_monitor_id . '-' . date('Y-m-d') . '.csv"');
-        header('Cache-Control: no-store');
-
-        $out = fopen('php://output', 'w');
-        // BOM so Excel recognises UTF-8 and does not scramble the diacritics in names.
-        fwrite($out, "\xEF\xBB\xBF");
-
-        $header = ['Čas kontroly', 'Stav', 'Odezva (ms)', 'Měřeno z'];
-        if ($csv_is_admin) {
-            $header[] = 'Chybová hláška';
-        }
-        fputcsv($out, $header);
-
-        foreach ($stmt_logs->fetchAll() as $log) {
-            $row = [
-                $log['checked_at'],
-                $log['status'],
-                // An unmeasured response stays empty, not zero - a zero would read
-                // as a lightning-fast answer in the table. Older rows store 0 for it.
-                (int)$log['response_time'] > 0 ? (int)$log['response_time'] : '',
-                $log['checked_from'] ?? '',
-            ];
-            if ($csv_is_admin) {
-                $row[] = $log['error_message'] ?? '';
-            }
-            fputcsv($out, $row);
-        }
-        fclose($out);
-    } catch (PDOException $e) {
-        error_log('[api] export_csv selhal: ' . $e->getMessage());
-        bk_api_error(500, 'Export se nepodařilo sestavit.');
     }
     exit;
 }

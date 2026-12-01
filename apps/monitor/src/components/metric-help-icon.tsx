@@ -2,6 +2,8 @@ import { HelpCircle } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useLanguage } from '@/context/language-context';
 import { metricHelp } from '@/lib/metric-help';
+import { tapArea } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 
 /**
  * The question mark next to a metric that on hover says what is measured, how and from where.
@@ -26,7 +28,10 @@ export function MetricHelpIcon({ metric, className }: { metric: string; classNam
           type="button"
           // The help must be reachable from the keyboard too, not just the mouse.
           aria-label={t('help.aria', { metric }, `Co znamená ${metric}`)}
-          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex align-middle transition-colors focus-visible:ring-2 focus-visible:outline-none"
+          className={cn(
+            'text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex align-middle transition-colors focus-visible:ring-2 focus-visible:outline-none',
+            tapArea
+          )}
         >
           <HelpCircle className={className ?? 'size-3.5'} />
         </button>

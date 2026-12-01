@@ -5,7 +5,7 @@ import { LanguageProvider } from '@/context/language-context';
 import DashboardTraffic from './dashboard-traffic';
 
 /**
- * "Odezva k bráně" sat next to "Aktuální" without its freshness check: a
+ * "Odezva WAN" sat next to "Aktuální" without its freshness check: a
  * router silent for hours still showed its last gateway echo as now (R66).
  */
 vi.mock('@/components/charts/metric-chart', () => ({ MetricChart: () => null }));
@@ -35,7 +35,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('Odezva k bráně jen z čerstvého měření (R66)', () => {
+describe('Odezva WAN jen z čerstvého měření (R66)', () => {
   it('čerstvý provoz: odezva se ukáže', async () => {
     renderWith(0);
     expect(await screen.findByText('12')).toBeTruthy();

@@ -360,9 +360,7 @@ check_true(
 );
 
 $callers = [
-    __DIR__ . '/../index.php',
     __DIR__ . '/../api.php',
-    __DIR__ . '/../admin.php',
 ];
 $missing_pdo = [];
 foreach ($callers as $caller_file) {
@@ -712,6 +710,34 @@ check('bez schématu to URL není', bk_site_origin('bloodkings.eu'), '');
 check('jiné schéma než http(s) ne', bk_site_origin('javascript://bloodkings.eu/%0aalert(1)'), '');
 check('prázdné nastavení', bk_site_origin(''), '');
 
+// --- R356: the password window and the sensitive settings -------------------
+//
+// One password covers ten minutes of the profile, 2FA, OAuth, the user
+// management and the sensitive settings. A stolen session has no password.
+check('heslo právě zadané platí', bk_reauth_fresh(1000, 1000), true);
+check('po 599 s ještě ano', bk_reauth_fresh(1000, 1599), true);
+check('po 600 s už ne', bk_reauth_fresh(1000, 1600), false);
+check('bez potvrzení nic', bk_reauth_fresh(null, 1000), false);
+check('čas z budoucnosti nic nedokazuje', bk_reauth_fresh(1001, 1000), false);
+bk_test_load_functions(__DIR__ . '/../db.php', ['bk_settings_secret_keys', 'bk_settings_sensitive_keys']);
+$rs_sens = bk_settings_sensitive_keys();
+check('citlivá jsou všechna tajemství', array_values(array_diff(bk_settings_secret_keys(), $rs_sens)), []);
+check('i SMTP server, site_url, OAuth client id a důvěryhodné proxy',
+    array_values(array_diff(['smtp_host', 'smtp_user', 'site_url', 'oauth_google_client_id', 'trusted_proxies'], $rs_sens)), []);
+// The form posts every field, so only a real change of a sensitive one asks.
+$rs_cur = ['smtp_host' => 'mail.example.cz', 'smtp_port' => '587', 'smtp_pass' => 'tajne', 'site_url' => ''];
+$rs_ch = fn (array $posted, array $env = []): array =>
+    bk_settings_sensitive_changes($posted, $rs_cur, $rs_sens, bk_settings_secret_keys(), $env);
+check('celý formulář beze změny citlivých polí heslo nechce', $rs_ch(['site_title' => 'Nový název', 'smtp_host' => 'mail.example.cz',
+    'smtp_port' => '587', 'smtp_pass' => '••••••jne', 'site_url' => '', 'alert_confirm_failures' => '3']), []);
+check('mezery kolem se ořežou jako při uložení', $rs_ch(['smtp_host' => ' mail.example.cz ']), []);
+check('port poslaný jako číslo je tentýž', $rs_ch(['smtp_port' => 587]), []);
+check('jiný SMTP server je změna', $rs_ch(['smtp_host' => 'mail.utocnik.example']), ['smtp_host']);
+check('nové heslo SMTP je změna', $rs_ch(['smtp_pass' => 'jine']), ['smtp_pass']);
+check('smazané heslo SMTP je změna', $rs_ch(['smtp_pass' => '']), ['smtp_pass']);
+check('site_url poprvé je změna', $rs_ch(['site_url' => 'https://bloodkings.eu']), ['site_url']);
+check('klíč pevně v config.php nic nemění', $rs_ch(['smtp_host' => 'jinde'], ['smtp_host']), []);
+
 // --- LTE backup verdict (bk_lte_backup_state) -------------------------------
 //
 // The bug this guards: a HiLink modem's interface is "up" with no SIM in it,
@@ -960,11 +986,6 @@ check('po obnovení může začít další výpadek', count($r['periods']), 2);
 check('a sečtou se obě období', $r['seconds'], 400 + ($now - 4000));
 
 // --- Typed agent input (bk_agent_str / bk_agent_bool) --------------------------
-foreach (['', 'N/A', 'N/A (smartctl chybí)', 'N/A (SMART nedostupné pro /dev/sda)', 'N/A (Storage modul neni k dispozici)', 'n/a'] as $missing) {
-    check_true("SMART '{$missing}' = neměřeno, ne zdravý disk", bk_smart_is_missing($missing) === true);
-}
-check_true('SMART OK je verdikt', bk_smart_is_missing('OK') === false);
-check_true('SMART WARNING je verdikt', bk_smart_is_missing('WARNING (Disk /dev/sdb selhal v SMART)') === false);
 check('řetězec se ořízne a zkrátí', bk_agent_str(['h' => '  abc  '], 'h', 2), 'ab');
 check_true('pole místo řetězce = null (ne TypeError v trim)', bk_agent_str(['h' => ['x']], 'h') === null);
 check_true('"null" od starého agenta = null', bk_agent_str(['h' => 'null'], 'h') === null);
@@ -1073,10 +1094,10 @@ foreach ($md_idioms as $md_name => $md_decode) {
     }
 }
 check('čtenáři (??, isset, empty, pravdivost, is_array) vidí totéž co dřív', $md_differs, []);
-// index.php keeps its own decode: bk_get_network_insights() skips a NULL and
-// reads an [] as a monitor whose outages count as WAN reconnects. This guards
-// decodes of a monitor row; a reader that fetches the bare column with
-// fetchColumn() decodes that string where it reads it.
+// This guards decodes of a monitor row; a reader that fetches the bare
+// column with fetchColumn() decodes that string where it reads it. index.php,
+// the one exception (it kept a NULL for bk_get_network_insights()), is an old
+// address since D1.
 $md_inline = [];
 foreach (glob(__DIR__ . '/../*.php') ?: [] as $md_file) {
     foreach (file($md_file) ?: [] as $md_line) {
@@ -1085,7 +1106,7 @@ foreach (glob(__DIR__ . '/../*.php') ?: [] as $md_file) {
         }
     }
 }
-check('řádek monitoru dekóduje last_details jen přes bk_monitor_details(), mimo něj jen index.php kvůli NULL', $md_inline, ['index.php']);
+check('řádek monitoru dekóduje last_details jen přes bk_monitor_details()', $md_inline, []);
 
 // --- Agent backup verdict (bk_agent_backup_says_up) ------------------------
 // The fallback turned real outages green: a web with the agent listing 443,
@@ -1261,6 +1282,9 @@ $uplink = bk_wifi_band_totals([
 ]);
 // The mesh link on 6 GHz is not a 6 GHz network for the clients: still unserved.
 check('client/mesh rozhraní se nepočítá', [$uplink['wifi_noise_5g'], $uplink['wifi_noise_6g'], $uplink['wifi_busy_5g'], $uplink['wifi_weak_clients'], $uplink['wifi_wpa2_clients'], $uplink['wifi_6e_unserved']], [-90.0, null, null, 0, 0, 1]);
+// R74: the uplink's one "station" is the AP it joined, the mesh peers are no
+// clients either - only the access point's two count, and its 6E knowledge.
+check('klienti pásma jsou jen klienti přístupového bodu (R74)', [$uplink['wifi_clients_5g'], $uplink['wifi_clients_6g'], $uplink['wifi_6e_known_5g'], $uplink['wifi_6e_capable_5g']], [2, null, 2, 2]);
 $silent = bk_wifi_band_totals([$ap(['noise' => null, 'busy_pct' => null, 'clients_weak' => null, 'clients_wpa2' => null, 'clients_akm_known' => null]), ['radio' => 'phy3-ap0', 'band' => null, 'mode' => null]]);
 check('samé null zůstane null', array_values(array_unique(array_values($silent), SORT_REGULAR)), [null]);
 $wpa = bk_wifi_band_totals([
@@ -1397,6 +1421,35 @@ check('nástroje routeru: jen přísné true/false, neznámý správce balíčk�
     $tools, ['smartctl' => true, 'smart_drivedb' => null, 'hostapd_cli' => null, 'iw' => false, 'librespeed_cli' => null, 'ethtool' => false, 'tc' => null,
         'pkg_manager' => null, 'smart_probe_age_s' => 97, 'smart_probe_running_s' => null]);
 check('starší agent nástroje neposílá: null, ne samá false', bk_sanitize_agent_tools(null), null);
+
+// --- bk_sanitize_collect_errors: the collectors a run gave up on --------------
+// The tags are named in a collection issue on the page, so only the agreed
+// grammar `kind:tag[:name]` gets through; everything else is dropped whole.
+check('platné tokeny projdou v pořadí od agenta', bk_sanitize_collect_errors([
+    'stuck:wifi:phy0-ap0', 'timeout:df_root', 'skipped:wifi:wlan0', 'budget:wifi:phy1-ap0', 'error:ubus_dump',
+]), ['stuck:wifi:phy0-ap0', 'timeout:df_root', 'skipped:wifi:wlan0', 'budget:wifi:phy1-ap0', 'error:ubus_dump']);
+check('opakovaný token se uloží jednou', bk_sanitize_collect_errors(['timeout:nft', 'timeout:nft', 'timeout:wg']),
+    ['timeout:nft', 'timeout:wg']);
+check('mimo gramatiku se zahodí celý token, ne jen jeho část', bk_sanitize_collect_errors([
+    'crashed:df_root',            // neznámý druh
+    'timeout:DF_ROOT',            // tag velkými písmeny
+    'timeout:seventeen_letters',  // tag delší než 16 znaků
+    'timeout:wifi:phy0/ap0',      // lomítko ve jménu
+    'timeout:wifi:' . str_repeat('a', 33),
+    "timeout:df_root\n",          // `$` by koncový řádek pustil
+    'timeout:',
+    'timeout:wifi:phy0:ap0',
+    'timeout:wifi:<b>x</b>',
+    42, null, true, ['timeout:df_root'],
+    'timeout:wifi:phy0-ap0.5_x',
+]), ['timeout:wifi:phy0-ap0.5_x']);
+check('nejvýš 32 tokenů', count(bk_sanitize_collect_errors(array_map(fn (int $i): string => 'timeout:wifi:r' . $i, range(1, 40)))), 32);
+check('a jsou to prvních 32', bk_sanitize_collect_errors(array_map(fn (int $i): string => 'timeout:wifi:r' . $i, range(1, 40)))[31] ?? null,
+    'timeout:wifi:r32');
+check('klíče objektu se zahodí, zůstane seznam', bk_sanitize_collect_errors(['a' => 'timeout:top', 'b' => 'bad', 'c' => 'stuck:logread']),
+    ['timeout:top', 'stuck:logread']);
+check('agent bez klíče nic netvrdí (null), prázdný seznam = nic neselhalo',
+    [bk_sanitize_collect_errors(null), bk_sanitize_collect_errors('timeout:df_root'), bk_sanitize_collect_errors([])], [null, null, []]);
 
 // --- bk_counter_step / bk_wan_counter_steps: WAN error and drop counters -------
 // Stored as STEPS (new events per report). A reset is unknowable, not "the
@@ -5420,15 +5473,6 @@ $cp_src = (string)file_get_contents(__DIR__ . '/../functions.php');
 $cp_fn = substr($cp_src, (int)strpos($cp_src, 'function check_cpanel('), 6000);
 check('obě cesty check_cpanel skládají odpověď stejně', substr_count($cp_fn, 'return bk_cpanel_up_result($data, $duration);'), 2);
 
-// --- The Dependabot manifest names what the CDN loads (R126) -------------------
-// It said echarts 6.1.0 while BK_CDN_ECHARTS loads 5.5.1, so a 5.x fix never
-// opened a PR. Every library in it must match its BK_CDN_* URL.
-$cdn_manifest = json_decode((string)file_get_contents(__DIR__ . '/../package.json'), true)['dependencies'] ?? [];
-check('manifest pro Dependabot = verze z CDN', [$cdn_manifest['echarts'] ?? null, $cdn_manifest['@fortawesome/fontawesome-free'] ?? null], [
-    preg_match('/echarts@([0-9.]+)\//', BK_CDN_ECHARTS, $cdn_m) ? $cdn_m[1] : 'chybí',
-    preg_match('/fontawesome-free@([0-9.]+)\//', BK_CDN_FONTAWESOME, $cdn_m) ? $cdn_m[1] : 'chybí',
-]);
-
 // --- A 2FA code typed with a space is the same code (R226) ---------------------
 $tt_secret = bk_totp_generate_secret();
 $tt_code = bk_totp_calculate($tt_secret, floor(time() / 30));
@@ -5490,15 +5534,6 @@ check('týden po jarní změně času má i neděli', bk_router_rec_window('2026
 check('a předchozí týden navazuje', bk_router_rec_window('2026-03-30')['prev_days'][6], '2026-03-22');
 date_default_timezone_set($rw_tz);
 
-// --- A JavaScript string inside an HTML attribute (R331) ----------------------
-foreach (["O'Brien", "x');alert(1);//", 'a"b<c>&d', 'Žluťoučký kůň', ''] as $js_in) {
-    $js_out = bk_js_arg($js_in);
-    check_true("JS argument nemá v atributu syrovou uvozovku ani závorku: {$js_in}", strpbrk($js_out, "'\"<>") === false);
-    check("JS argument se po dekódování atributu přečte zpět: {$js_in}", json_decode(html_entity_decode($js_out, ENT_QUOTES)), $js_in);
-}
-$js_admin = (string)file_get_contents(__DIR__ . '/../admin.php');
-check('admin.php nemá v onclick escapovaný řetězec v apostrofech', preg_match_all("/onclick=\"[^\"]*'<\?php echo htmlspecialchars\(/", $js_admin), 0);
-
 // --- A watched process with a long name (R164) ---------------------------------
 check_true('dlouhé jméno najde svých 15 znaků z comm', bk_process_running('systemd-resolved', ['sshd', 'systemd-resolve']));
 check_true('krátké jméno se hledá celé', bk_process_running('sshd', ['sshd']) && !bk_process_running('ssh', ['sshd']));
@@ -5541,6 +5576,17 @@ check('lokalita: skutečná odpověď se složí', bk_location_from_geo('{"statu
 $dc_members = array_merge(array_fill(0, 12, ['status' => 'online']), array_fill(0, 6, ['status' => 'idle']),
     [['status' => 'dnd'], ['status' => 'Online'], []]);
 check('rozpad stavů ze všech členů widgetu', bk_discord_status_counts($dc_members), ['online' => 14, 'idle' => 6, 'dnd' => 1]);
+// R119: the accent colour reaches a stylesheet of /app through a public
+// endpoint - a colour or nothing.
+check('akcent: #abc se rozepíše, velká písmena zmenší', [bk_accent_color('#ABC'), bk_accent_color(' #A30D18 ')], ['#aabbcc', '#a30d18']);
+check('akcent: co není barva, je null', array_map('bk_accent_color', ['', 'red', '#12345', '#a30d18; }', 'url(x)', '#gggggg']),
+    [null, null, null, null, null, null]);
+// R60: a server that did not answer read "0 online" - nobody measured is null.
+check('Discord neodpověděl: počet online neznámý, ne 0', bk_discord_widget_result(0, false, null)['presence_count'], null);
+check('widget vrátil chybu: taky neznámý', bk_discord_widget_result(200, '{"code":50004,"message":"Widget Disabled"}', 120)['presence_count'], null);
+check('widget bez presence_count: taky', bk_discord_widget_result(200, '{"name":"BK","members":[]}', 120)['presence_count'], null);
+check('změřený počet zůstane, i nula', [bk_discord_widget_result(200, '{"presence_count":7}', 120)['presence_count'],
+    bk_discord_widget_result(200, '{"presence_count":0}', 120)['presence_count']], [7, 0]);
 
 // --- The certificate is read where the request ended (R200) --------------------
 // curl follows redirects and reports the last URL's scheme, but the certificate

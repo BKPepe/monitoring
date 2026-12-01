@@ -330,7 +330,7 @@ export function IncidentsPage() {
                 )}
                 aria-label={t('incidents.postmortem', 'Postmortem')}
                 rows={3}
-                className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring w-full rounded-md border px-3 py-2 text-xs"
+                className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring w-full rounded-md border px-3 py-2 text-xs max-sm:text-base"
               />
               <Button
                 size="sm"
@@ -452,7 +452,7 @@ export function IncidentsPage() {
                 <select
                   value={affectedScope}
                   onChange={(e) => setAffectedScope(e.target.value)}
-                  className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring h-9 w-full cursor-pointer rounded-md border px-3 text-sm"
+                  className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring h-9 w-full cursor-pointer rounded-md border px-3 text-sm max-sm:h-11 max-sm:text-base"
                 >
                   <option value="all">{t('incidents.scope_all_option', 'Všechny služby (Globální výpadek)')}</option>
                   {targetMonitors.map((m) => (
@@ -471,7 +471,7 @@ export function IncidentsPage() {
                 value={incidentDetail}
                 onChange={(e) => setIncidentDetail(e.target.value)}
                 rows={3}
-                className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring w-full rounded-md border px-3 py-2 text-sm"
+                className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring w-full rounded-md border px-3 py-2 text-sm max-sm:text-base"
               />
             </label>
 

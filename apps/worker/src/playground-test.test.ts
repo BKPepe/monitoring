@@ -68,4 +68,29 @@ describe('playground /api/test', () => {
     expect(body.error).toBe('Network connection lost.');
     expect(body.redirectTo).toBeNull();
   });
+
+  it('blokovaný seznam nejde obejít tečkou, zápisem IPv6 ani jiným portem', async () => {
+    for (const target of [
+      'http://localhost./',
+      'http://[::ffff:127.0.0.1]/',
+      'http://[::ffff:169.254.169.254]/',
+      'http://[::]/',
+      'http://[fe90::1]/',
+      'http://[64:ff9b::7f00:1]/',
+      'http://[ff02::1]/',
+      'http://224.0.0.1/',
+      'http://example.com:8080/',
+      'https://example.com:22/',
+    ]) {
+      const { status } = await check(target, new Response('x', { status: 200 }));
+      expect(status, target).toBe(400);
+    }
+  });
+
+  it('veřejná adresa na standardním portu projde', async () => {
+    for (const target of ['https://example.com:443/', 'http://example.com:80/', 'http://93.184.215.14/']) {
+      const { status } = await check(target, new Response('x', { status: 200 }));
+      expect(status, target).toBe(200);
+    }
+  });
 });

@@ -58,7 +58,11 @@ function loadSession(force: boolean): Promise<void> {
       // A 200 that is not the API's answer (a hosting challenge page, an
       // empty body) carries no verdict - it must not read as "signed out".
       if (typeof s?.authenticated !== 'boolean') throw new Error('invalid session answer');
-      setState({ session: s, error: null, loading: false });
+      // The same answer keeps the same object: every focus re-checks, and a
+      // new object each time re-ran every effect that depends on the session
+      // (Settings reloaded its form over unsaved edits).
+      const same = state.session !== null && JSON.stringify(state.session) === JSON.stringify(s);
+      setState({ session: same ? state.session : s, error: null, loading: false });
     })
     .catch((err: unknown) => {
       if (err instanceof ApiError && err.status === 401) {

@@ -14,10 +14,34 @@ $is_cli = (php_sapi_name() === 'cli' || !isset($_SERVER['HTTP_HOST']));
 $cron_key = get_setting('cron_key', '');
 
 if (!$is_cli && !empty($cron_key)) {
-    if (!isset($_GET['key']) || $_GET['key'] !== $cron_key) {
+    // hash_equals: a plain !== stops at the first differing byte, and the time
+    // of the answer tells how much of the key matched.
+    if (!is_string($_GET['key'] ?? null) || !hash_equals((string)$cron_key, $_GET['key'])) {
         http_response_code(403);
         exit("Neoprávněný přístup ke cronu. Zadejte správný klíč '?key=...'");
     }
+}
+
+// One run at a time. A run that outlived its minute (a few failing monitors
+// each cost a retry and a fallback) overlapped the next one, and both wrote
+// the same logs and sent the same alerts. GET_LOCK, not a file: it needs no
+// writable directory on the hosting and is released when the connection
+// ends, a crashed run included. Lock names are global to the MySQL server,
+// so the database's name keeps two installs on a shared server apart.
+try {
+    $bk_cron_locked = $pdo->query("SELECT GET_LOCK(LEFT(CONCAT('bk_cron:', DATABASE()), 64), 0)")->fetchColumn();
+} catch (Throwable $e) {
+    // Without the lock the run still goes: a skipped collection is worse
+    // than a rare overlap.
+    $bk_cron_locked = null;
+    error_log('[cron] GET_LOCK failed, running without the lock: ' . $e->getMessage());
+}
+if ((string)$bk_cron_locked === '0') {
+    // Logged: a run that hangs now holds every later one back (the watchdog
+    // reports the stopped collection), and the log tells why.
+    error_log('[cron] the previous run still holds the lock, this run is skipped');
+    echo "Předchozí běh cronu ještě neskončil, tento se přeskakuje.\n";
+    exit(0);
 }
 
 echo "Spouštím kontrolu monitorů... \n";
@@ -218,9 +242,6 @@ try {
 } catch (PDOException $e) {
     echo "Chyba při čištění starých logů: " . $e->getMessage() . "\n";
 }
-
-// Invalidate the dashboard cache - after the checks, aggregations recompute with fresh data
-@unlink(__DIR__ . '/cache/dashboard_agg.json');
 
 // Check and send the scheduled digests (weekly on Monday, monthly on the 1st)
 try {

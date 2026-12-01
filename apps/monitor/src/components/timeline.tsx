@@ -46,8 +46,15 @@ function locationText(label: string): string {
   return [name, network].filter(Boolean).join(' · ') || label;
 }
 
+/**
+ * A visitor of the public page reads where a check measured from, not the
+ * check's method code ("DISCORD", "HTTP"): the technical line is for admins.
+ */
+const VisitorMeta = React.createContext(false);
+
 function EventRow({ event, last, inRun = false }: { event: TimelineEvent; last: boolean; inRun?: boolean }) {
   const { t } = useLanguage();
+  const visitor = React.useContext(VisitorMeta);
   // A proven running outage says so even though its dot is red: "down" alone
   // does not tell a running outage from one whose end nobody recorded. Inside
   // a run the summary line carries that chip, once.
@@ -80,22 +87,30 @@ function EventRow({ event, last, inRun = false }: { event: TimelineEvent; last: 
           {chip && <Pill tone={resolutionVariant[chip]}>{resolutionLabel(chip, t)}</Pill>}
         </div>
         {!repeatsTitle(event) && <p className="text-muted-foreground text-xs leading-relaxed">{event.detail}</p>}
-        {(event.location || event.method) && (
-          <p className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs">
-            {event.method && (
-              <span className="inline-flex items-center gap-1">
-                <Globe aria-hidden="true" className="size-3 shrink-0" />
-                {t('timeline.method_label', 'Metoda / Test:')} <span className="font-mono">{event.method}</span>
-              </span>
-            )}
-            {event.location && (
-              <span className="inline-flex items-center gap-1">
+        {visitor
+          ? event.location && (
+              <p className="text-muted-foreground inline-flex items-center gap-1 text-2xs">
                 <MapPin aria-hidden="true" className="size-3 shrink-0" />
-                {t('timeline.node_label', 'Uzel:')} <span className="font-mono">{locationText(event.location)}</span>
-              </span>
+                {locationText(event.location)}
+              </p>
+            )
+          : (event.location || event.method) && (
+              <p className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs">
+                {event.method && (
+                  <span className="inline-flex items-center gap-1">
+                    <Globe aria-hidden="true" className="size-3 shrink-0" />
+                    {t('timeline.method_label', 'Metoda / Test:')} <span className="font-mono">{event.method}</span>
+                  </span>
+                )}
+                {event.location && (
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin aria-hidden="true" className="size-3 shrink-0" />
+                    {t('timeline.node_label', 'Uzel:')}{' '}
+                    <span className="font-mono">{locationText(event.location)}</span>
+                  </span>
+                )}
+              </p>
             )}
-          </p>
-        )}
       </div>
     </li>
   );
@@ -168,7 +183,23 @@ type Filter = 'changes' | 'all' | 'down' | 'warning' | 'up' | 'info';
  * the paging the device page needs, and opens on the changes: routine passes
  * of the check log wait behind "Vše".
  */
-export function CollapsedTimeline({ events, filters = false }: { events: TimelineEvent[]; filters?: boolean }) {
+export function CollapsedTimeline({
+  events,
+  filters = false,
+  visitor = false,
+}: {
+  events: TimelineEvent[];
+  filters?: boolean;
+  visitor?: boolean;
+}) {
+  return (
+    <VisitorMeta.Provider value={visitor}>
+      <TimelineBody events={events} filters={filters} />
+    </VisitorMeta.Provider>
+  );
+}
+
+function TimelineBody({ events, filters }: { events: TimelineEvent[]; filters: boolean }) {
   const { t } = useLanguage();
   const hasRoutine = events.some(isRoutine);
   // The default follows the data: the log arrives after the first render,
@@ -241,7 +272,8 @@ export function CollapsedTimeline({ events, filters = false }: { events: Timelin
                 setPage(0);
               }}
               className={cn(
-                'rounded-md px-2.5 py-1 text-2xs font-semibold transition-colors',
+                // 40 px on a phone like the other chips, the sort toggle beside them too.
+                'rounded-md px-2.5 py-1 text-2xs font-semibold transition-colors max-sm:min-h-10',
                 filter === f
                   ? 'bg-primary text-primary-foreground'
                   : 'bg-secondary text-muted-foreground hover:text-foreground'
@@ -258,7 +290,7 @@ export function CollapsedTimeline({ events, filters = false }: { events: Timelin
               setNewestFirst((v) => !v);
               setPage(0);
             }}
-            className="bg-secondary text-muted-foreground hover:text-foreground rounded-md px-2.5 py-1 text-2xs font-semibold transition-colors"
+            className="bg-secondary text-muted-foreground hover:text-foreground rounded-md px-2.5 py-1 text-2xs font-semibold transition-colors max-sm:min-h-10"
           >
             {newestFirst
               ? t('timeline.newest_first', 'Nejnovější první')
@@ -271,7 +303,7 @@ export function CollapsedTimeline({ events, filters = false }: { events: Timelin
               setPage(0);
             }}
             aria-label={t('timeline.page_size', 'Počet na stránku')}
-            className="border-border bg-background rounded-md border px-1.5 py-1 text-2xs"
+            className="border-border bg-background rounded-md border px-1.5 py-1 text-2xs max-sm:min-h-11 max-sm:text-base"
           >
             {[10, 25, 50, 100].map((n) => (
               <option key={n} value={n}>

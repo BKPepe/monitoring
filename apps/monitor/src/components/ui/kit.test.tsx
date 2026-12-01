@@ -34,7 +34,8 @@ describe('Pill: stav slovy, ne jen barvou', () => {
     expect(pill.textContent).toBe('Online');
     expect(pill.dataset.tone).toBe('up');
     expect(pill.className).toContain('text-up');
-    expect(pill.className).toContain('uppercase');
+    // Sentence case since the redesign of 17 November: the word, not shouting.
+    expect(pill.className).not.toContain('uppercase');
     expect(container.querySelector('.animate-pulse')).toBeNull();
   });
 

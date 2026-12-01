@@ -6,6 +6,8 @@ name: Web health (security.txt, robots, 404s, Cloudflare)
 # without deploys cannot let it expire unnoticed. The fix is a manual run of
 # deploy-hosting.yml with parts = root (bloodkings.eu), or a re-run of
 # deploy.yml (monitoring.bloodkings.eu).
+# The /app reload check guards what deploy-app.yml checks after each upload of
+# /app, for a host that changes under it without a deploy.
 # The Cloudflare step checks settings made in the dashboard, not in this
 # repository: it stays red until all four are in place, and each error line
 # names the one still missing.
@@ -45,3 +47,17 @@ jobs:
       - name: Cloudflare - bez x-turbo-charged-by, www přes proxy a 301, pages.dev 301
         if: ${{ !cancelled() }}
         run: node root/deploy.mjs check-cloudflare
+      # A reload of /app/<route> must answer with the app. It broke once with no
+      # deploy at all: a cPanel application registered on the URL /app took the
+      # URI, and the .htaccess fallback stopped applying (08/2026).
+      - name: bloodkings.eu - F5 na /app/<route> vrací aplikaci
+        if: ${{ !cancelled() }}
+        run: |
+          code=$(curl -s -o /tmp/deeplink.html -w "%{http_code}" "https://bloodkings.eu/app/infrastructure/1")
+          if [ "$code" != "200" ] || ! grep -q "id=.root." /tmp/deeplink.html; then
+            echo "Deep link vraci $code misto aplikace - SPA fallback na serveru nefunguje."
+            echo "Zkontroluj cPanel -> Application Manager: aplikace registrovana na"
+            echo "URL '/app' prebira to URI a .htaccess se v jejim kontextu ignoruje."
+            exit 1
+          fi
+          echo "SPA fallback OK (HTTP $code)."

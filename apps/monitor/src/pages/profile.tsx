@@ -225,7 +225,7 @@ function ProfileForm({ profile, onSaved }: { profile: MyProfile; onSaved: (passw
             <select
               value={emailLang}
               onChange={(e) => setEmailLang(e.target.value)}
-              className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring h-9 w-full rounded-md border px-3 text-sm"
+              className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring h-9 w-full rounded-md border px-3 text-sm max-sm:h-11 max-sm:text-base"
             >
               <option value="">{t('profile.email_lang_default', 'Podle globálního nastavení')}</option>
               <option value="cs">Čeština</option>
@@ -286,17 +286,27 @@ function ProfileForm({ profile, onSaved }: { profile: MyProfile; onSaved: (passw
         <div className="flex flex-wrap items-end justify-end gap-3">
           {passwordNeeded && (
             <div className="mr-auto w-full sm:w-80">
-              <Field label={t('profile.old_password', 'Stávající heslo')} required>
+              {/* A new password always wants the old one. An e-mail change takes
+                  the password from the last ten minutes too (R356). */}
+              <Field label={t('profile.old_password', 'Stávající heslo')} required={newPassword !== ''}>
                 <Input
                   type="password"
                   value={oldPassword}
                   onChange={(e) => setOldPassword(e.target.value)}
                   autoComplete="current-password"
-                  required
+                  required={newPassword !== ''}
                 />
                 <span className="text-muted-foreground text-2xs">
                   {t('profile.old_password_hint', 'Potvrzuje změnu e-mailu nebo hesla.')}
                 </span>
+                {newPassword === '' && (
+                  <span className="text-muted-foreground text-2xs">
+                    {t(
+                      'reauth.optional_hint',
+                      'Pole můžete nechat prázdné. Když bude heslo potřeba, aplikace se na něj zeptá.'
+                    )}
+                  </span>
+                )}
               </Field>
             </div>
           )}
@@ -399,8 +409,14 @@ function OauthCard({ profile, onChanged }: { profile: MyProfile; onChanged: () =
                 autoComplete="current-password"
                 aria-label={t('profile.old_password', 'Stávající heslo')}
               />
+              <p className="text-muted-foreground text-2xs">
+                {t(
+                  'reauth.optional_hint',
+                  'Pole můžete nechat prázdné. Když bude heslo potřeba, aplikace se na něj zeptá.'
+                )}
+              </p>
               <div className="flex gap-2">
-                <Button type="submit" size="sm" variant="destructive" disabled={busy || !password}>
+                <Button type="submit" size="sm" variant="destructive" disabled={busy}>
                   {t('profile.unlink_btn', 'Odpojit účet')}
                 </Button>
                 <Button type="button" size="sm" variant="ghost" onClick={() => setUnlinking(false)}>
@@ -432,8 +448,14 @@ function OauthCard({ profile, onChanged }: { profile: MyProfile; onChanged: () =
                 aria-label={t('profile.old_password', 'Stávající heslo')}
                 autoFocus
               />
+              <p className="text-muted-foreground text-2xs">
+                {t(
+                  'reauth.optional_hint',
+                  'Pole můžete nechat prázdné. Když bude heslo potřeba, aplikace se na něj zeptá.'
+                )}
+              </p>
               <div className="flex gap-2">
-                <Button type="submit" size="sm" disabled={busy || !password}>
+                <Button type="submit" size="sm" disabled={busy}>
                   {t('profile.link_with', { provider: OAUTH_LABELS[linking] }, `Propojit ${OAUTH_LABELS[linking]}`)}
                 </Button>
                 <Button

@@ -14,7 +14,7 @@
   --background: #ffffff;
   --foreground: #0b0d10;
 
-  --card: #f7f8fa;
+  --card: #f6f6f7;
   --card-foreground: #0b0d10;
 
   --popover: #ffffff;
@@ -29,14 +29,14 @@
      themes (theme-contrast.test); in light it is the brand red itself. */
   --link: #a30d18;
 
-  --secondary: #eef0f3;
+  --secondary: #efeff1;
   --secondary-foreground: #0b0d10;
 
-  --muted: #eef0f3;
-  /* #6b7280 was 4.23:1 on the #eef0f3 wells (--inset, --secondary). */
-  --muted-foreground: #5f6673;
+  --muted: #efeff1;
+  /* #6b7280 was 4.23:1 on the #efeff1 wells (--inset, --secondary). */
+  --muted-foreground: #5e5e66;
 
-  --accent: #eef0f3;
+  --accent: #efeff1;
   --accent-foreground: #0b0d10;
 
   --destructive: #b91c1c;
@@ -49,9 +49,9 @@
 
   /* Postranní panel má vlastní plochu — v tmavém motivu je o odstín jinde
      než hlavní obsah, aby šla navigace opticky oddělit bez silné linky. */
-  --sidebar: #f7f8fa;
+  --sidebar: #f6f6f7;
   --sidebar-foreground: #0b0d10;
-  --sidebar-accent: #eef0f3;
+  --sidebar-accent: #efeff1;
   --sidebar-border: rgb(0 0 0 / 0.08);
 
   /* --- Stavy monitoru. Sdílená sémantika s apps/site i s dashboardem.
@@ -148,7 +148,7 @@
      4.5:1 on them, tinted or not. The light theme is not the dark one
      inverted: its card is the grey sheet on a white page, so the well goes
      one step darker and the lifted row goes white. */
-  --inset: #eef0f3;
+  --inset: #efeff1;
   --raised: #ffffff;
   /* A light edge along the top of a panel - the sheen the reference cards
      have. On white paper a sheen would be invisible, so light mode makes the
@@ -161,43 +161,43 @@
      the 1 px ring in the tone's colour stays and carries the edge alone. */
   --tone-glow: 0;
 
-  --radius: 0.625rem;
+  --radius: 0.75rem;
 }
 
 .dark {
-  --background: #0a0c0f;
-  --foreground: #e5e7eb;
+  --background: #0a0a0b;
+  --foreground: #ececee;
 
-  --card: #111418;
-  --card-foreground: #e5e7eb;
+  --card: #121214;
+  --card-foreground: #ececee;
 
-  --popover: #14181d;
-  --popover-foreground: #e5e7eb;
+  --popover: #161618;
+  --popover-foreground: #ececee;
 
   --primary: #d62b30;
   --primary-foreground: #ffffff;
   --link: #ff6b6e;
 
-  --secondary: #1f2329;
-  --secondary-foreground: #e5e7eb;
+  --secondary: #1e1e21;
+  --secondary-foreground: #ececee;
 
-  --muted: #1f2329;
-  --muted-foreground: #8b93a1;
+  --muted: #1e1e21;
+  --muted-foreground: #8d8d96;
 
-  --accent: #1f2329;
-  --accent-foreground: #e5e7eb;
+  --accent: #1e1e21;
+  --accent-foreground: #ececee;
 
   --destructive: #e5383b;
   --destructive-foreground: #ffffff;
 
-  --border: rgb(255 255 255 / 0.08);
-  --border-strong: rgb(255 255 255 / 0.16);
+  --border: rgb(255 255 255 / 0.07);
+  --border-strong: rgb(255 255 255 / 0.13);
   --input: rgb(255 255 255 / 0.12);
   --ring: #e5383b;
 
-  --sidebar: #0d1013;
-  --sidebar-foreground: #e5e7eb;
-  --sidebar-accent: #1a1e24;
+  --sidebar: #0c0c0d;
+  --sidebar-foreground: #ececee;
+  --sidebar-accent: #1a1a1d;
   --sidebar-border: rgb(255 255 255 / 0.06);
 
   /* Na tmavém podkladu platí totéž pravidlo o nádechu: „výpadek“ měl uvnitř
@@ -209,9 +209,9 @@
   --status-info: #60a5fa;
   --status-paused: #9ca3af;
   /* Světlá červeň potřebuje tmavý text: bílá na ní má 2,5:1, tmavá 8,0:1. */
-  --status-down-foreground: #0a0c0f;
-  --status-up-foreground: #0a0c0f;
-  --status-warning-foreground: #0a0c0f;
+  --status-down-foreground: #0a0a0b;
+  --status-up-foreground: #0a0a0b;
+  --status-warning-foreground: #0a0a0b;
 
   /* The dark steps sit inside the dark lightness band (OKLCH L 0.48-0.67):
      the previous -400/-500 steps were brighter than that and drowned the
@@ -243,11 +243,11 @@
   --chart-grid: rgb(255 255 255 / 0.06);
   --chart-glow: 8;
   --chart-fill: 0.3;
-  /* Dark kit grounds sit between the card (#111418) and --secondary
-     (#1f2329): a well is one step down from a hover, and both keep every
+  /* Dark kit grounds sit between the card (#121214) and --secondary
+     (#1e1e21): a well is one step down from a hover, and both keep every
      status colour at AA (theme-contrast.test). */
-  --inset: #15191e;
-  --raised: #191d23;
+  --inset: #17171a;
+  --raised: #1b1b1f;
   --card-sheen: rgb(255 255 255 / 0.035);
   --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.03), 0 12px 32px -20px rgb(0 0 0 / 0.9);
   --pop-shadow: 0 16px 40px -12px rgb(0 0 0 / 0.75);
@@ -339,10 +339,15 @@
     @apply border-border;
   }
 
+  /* clip, not hidden: hidden makes body and #root scroll containers, and
+     since the document itself scrolls (phase A of the redesign) the sticky
+     rail, header and tab bars stuck to those boxes instead of the viewport
+     and scrolled away with the page. clip cuts the sideways overflow the
+     same way without creating a scroll container. */
   html,
   body,
   #root {
-    overflow-x: hidden;
+    overflow-x: clip;
     max-width: 100vw;
   }
 
@@ -395,22 +400,23 @@
 }
 
 /* --- Kit utilities -------------------------------------------------------
-   A measured figure: mono with tabular digits, so a refreshed value does not
-   shift sideways and 1 and 7 line up in a column (apps/site DESIGN.md). */
+   A measured figure: tabular digits, so a refreshed value does not shift
+   sideways and 1 and 7 line up in a column. In the sans since the redesign of
+   17 November: mono read as a terminal; it stays where a value is code (an
+   address, an id, a log line), which says font-mono itself. */
 @utility figure {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
 }
 
-/* The uppercase micro-label above a figure or a key-value row. One class
-   instead of five utilities, so a label cannot drift to 9 px on one page. */
+/* The quiet label above a figure or a key-value row: sentence case in the
+   muted grey, so the figure carries the weight. One class instead of five
+   utilities, so a label cannot drift to 9 px on one page. */
 @utility micro-label {
-  font-size: var(--text-2xs);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  line-height: 1.2;
-  text-transform: uppercase;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.3;
   color: var(--muted-foreground);
 }
 
@@ -483,18 +489,18 @@
   .dark {
     --background: #ffffff;
     --foreground: #0b0d10;
-    --card: #f7f8fa;
+    --card: #f6f6f7;
     --card-foreground: #0b0d10;
     --popover: #ffffff;
     --popover-foreground: #0b0d10;
     --primary: #a30d18;
     --primary-foreground: #ffffff;
     --link: #a30d18;
-    --secondary: #eef0f3;
+    --secondary: #efeff1;
     --secondary-foreground: #0b0d10;
-    --muted: #eef0f3;
-    --muted-foreground: #5f6673;
-    --accent: #eef0f3;
+    --muted: #efeff1;
+    --muted-foreground: #5e5e66;
+    --accent: #efeff1;
     --accent-foreground: #0b0d10;
     --destructive: #b91c1c;
     --destructive-foreground: #ffffff;
@@ -502,9 +508,9 @@
     --border-strong: rgb(0 0 0 / 0.18);
     --input: rgb(0 0 0 / 0.12);
     --ring: #c1121f;
-    --sidebar: #f7f8fa;
+    --sidebar: #f6f6f7;
     --sidebar-foreground: #0b0d10;
-    --sidebar-accent: #eef0f3;
+    --sidebar-accent: #efeff1;
     --sidebar-border: rgb(0 0 0 / 0.08);
     --status-up: #166534;
     --status-down: #991b1b;
@@ -540,7 +546,7 @@
     --port-wan: #0a7896;
     --port-wan-edge: #4fb0cf;
     --port-wan-glow: rgb(79 176 207 / 0.22);
-    --inset: #eef0f3;
+    --inset: #efeff1;
     --raised: #ffffff;
     --card-sheen: rgb(255 255 255 / 0.75);
     --card-shadow: 0 1px 2px rgb(16 24 40 / 0.06);

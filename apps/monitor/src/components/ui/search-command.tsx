@@ -85,7 +85,8 @@ export function SearchCommand({
         onClick={() => setOpen(true)}
         aria-label={resolvedPlaceholder}
         className={cn(
-          'bg-secondary/60 text-muted-foreground flex h-9 w-9 items-center justify-center gap-2 rounded-md border border-input text-sm print:hidden',
+          // 44 px on a phone, where it is a lone icon to tap; a 36 px field from sm up.
+          'bg-secondary/60 text-muted-foreground flex h-11 w-11 items-center justify-center gap-2 rounded-md border border-input text-sm sm:h-9 print:hidden',
           'sm:w-full sm:justify-start sm:px-3',
           'hover:border-border-strong transition-colors'
         )}
@@ -98,7 +99,8 @@ export function SearchCommand({
       </button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="top-24 max-w-xl translate-y-0 p-0" showClose={false}>
+        {/* Not a bottom sheet: the keyboard opens with it and would cover the results. */}
+        <DialogContent className="top-24 max-w-xl translate-y-0 p-0" showClose={false} sheet={false}>
           <DialogTitle className="sr-only">{t('search.dialog_title', 'Vyhledávání')}</DialogTitle>
 
           <div className="flex items-center gap-2 border-b border-border px-3">

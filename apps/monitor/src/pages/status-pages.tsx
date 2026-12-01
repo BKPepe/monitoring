@@ -479,7 +479,7 @@ function PageDialog({
               <select
                 value={display.detailLevel}
                 onChange={(e) => setDisplay((d) => ({ ...d, detailLevel: e.target.value as 'full' | 'status' }))}
-                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm max-sm:min-h-11 max-sm:text-base"
               >
                 <option value="full">{t('sp.detail_full', 'Stav + rozbalovací detail a vytížení')}</option>
                 <option value="status">{t('sp.detail_status', 'Jen stav a dostupnost')}</option>

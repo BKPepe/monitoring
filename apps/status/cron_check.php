@@ -104,7 +104,10 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
             $seconds_since_report = time() - $agent_last_seen;
             $agent_alert_sent = $details_arr['agent_alert_sent'] ?? false;
 
-            if (bk_agent_is_silent($details_arr) === true && !$agent_alert_sent) {
+            // A router whose reports are refused but which sends a heartbeat
+            // is up (bk_agent_is_gone). The text below still names the last
+            // report the server could store.
+            if (bk_agent_is_gone($details_arr) === true && !$agent_alert_sent) {
                 $details_arr['agent_alert_sent'] = true;
                 $new_details = json_encode($details_arr, JSON_UNESCAPED_UNICODE);
 
@@ -241,8 +244,11 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
                 ?? (!empty($monitor['created_at']) ? strtotime($monitor['created_at']) : 0);
 
             $timeout_threshold = time() - $offline_secs;
+            // A heartbeat after a refused report (bk_agent_alive_at) says the
+            // router is up, so no DOWN for it; the message keeps the last report.
+            $last_alive = max((int)$last_report, bk_agent_alive_at($details_arr));
 
-            if ($last_report < $timeout_threshold) {
+            if ($last_alive < $timeout_threshold) {
                 // The agent is not responding
                 $new_status = 'down';
                 $last_report_str = $last_report > 0 ? date('d.m.Y H:i', intval($last_report)) : 'nikdy';

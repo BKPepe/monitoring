@@ -67,6 +67,6 @@ describe('Dashboard: uptime za 30 dní s výpadkem', () => {
     const label = await screen.findByText('Uptime (30 dní)');
     const block = label.closest('[data-slot="stat-block"]') as HTMLElement;
     // The figure in the UI language (cs: decimal comma), the unit after it.
-    await waitFor(() => expect(block.querySelector('p > span.font-mono')?.textContent).toBe('99,99 %'));
+    await waitFor(() => expect(block.querySelector('p > span.figure')?.textContent).toBe('99,99 %'));
   });
 });

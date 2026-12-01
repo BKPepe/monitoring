@@ -39,6 +39,7 @@ import { syncPublicCanonical } from '@/lib/public-head';
 import { localStamp } from '@/lib/local-stamp';
 import { parsePublicHealth, type PublicHealth } from '@/lib/public-health';
 import { outageDurationText, outageEpisode, outageResolutions, type MonitorOutageFacts } from '@/lib/public-events';
+import { applyAccent } from '@/lib/accent-color';
 
 interface PublicEvent extends MonitorOutageFacts {
   time: string;
@@ -285,6 +286,7 @@ export function PublicStatusPage() {
     fetch('/status/api.php?action=ui_config')
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d) => {
+        if (active) applyAccent(d.accentColor);
         if (active)
           setBranding({
             siteTitle: d.siteTitle ?? '',
@@ -1003,12 +1005,12 @@ export function PublicStatusPage() {
         {opts.showEvents && publicTimeline.length > 0 && (
           <Panel icon={History} title={t('public.recent_events', 'Poslední události')}>
             <div className="space-y-4">
-              <CollapsedTimeline events={publicTimeline} />
+              <CollapsedTimeline events={publicTimeline} visitor />
               {eventItems.length > eventsShown && (
                 <button
                   type="button"
                   onClick={() => setEventsShown((n) => n + 10)}
-                  className="text-muted-foreground hover:text-foreground hover:bg-raised focus-visible:ring-ring w-full rounded-lg border border-border py-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none"
+                  className="text-muted-foreground hover:text-foreground hover:bg-raised focus-visible:ring-ring w-full rounded-lg border border-border py-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none max-sm:min-h-11"
                 >
                   {t(
                     'public.show_more_events',

@@ -23,6 +23,13 @@ export interface WatchdogEnv {
   WATCHDOG_DISCORD_WEBHOOK?: string;
   /** Overrides the address checked (another environment, a test instance). */
   WATCHDOG_TARGET_URL?: string;
+  /**
+   * The ping URL of an outside dead man's switch that watches this watchdog
+   * (healthchecks.io: https://hc-ping.com/<uuid>); optional, set with
+   * `wrangler secret put`. Anyone who knows it can ping the check, so it is
+   * never logged and /api/watchdog says only whether it is set.
+   */
+  WATCHDOG_HEALTHCHECK_URL?: string;
 }
 
 /** The part of the Cache API the watchdog uses; caches.default in the Worker. */
@@ -108,6 +115,21 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
 
   const lastRunAt = typeof payload?.lastRunAt === 'string' ? payload.lastRunAt : null;
   const ageSecs = typeof payload?.ageSecs === 'number' ? payload.ageSecs : null;
+
+  // No verdict is not a good verdict. The server always sends `stale`; an
+  // answer without it (an empty {}, a page of another app on the same URL)
+  // used to read as healthy, the one way this watchdog could call a dead
+  // collection fine.
+  if (typeof payload?.stale !== 'boolean') {
+    return {
+      healthy: false,
+      reason: 'Odpověď status serveru neobsahuje stav sběru (chybí pole stale)',
+      latencyMs,
+      lastRunAt,
+      ageSecs,
+      checkedAt,
+    };
+  }
 
   if (payload?.stale === true) {
     // "Never ran" and "stopped running" are told apart: the first is a cron
@@ -283,25 +305,124 @@ export async function probeWebhook(deps: WatchdogDeps): Promise<{ valid: boolean
   return result;
 }
 
-/** One run of the cron trigger: check, decide, send, remember what went out. */
-export async function watchdogTick(deps: WatchdogDeps): Promise<WatchdogResult & { alertSent: boolean }> {
+/**
+ * Who watches the watchdog.
+ *
+ * Nothing told anyone when the watchdog itself stopped: Cloudflare's cron
+ * trigger paused, a deploy broke the Worker, Discord no longer took the
+ * webhook. /api/watchdog says so, but only to someone who asks.
+ *
+ * So with WATCHDOG_HEALTHCHECK_URL set, every tick ends with a ping to an
+ * outside dead man's switch. Pings that stop coming mean the watchdog no
+ * longer runs; a ping to <url>/fail means it runs, but an alert of it would
+ * not reach anyone. That service then mails the owner, on a path that shares
+ * nothing with Cloudflare or Discord.
+ *
+ * An outage of the collection is not a failure here: the watchdog told
+ * Discord, so it did its job. One alert path for each kind of failure.
+ */
+export interface HealthcheckSignal {
+  ok: boolean;
+  /**
+   * Why it fails, sent along as the ping's body. Always one of the fixed
+   * texts below, never an error message: a fetch error can carry the
+   * webhook's URL, and with it its token.
+   */
+  reason: string | null;
+}
+
+export function healthcheckSignal(state: {
+  webhookConfigured: boolean;
+  /** probeWebhook: false = Discord no longer knows it, null = could not tell. */
+  webhookValid: boolean | null;
+  /** An outage or recovery was due this tick. */
+  alertDue: boolean;
+  alertDelivered: boolean;
+}): HealthcheckSignal {
+  if (!state.webhookConfigured) {
+    return { ok: false, reason: 'Hlídač nemá nastavený WATCHDOG_DISCORD_WEBHOOK: alert by neměl kam odejít.' };
+  }
+  // A message that just got through outweighs an hour-old answer of the probe.
+  if (state.alertDue) {
+    return state.alertDelivered
+      ? { ok: true, reason: null }
+      : { ok: false, reason: 'Hlídač měl poslat alert do Discordu, ale Discord ho nepřevzal.' };
+  }
+  if (state.webhookValid === false) {
+    return { ok: false, reason: 'Discord webhook hlídače neplatí (smazaný nebo přegenerovaný): alert by nedorazil.' };
+  }
+  return { ok: true, reason: null };
+}
+
+/**
+ * Sends the signal: the URL itself for success, <url>/fail for a failure,
+ * the reason as the body (healthchecks.io keeps it with the event). null =
+ * no URL set; false = the ping did not get through. It never throws: a
+ * broken outside switch must not break the watchdog it watches.
+ */
+export async function pingHealthcheck(deps: WatchdogDeps, signal: HealthcheckSignal): Promise<boolean | null> {
+  // Once, for both forms: a pasted URL may carry a space or a trailing slash.
+  const url = deps.env.WATCHDOG_HEALTHCHECK_URL?.trim().replace(/\/+$/, '');
+  if (!url) return null;
+  try {
+    const res = await deps.fetch(signal.ok ? url : `${url}/fail`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'User-Agent': 'BloodKings-Monitoring-Watchdog' },
+      body: signal.reason ?? '',
+      signal: AbortSignal.timeout(10_000),
+    });
+    // healthchecks.io answers an unknown or rate-limited check with 200 as
+    // well; only the text tells it apart from "OK".
+    const text = (await res.text()).trim();
+    if (!res.ok || !/^(ok|created)$/i.test(text)) {
+      console.error(`[watchdog] Externí hlídač ping nepřijal: HTTP ${res.status} ${text.slice(0, 60)}`);
+      return false;
+    }
+    return true;
+  } catch (err: any) {
+    // The name only: the message may hold the URL, which is the check's secret.
+    console.error(`[watchdog] Ping externího hlídače selhal: ${err?.name ?? 'Error'}`);
+    return false;
+  }
+}
+
+/** One run of the cron trigger: check, decide, send, remember what went out, ping the outside switch. */
+export async function watchdogTick(
+  deps: WatchdogDeps
+): Promise<WatchdogResult & { alertSent: boolean; externalPing: boolean | null }> {
   const result = await runWatchdogCheck(deps);
   const alert = watchdogAlertToSend(result.healthy, await wasAlreadyAlerted(deps.cache));
-  if (alert === null) {
-    return { ...result, alertSent: false };
+  let alertSent = false;
+  if (alert !== null) {
+    const sent = await sendWatchdogAlert(
+      deps,
+      alert === 'outage'
+        ? `🔴 **Monitoring nesbírá data**\n${result.reason}\n\nAplikace přitom dál zobrazuje poslední známé stavy, takže na první pohled vypadá v pořádku. Zkontrolujte cron úlohu na cPanelu.`
+        : '🟢 **Sběr dat zase běží** - cron se ozval v očekávaném intervalu.'
+    );
+    const memory = watchdogMemoryAfter(alert, sent.ok);
+    if (memory !== null) {
+      await rememberAlerted(deps.cache, memory);
+    }
+    alertSent = sent.ok;
   }
 
-  const sent = await sendWatchdogAlert(
-    deps,
-    alert === 'outage'
-      ? `🔴 **Monitoring nesbírá data**\n${result.reason}\n\nAplikace přitom dál zobrazuje poslední známé stavy, takže na první pohled vypadá v pořádku. Zkontrolujte cron úlohu na cPanelu.`
-      : '🟢 **Sběr dat zase běží** - cron se ozval v očekávaném intervalu.'
-  );
-  const memory = watchdogMemoryAfter(alert, sent.ok);
-  if (memory !== null) {
-    await rememberAlerted(deps.cache, memory);
+  // Only with the outside switch set: the webhook check is one GET to
+  // Discord an hour (probeWebhook keeps its answer), not one per tick.
+  let externalPing: boolean | null = null;
+  if (deps.env.WATCHDOG_HEALTHCHECK_URL) {
+    const probe = await probeWebhook(deps);
+    externalPing = await pingHealthcheck(
+      deps,
+      healthcheckSignal({
+        webhookConfigured: Boolean(deps.env.WATCHDOG_DISCORD_WEBHOOK),
+        webhookValid: probe.valid,
+        alertDue: alert !== null,
+        alertDelivered: alertSent,
+      })
+    );
   }
-  return { ...result, alertSent: sent.ok };
+  return { ...result, alertSent, externalPing };
 }
 
 /** The message POST /api/watchdog/test sends along the path a real alert takes. */

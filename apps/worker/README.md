@@ -24,11 +24,18 @@ A cron trigger (`*/5 * * * *` in `wrangler.jsonc`) checks the status API at
 fails. Without a target it watches bloodkings.eu, so a self-hosted install sets
 its own before deploying.
 
+With `WATCHDOG_HEALTHCHECK_URL` set (a healthchecks.io ping URL, period 5 min),
+every run ends with a ping there: the URL itself when the alert path works,
+`<url>/fail` with a fixed reason when an alert would not reach Discord (no
+webhook, a deleted one, a refused message). Pings that stop mean the watchdog
+itself stopped. An outage of the collection is not a failure of the watchdog;
+Discord gets it as before.
+
 ## Configuration
 
 Secrets and variables (`wrangler secret put …`): `GITHUB_TOKEN` (optional, a
 higher GitHub rate limit), `WATCHDOG_TARGET_URL`, `WATCHDOG_DISCORD_WEBHOOK`,
-`WATCHDOG_TEST_TOKEN`.
+`WATCHDOG_TEST_TOKEN`, `WATCHDOG_HEALTHCHECK_URL` (optional).
 
 ## Development
 

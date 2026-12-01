@@ -73,7 +73,8 @@ export function PublicHeader({
                 aria-pressed={lang === code}
                 title={code === 'cs' ? 'Čeština' : 'English'}
                 className={cn(
-                  'focus-visible:ring-ring figure grid h-7 min-w-8 place-items-center rounded-md px-1.5 text-2xs font-semibold uppercase transition-colors focus-visible:ring-2 focus-visible:outline-none',
+                  // 40 px tall in a 44 px group on a phone (touch); the compact 28 px from sm up.
+                  'focus-visible:ring-ring figure grid h-10 min-w-10 place-items-center rounded-md px-1.5 text-2xs font-semibold uppercase transition-colors focus-visible:ring-2 focus-visible:outline-none sm:h-7 sm:min-w-8',
                   lang === code ? 'bg-raised text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
                 )}
               >
@@ -86,7 +87,7 @@ export function PublicHeader({
             onClick={toggle}
             aria-label={themeLabel}
             title={themeLabel}
-            className="text-muted-foreground hover:bg-raised hover:text-foreground focus-visible:ring-ring grid size-9 shrink-0 place-items-center rounded-lg border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none"
+            className="text-muted-foreground hover:bg-raised hover:text-foreground focus-visible:ring-ring grid size-11 shrink-0 place-items-center rounded-lg border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none sm:size-9"
           >
             {theme === 'dark' ? (
               <Moon aria-hidden="true" className="size-4" />
