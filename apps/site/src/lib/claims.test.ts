@@ -32,7 +32,7 @@ const UNBACKED = [
 const OLD_INSTALL = [
   /bkpepe\/monitoring:latest/i,
   /60 seconds|60 sekund|under two minutes|in seconds/i,
-  /journalctl|systemd/,
+  /journalctl|systemctl|etc\/systemd/,
   /bloodkings\.eu\/status/,
 ];
 

@@ -3845,6 +3845,23 @@ check('hlášení s PINem agent přijme', $post_agent(['lte_up' => true, 'lte_co
 check('hlášení s PINem podruhé', $post_agent(['lte_up' => true, 'lte_connected' => false, 'lte_sim_state' => 'pin_required', 'lte_sim_pin_left' => 2]), 200);
 $lte_ev = $pdo->query("SELECT description FROM monitor_events WHERE monitor_id = 2 AND event_type = 'lte_backup_lost' ORDER BY id DESC LIMIT 1")->fetchColumn();
 check_true('PIN alert nese důvod i zbývající pokusy', str_contains((string)$lte_ev, 'PIN') && str_contains((string)$lte_ev, '2'));
+// The echo through the backup: registered, and no data.
+$post_agent($lte_ok);
+$le_before = [$lte_events('lte_backup_lost'), $lte_events('lte_backup_restored')];
+$le_new = fn (): array => [$lte_events('lte_backup_lost') - $le_before[0], $lte_events('lte_backup_restored') - $le_before[1]];
+$post_agent($lte_ok + ['lte_internet' => false]);
+$post_agent($lte_ok + ['lte_internet' => false]);
+check('ping přes zálohu, který nikdy neprošel, není výpadek', $le_new(), [0, 0]);
+$post_agent($lte_ok + ['lte_internet' => true]);
+$post_agent($lte_ok + ['lte_internet' => false]);
+check('první hlášení bez dat ještě nic neříká', $le_new(), [0, 0]);
+$post_agent($lte_ok + ['lte_internet' => false]);
+check('druhé ano: modem je v síti, data neprojdou', $le_new(), [1, 0]);
+$post_agent($lte_ok + ['lte_internet' => null]);
+check('router po restartu ještě neměřil, to není obnovení', [$le_new(), $lte_details()['lte_internet'] ?? null], [[1, 0], false]);
+$post_agent($lte_ok + ['lte_internet' => true]);
+check('data zase procházejí', $le_new(), [1, 1]);
+
 // Leave the monitor healthy for the tests that follow.
 $post_agent($lte_ok);
 
@@ -3872,9 +3889,11 @@ check('WAN: 3. špatné hlášení agent přijme', $post_agent($wan_bad), 200);
 check('WAN: alert se neopakuje (latch)', $lte_events('wan_lost'), 1);
 check('WAN: hlášení bez WAN údajů agent přijme', $post_agent(['lte_up' => true]), 200);
 check_true('WAN: bez verdiktu latch přežije', !empty($lte_details()['wan_alert_sent']));
+check('WAN: bez pingu se konec výpadku nehlásí, i když je rozhraní nahoře',
+    [$post_agent(['wan_internet' => null] + $wan_ok), $lte_events('wan_restored'), $lte_details()['wan_bad_reason'] ?? null], [200, 0, 'no_internet']);
 check('WAN: dobré hlášení agent přijme', $post_agent($wan_ok), 200);
 check('WAN: obnovení se ohlásí jednou', $lte_events('wan_restored'), 1);
-check_true('WAN: latch se uvolní', empty($lte_details()['wan_alert_sent']));
+check('WAN: latch se uvolní a důvod zmizí', [!empty($lte_details()['wan_alert_sent']), $lte_details()['wan_bad_reason'] ?? null], [false, null]);
 check('WAN: další dobré hlášení', $post_agent($wan_ok), 200);
 check('WAN: obnovení se neopakuje', $lte_events('wan_restored'), 1);
 // The interface being down is the other reason - and an older agent that
@@ -5508,6 +5527,8 @@ $pdo->prepare("UPDATE monitors SET last_details = ? WHERE id = 2")->execute([jso
 // there; a list with markup in it used to be stored as sent.
 check('hlášení s nesmysly mezi porty agent přijme', $post_agent(['ports' => [443, '<img src=x onerror=alert(1)>', '22', 0, 70000, 443]]), 200);
 check('uloží se jen čísla portů 1-65535, každé jednou', $lte_details()['ports'] ?? null, [22, 443]);
+$post_agent(['ports' => null]);
+check('seznam portů, který agent nepřečetl, se uloží jako neznámý, ne jako prázdný', [array_key_exists('ports', $lte_details()), $lte_details()['ports']], [true, null]);
 
 $ch_agent = curl_init($base . '/agent_api.php');
 curl_setopt_array($ch_agent, [
@@ -8407,6 +8428,12 @@ $post_agent(['interfaces' => [['iface' => 'lan9', 'rx_bytes' => 5e12 + 1500, 'tx
 $if2 = $if_row();
 check('Provoz rozhraní: další hlášení přičte jen rozdíl',
     [(float)($if2['rx_bytes_total'] ?? -1), (float)($if2['tx_bytes_total'] ?? -1)], [1500.0, 300.0]);
+// Packets nobody counted are not a counter that went back to zero.
+$if_packets = fn () => array_map('floatval', $pdo->query("SELECT rx_packets_total, last_rx_packets FROM monitor_interface_traffic WHERE monitor_id = 2 AND iface = 'lan9'")->fetch(PDO::FETCH_NUM));
+$post_agent(['interfaces' => [['iface' => 'lan9', 'rx_bytes' => 5e12 + 1600, 'tx_bytes' => 7e11 + 400, 'rx_packets' => null, 'tx_packets' => null]]]);
+check('Provoz rozhraní: pakety, které nikdo nespočítal, nic nepřičtou a čítač zůstane', $if_packets(), [3.0, 9e9 + 3]);
+$post_agent(['interfaces' => [['iface' => 'lan9', 'rx_bytes' => 5e12 + 1700, 'tx_bytes' => 7e11 + 500, 'rx_packets' => 9e9 + 10, 'tx_packets' => 8e8 + 9]]]);
+check('Provoz rozhraní: a další měření přičte vše od posledního', $if_packets(), [10.0, 9e9 + 10]);
 $pdo->exec("DELETE FROM monitor_interface_traffic WHERE monitor_id = 2 AND iface = 'lan9'");
 
 // G42: the hourly cron pass. Without it the banner could never say how many
@@ -11858,7 +11885,8 @@ try {
     $w2m_pub_ids = array_map('intval', array_column(api_get($base, 'action=monitors&scope=public')[1]['monitors'] ?? [], 'id'));
     check('N-1: veřejné srážky jen veřejných služeb, bez hardwaru a vnitřností routeru',
         array_values(array_filter($w2m_pub['network']['deductions'] ?? [], fn ($d) => !in_array((int)($d['monitorId'] ?? 0), $w2m_pub_ids, true)
-            || in_array($d['kind'] ?? '', ['cpu_high', 'ram_high', 'disk_full', 'smart_failed', 'cpu_temp_high', 'disk_temp_high', 'wan_lost', 'lte_backup_lost', 'wan_link_degraded', 'conntrack_full', 'firewall_disabled', 'dns_resolver_failed'], true))), []);
+            || in_array($d['kind'] ?? '', ['cpu_high', 'ram_high', 'disk_full', 'smart_failed', 'cpu_temp_high', 'disk_temp_high', 'wan_lost', 'lte_backup_lost', 'wan_link_degraded', 'conntrack_full', 'firewall_disabled', 'dns_resolver_failed',
+                'service_failed', 'unit_failed', 'fs_readonly'], true))), []);
     check_false('N-1: soukromý server se veřejně nejmenuje', in_array(198, array_map(fn ($d) => (int)($d['monitorId'] ?? 0), $w2m_pub['network']['deductions'] ?? []), true));
     [, $w2m_pub_en] = api_get($base, 'action=health&scope=public&lang=en');
     check_true('N-1: uložená veřejná odpověď se přesto popíše jazykem návštěvníka',
@@ -14150,8 +14178,10 @@ try {
                 $moved[$key] = $was[$key] - $after;
             }
         }
-        if (isset($was['services_failed'])) {
-            $moved['services_failed'] = array_map(fn (array $row): array => ['since' => $row['since'] - $after] + $row, $was['services_failed']);
+        foreach (['services_failed', 'units_failed', 'fs_readonly'] as $key) {
+            if (isset($was[$key])) {
+                $moved[$key] = array_map(fn (array $row): array => ['since' => $row['since'] - $after] + (isset($row['gone']) ? ['gone' => $row['gone'] - $after] : []) + $row, $was[$key]);
+            }
         }
         $ma_change($moved);
         $pdo->exec("UPDATE monitors SET last_status_change = last_status_change - INTERVAL {$after} SECOND WHERE id = {$ma_id}");
@@ -14180,6 +14210,26 @@ try {
         [200, ['disk_smart_ok', 'service_restored'], ['storage_recovered' => 'Disky serveru už žádné selhání nehlásí.', 'service_restored' => 'Služba nginx zase běží.']]);
     check('a napájení, když se vrátilo na déle', $ma_report(['uptime' => 1320, 'oom_kills' => 2] + $ma_fine), [200, ['ups_power_back'], ['ups_power_back' => 'Server je zase napájený ze sítě.']]);
     check('nález zmizí', $ma_finds(), []);
+
+    // The units of systemd, a disk that turned read-only and the clock.
+    $ma_new = fn (array $units, bool $ro, int $uptime): array => ['uptime' => $uptime, 'oom_kills' => 2, 'agent_time' => time() - 40, 'failed_units' => ['total' => count($units), 'units' => $units],
+        'filesystems' => [['mount' => '/', 'device' => '/dev/vda1', 'fstype' => 'ext4', 'total_kb' => 9000000, 'used_kb' => 100, 'avail_kb' => 8999900, 'used_pct' => 1, 'ro' => $ro]]] + $ma_fine;
+    $ma_tips = function () use ($base, $cookie_jar, $ma_id): array {
+        $found = array_column(array_filter((array)(api_get_auth($base, 'action=findings&lang=cs', $cookie_jar)[1]['findings'] ?? null),
+            fn (array $f): bool => $f['monitorId'] === $ma_id && in_array($f['kind'], ['knowledge_tip_units_failed', 'knowledge_tip_fs_readonly', 'knowledge_tip_clock_skew'], true)), 'kind');
+        sort($found);
+        return $found;
+    };
+    check('co selhalo dřív, než to agent uměl říct, je jen nález', [$ma_report($ma_new(['old.service'], false, 1400)), $ma_tips()],
+        [[200, [], []], ['knowledge_tip_clock_skew', 'knowledge_tip_units_failed']]);
+    check('nové selhání a disk jen pro čtení počkají na další hlášení', $ma_report($ma_new(['old.service', 'backup.service'], true, 1500)), [200, [], []]);
+    check('a pak se řeknou', $ma_report($ma_new(['old.service', 'backup.service'], true, 1600)), [200, ['unit_failed', 'fs_readonly'], [
+        'unit_failed' => 'Služba backup.service na serveru selhala. Důvod ukáže systemctl status backup.service. Co hlásit nechcete, napište do IGNORE_UNITS v agent.cfg.',
+        'storage_failing' => 'Na oddíl / už nejde zapisovat, je jen pro čtení. Linux to dělá po chybě úložiště. Zálohujte data a podívejte se do protokolu jádra (dmesg).']]);
+    check('disk je i nález', $ma_tips(), ['knowledge_tip_clock_skew', 'knowledge_tip_fs_readonly', 'knowledge_tip_units_failed']);
+    check('disk je zapisovatelný hned, konec selhání čeká', $ma_report($ma_new([], false, 1700)), [200, ['fs_writable'], ['storage_recovered' => 'Na oddíl / jde zase zapisovat.']]);
+    check('konec selhání po deseti minutách', $ma_report(['agent_time' => time()] + $ma_new([], false, 1800), 700), [200, ['unit_restored'], ['unit_restored' => 'Služba backup.service už selhání nehlásí.']]);
+    check('nálezy zmizely', $ma_tips(), []);
 
     // Somebody has heard already.
     $pdo->exec("UPDATE monitors SET status = 'down', last_status_change = NOW() - INTERVAL 100 SECOND WHERE id = {$ma_game['id']}");
@@ -14216,7 +14266,7 @@ try {
     $pdo->exec("UPDATE monitors SET maintenance = 0 WHERE id = {$ma_id}");
     check('po ní se řekne, co je pořád špatně', array_keys($ma_report(['uptime' => 500] + $ma_bad)[2]), ['storage_failing', 'ups_on_battery']);
     check('zprávy odešly a jsou v seznamu odchozích', array_values(array_diff(['server_rebooted', 'oom_kill', 'storage_failing', 'storage_recovered', 'ups_on_battery', 'ups_power_back', 'service_failed',
-        'service_restored'], $pdo->query("SELECT DISTINCT status FROM notification_log WHERE monitor_id = {$ma_id}")->fetchAll(PDO::FETCH_COLUMN))), []);
+        'service_restored', 'unit_failed', 'unit_restored'], $pdo->query("SELECT DISTINCT status FROM notification_log WHERE monitor_id = {$ma_id}")->fetchAll(PDO::FETCH_COLUMN))), []);
 } finally {
     $pdo->exec('DROP TRIGGER IF EXISTS ma_listen');
     $pdo->exec('DROP TABLE IF EXISTS ma_said');

@@ -793,15 +793,15 @@ další) - je `score: null` (aplikace ukáže „—“), nikdy vymyšlené čí
 |---|---|---|
 | `availability` | 30 | Dostupnost za posledních 7 dní v čase (včetně dneška); každých 0,1 % pod 100 % ubere 2 body (99,9 % = 98, 99 % = 80, 95 % a méně = 0) |
 | `latency` | 10 | Průměrná odezva za poslední hodinu (aspoň 2 měření). Agent (`vps`, `openwrt`) měří latenci WAN: 100 do 30 ms, 0 od 300 ms. Kontrola z hostingu: 100 do 300 ms, 0 od 3 s. Ztrátu paketů na WAN agent 0.1.10 neměří, proto ve vzorci není; přibude s novou `formulaVersion`, až ji agent začne hlásit |
-| `alerts` | 15 | Otevřené problémy monitoru: 100 minus 50 za každý kritický a 20 za každé varování, nejméně 0. Jsou to důvody k pozornosti z kanálu zjištění (výpadek, zhoršení, mlčící agent, certifikát, nedosažitelný cíl), otevřený incident monitoru, který zrovna nepadá (jedno varování, ať je incidentů kolik chce), a v aplikaci i vlastní ustálené verdikty routeru: primární WAN bez internetu, nefunkční místní DNS resolver a vypnutý firewall (kritické), nefunkční LTE záloha, WAN linka pod obvyklou rychlostí a plná tabulka spojení (varování). `null`, dokud se monitor neozval |
+| `alerts` | 15 | Otevřené problémy monitoru: 100 minus 50 za každý kritický a 20 za každé varování, nejméně 0. Jsou to důvody k pozornosti z kanálu zjištění (výpadek, zhoršení, mlčící agent, certifikát, nedosažitelný cíl), otevřený incident monitoru, který zrovna nepadá (jedno varování, ať je incidentů kolik chce), a v aplikaci i vlastní ustálené verdikty routeru: primární WAN bez internetu, nefunkční místní DNS resolver a vypnutý firewall (kritické), nefunkční LTE záloha, WAN linka pod obvyklou rychlostí a plná tabulka spojení (varování). V aplikaci se počítá i to, na co hlášení serveru upozornilo a co pořád trvá: jednou kriticky spadlé služby z `RESTART_SERVICES`, jednou kriticky disky, které se přepnuly jen pro čtení, a jedním varováním ostatní služby, které selhaly, ať je v každé z těch tří skupin jmen kolik chce. `null`, dokud se monitor neozval |
 | `freshness` | 10 | Stáří posledního hlášení proti očekávanému intervalu (60 s u agenta OpenWrt, 300 s u agenta VPS/Windows/Docker i u kontroly, u heartbeatu jeho vlastní interval): 100 do 3 intervalů, 50 do 10, pak 0 |
 | `cpu_ram` | 15 | Horší z využití CPU a RAM proti limitům monitoru (bez nastavených limitů zdokumentované výchozí 90/95 %): 100 do 20 bodů pod limitem, 0 na limitu |
 | `disk` | 10 | Zaplnění disku stejně (výchozí limit 90 %); disk, jehož SMART selhal, je 0 |
 | `temperature` | 10 | Horší z CPU (100 do 65 °C - tam varuje znalostní tip -, 0 od 90 °C) a disku nejblíž limitu své třídy L (60 °C rotační, 70 °C SSD, 80 °C NVMe, stejně jako upozornění na disk): 100 do L - 10, 0 na L |
 
-Hardwarová čtení (`cpu_ram`, `disk`, `temperature`) a verdikty routeru
-z hlášení staršího než 10 intervalů vypadnou: popisují stroj, jaký byl, a staré
-hlášení už stojí body ve `freshness`.
+Hardwarová čtení (`cpu_ram`, `disk`, `temperature`), verdikty routeru a spadlé
+služby a disky z hlášení staršího než 10 intervalů vypadnou: popisují stroj, jaký
+byl, a staré hlášení už stojí body ve `freshness`.
 Každý monitor se hodnotí z vlastních měření: web na stejném stroji jako agent
 si od agenta nepůjčí CPU/RAM (tipy na stránce zařízení ano), protože server
 má vlastní skóre.
@@ -1192,6 +1192,14 @@ z dashboardu restartovat: nejvýš deset služeb, každá se svým `name` a `sta
 nebo `null`, když `RESTART_SERVICES` v `agent.cfg` žádnou nejmenuje nebo agent
 akce nebere. Nic jiného dashboard nenabídne a agent každý jiný název odmítne.
 
+`failed_units` (`agent.sh`, `agent.py`) je `{total, units}`, tedy co systemd
+vede jako selhané, nejvýš dvacet jmen, nebo `null` bez systemd a v Dockeru.
+Každý z `filesystems` nese `ro`, když agent ví, jestli se na něj dá zapisovat,
+a `system: true` označuje systémový disk Windows, za který už mluví `hdd`.
+`agent_run_ms`, `agent_prev_cpu_ms` a `agent_time` jsou údaje agenta o sobě:
+jak dlouho běžel, kolik času procesoru stál předchozí běh a kolik má stroj
+hodin.
+
 **Na co hlášení upozorní samo** (`agent_alerts.php`), když to dovolí přepínač
 `agent_notifications_enabled`. Do historie se událost zapíše vždycky:
 
@@ -1202,6 +1210,8 @@ akce nebere. Nic jiného dashboard nenabídne a agent každý jiný název odmí
 | `storage_failing`, `storage_recovered` | `smart` | Vlastním testem neprošel disk, o kterém se to ještě neřeklo, a všechny zase prošly |
 | `ups_on_battery`, `ups_power_back` | `ups_status` | `OB` dvě minuty, s `LB` hned, a `OL` dvě minuty. `agent.ps1` je vynechaný, záložní zdroj od baterie notebooku nerozezná |
 | `service_failed`, `service_restored` | `restart_services` | Uvedená služba je dvě minuty `failed`. Služba, kterou restartuje monitor (`restart_service`), má čtvrt hodiny na to, aby si jí všiml on, a dokud je dole, nic se neříká |
+| `unit_failed`, `unit_restored` | `failed_units` | Jiná jednotka systemd je dvě minuty ve stavu selhání, a pak deset minut na seznamu není. Je to varování a počká na konec tichých hodin. Co selhalo už předtím, než agent seznam poprvé poslal, je jen v nálezech. Co jmenuje `IGNORE_UNITS` v `agent.cfg`, agent neposílá |
+| `storage_failing`, `storage_recovered` | `filesystems[].ro` | Oddíl, na který šlo zapisovat, je dvě minuty připojený jen pro čtení, a pak na něj jde zapisovat znovu. Oddílu, který zapisovatelný nikdy nebyl, si nikdo nevšímá. ext4 na jádrech zhruba od 5.15 do 6.14 po chybě přestane zapisovat a dál tvrdí, že zapisovat jde, takže tam to nepozná nikdo |
 
 U routeru jde restart a nedostatek paměti jen do historie. Dokud je v odstávce
 monitor, pod kterým agent hlásí, nic se neříká, a co je po ní pořád špatně, to ano.

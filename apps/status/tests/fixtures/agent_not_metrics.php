@@ -29,6 +29,9 @@ return [
     // The services the server's own settings let be restarted, with the state
     // each is in now (bk_restart_services_read).
     'restart_services',
+    // failed_units: names of systemd's failed units, judged by bk_unit_rule.
+    // ro: whether a mount of filesystems is read-only, judged by bk_readonly_rule.
+    'failed_units', 'ro',
     // States (true/false) - they belong in events, not charts. A line jumping
     // between 0 and 1 says less than a record "WAN dropped at 3:14".
     'wan_up', 'lte_up', 'tailscale_up', 'sqm_enabled', 'sqm_ecn', 'dns_encryption',
@@ -39,6 +42,8 @@ return [
     // wan_internet: true/false verdict of one echo bound to the WAN device - state
     // for the wan_lost alert, not a time series.
     'wan_internet',
+    // lte_internet: the same echo through the LTE backup, for lte_backup_lost.
+    'lte_internet',
     // wan_l3_device: the name of the WAN device - a role label for the traffic split, not a number.
     'wan_l3_device',
     'firewall_enabled',

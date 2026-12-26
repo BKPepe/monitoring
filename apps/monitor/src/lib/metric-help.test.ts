@@ -72,7 +72,8 @@ describe('metricHelp', () => {
     const help = metricHelp('agent_prev_cpu_ms', t);
     // The chart label says "run"; only the explainer says which one.
     expect(help?.what).toContain('předchozího běhu');
-    expect(help?.how).toContain('/proc/<agent>/stat');
+    // agent.ps1 cannot count the programs it started, the others can.
+    expect(help?.how).toContain('Windows');
     expect(help?.source).toBe(metricHelp('agent_run_ms', t)?.source);
   });
 

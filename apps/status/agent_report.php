@@ -265,6 +265,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
 
     // What the server's own settings let the dashboard restart (agent.sh, agent.py).
     $bk_restart_services = bk_restart_services_read($data['restart_services'] ?? null);
+    $bk_failed_units = bk_failed_units_read($data['failed_units'] ?? null);
 
     // Process checks for the VPS. A list the agent could not read is not a
     // list of nothing: the last known state holds (bk_watched_processes).
@@ -382,7 +383,17 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         // so a lost backup is reported once and its recovery once.
         $lte_backup_alert_sent = !empty($old_details['lte_backup_alert_sent']);
         $lte_backup_bad_streak = (int)($old_details['lte_backup_bad_streak'] ?? 0);
+        // The echo through the backup. A router that restarted has to count its
+        // lost echoes again, and that is no recovery: the old "false" stays until
+        // an echo answers.
+        $ow_lte_internet = bk_agent_bool($data, 'lte_internet');
+        if ($ow_lte_internet === null && array_key_exists('lte_internet', $data) && ($old_details['lte_internet'] ?? null) === false) {
+            $ow_lte_internet = false;
+        }
+        $lte_internet_seen = $ow_lte_internet === true || !empty($old_details['lte_internet_seen']);
         $lte_backup = bk_lte_backup_state([
+            'lte_internet' => $ow_lte_internet,
+            'lte_internet_seen' => $lte_internet_seen,
             'lte_up' => $ow_lte_up,
             'lte_connected' => $ow_lte_connected,
             'lte_sim_state' => $ow_lte_sim_state,
@@ -400,7 +411,8 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         } elseif ($lte_backup['ok'] === true) {
             $lte_backup_bad_streak = 0;
             if ($lte_backup_alert_sent) {
-                $bk_pending_notifications[] = ['lte_backup_restored', 'Modem je opět přihlášen do mobilní sítě, SIM je připravená.'];
+                $bk_pending_notifications[] = ['lte_backup_restored', $ow_lte_internet === true
+                    ? 'Data přes LTE zálohu zase procházejí.' : 'Modem je opět přihlášen do mobilní sítě, SIM je připravená.'];
                 log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'lte_backup_restored', 'LTE záloha je opět funkční.');
                 $lte_backup_alert_sent = false;
             }
@@ -413,8 +425,11 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         // unnoticed for as long as the backup holds. Same debounce and latch.
         $wan_alert_sent = !empty($old_details['wan_alert_sent']);
         $wan_bad_streak = (int)($old_details['wan_bad_streak'] ?? 0);
-        $wan_link = bk_wan_link_state(['wan_up' => $ow_wan_up, 'wan_internet' => $ow_wan_internet, 'wan_proto' => $ow_wan_proto]);
+        $wan_bad_reason = $old_details['wan_bad_reason'] ?? null;
+        $wan_link = bk_wan_link_state(['wan_up' => $ow_wan_up, 'wan_internet' => $ow_wan_internet, 'wan_proto' => $ow_wan_proto,
+            'wan_bad_reason' => $wan_bad_reason]);
         if ($wan_link['ok'] === false) {
+            $wan_bad_reason = $wan_link['reason'];
             $wan_bad_streak++;
             if (!$wan_alert_sent && $wan_bad_streak >= 2) {
                 $bk_pending_notifications[] = ['wan_lost', $wan_link['text']];
@@ -422,6 +437,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
                 $wan_alert_sent = true;
             }
         } elseif ($wan_link['ok'] === true) {
+            $wan_bad_reason = null;
             $wan_bad_streak = 0;
             if ($wan_alert_sent) {
                 $wan_back = 'Primární připojení (WAN) je opět funkční.'
@@ -492,6 +508,8 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'ups_status' => $ow_ups_status,
             'ups_battery_pct' => $ow_ups_battery,
             'restart_services' => $bk_restart_services,
+            'failed_units' => $bk_failed_units,
+            'filesystems' => $data['filesystems'] ?? null,
         ], $old_details, $bk_in_window, fn (): array => bk_restart_device($pdo, (int)$monitor_id)['monitors'], bk_agent_offline_secs(), $bk_now);
         foreach (array_merge($bk_router_alerts['events'], $bk_machine_alerts['events']) as $bk_ev) {
             // status null = timeline only (X14): conntrack_normal and
@@ -641,6 +659,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'ups_since' => $bk_machine_alerts['state']['ups_since'],
             'ups_told' => $bk_machine_alerts['state']['ups_told'],
             'services_failed' => $bk_machine_alerts['state']['services_failed'],
+            'failed_units' => $bk_failed_units,
+            'units_failed' => $bk_machine_alerts['state']['units_failed'],
+            'fs_readonly' => $bk_machine_alerts['state']['fs_readonly'],
             'lan_subnet' => $ow_lan_subnet,
             'dhcp_leases_count' => $ow_dhcp_leases,
             'dhcp_reservations_count' => $ow_dhcp_reservations,
@@ -722,11 +743,14 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'ram_alert_threshold' => $ram_threshold,
             'hdd_alert_threshold' => $hdd_threshold,
             'lte_backup_alert_sent' => $lte_backup_alert_sent,
+            'lte_internet' => $ow_lte_internet,
+            'lte_internet_seen' => $lte_internet_seen,
             'wan_internet' => $ow_wan_internet,
             'net_lte' => $ow_net_lte,
             'wan_alert_sent' => $wan_alert_sent,
             'wan_lost_at' => $wan_lost_at,
             'wan_bad_streak' => $wan_bad_streak,
+            'wan_bad_reason' => $wan_bad_reason,
             'lte_backup_bad_streak' => $lte_backup_bad_streak,
             'agent_alert_sent' => false,
             'agent_last_seen' => time()
@@ -1004,8 +1028,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         // the 240 B of counter state the next step is computed from, the
         // missing processes, which decide the verdict while the list is unread,
         // and the disks and services that have been told: without them they
-        // would be told again.
-        $bk_details_protected = ['fs_alerts', 'ingest_issues', 'wan_counters_prev', 'missing_processes', 'smart_told', 'services_failed'];
+        // would be told again. Without units_failed the next list would count
+        // as the first one and what failed meanwhile would never be told.
+        $bk_details_protected = ['fs_alerts', 'ingest_issues', 'wan_counters_prev', 'missing_processes', 'smart_told', 'services_failed', 'units_failed', 'fs_readonly'];
         $bk_details_carried = $ow_report_reduced
             ? array_values(array_filter((array)($old_details['details_dropped'] ?? []), 'is_string'))
             : [];
@@ -1382,8 +1407,8 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
                 }
                 $cur_rx_b = (float)$ifitem['rx_bytes'];
                 $cur_tx_b = (float)$ifitem['tx_bytes'];
-                $cur_rx_p = isset($ifitem['rx_packets']) ? (int)$ifitem['rx_packets'] : 0;
-                $cur_tx_p = isset($ifitem['tx_packets']) ? (int)$ifitem['tx_packets'] : 0;
+                $cur_rx_p = isset($ifitem['rx_packets']) ? (float)$ifitem['rx_packets'] : null;
+                $cur_tx_p = isset($ifitem['tx_packets']) ? (float)$ifitem['tx_packets'] : null;
 
                 try {
                     $stmt_if->execute([$monitor_id, $ifname]);
@@ -1397,17 +1422,19 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
                     // (charts-15): the missing days' bytes are not today's traffic.
                     $if_today = $prevrow && (string)$prevrow['date'] === $today_str;
                     $if_age = ($prevrow && $prevrow['age_secs'] !== null) ? (int)$prevrow['age_secs'] : null;
-                    $if_book = fn ($prev_col, float $cur): float => bk_iface_traffic_booking(
-                        $prevrow ? (float)$prevrow[$prev_col] : null, $cur, $if_today, $if_age
-                    );
+                    // Packets that were not counted book nothing and leave the last
+                    // reading as it is.
+                    $if_last = fn (string $col): ?float => $prevrow && $prevrow[$col] !== null ? (float)$prevrow[$col] : null;
+                    $if_book = fn (string $prev_col, ?float $cur): float => $cur === null ? 0.0
+                        : bk_iface_traffic_booking($if_last($prev_col), $cur, $if_today, $if_age);
                     $d_rx_b = $if_book('last_rx_bytes', $cur_rx_b);
                     $d_tx_b = $if_book('last_tx_bytes', $cur_tx_b);
-                    $d_rx_p = (int)$if_book('last_rx_packets', (float)$cur_rx_p);
-                    $d_tx_p = (int)$if_book('last_tx_packets', (float)$cur_tx_p);
+                    $d_rx_p = (int)$if_book('last_rx_packets', $cur_rx_p);
+                    $d_tx_p = (int)$if_book('last_tx_packets', $cur_tx_p);
 
                     $stmt_upsert->execute([
                         $monitor_id, $ifname, $today_str, $d_rx_b, $d_tx_b, $d_rx_p, $d_tx_p,
-                        $cur_rx_b, $cur_tx_b, $cur_rx_p, $cur_tx_p
+                        $cur_rx_b, $cur_tx_b, $cur_rx_p ?? $if_last('last_rx_packets'), $cur_tx_p ?? $if_last('last_tx_packets')
                     ]);
                 } catch (PDOException $e) {
                     error_log('[agent_api] Interface traffic update skipped: ' . $e->getMessage());

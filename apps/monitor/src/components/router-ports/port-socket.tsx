@@ -65,6 +65,8 @@ function lteVerdict(s: PortSocket, t: T): string {
       return t('rsvc.lte_reason_invalid', 'SIM odmítnuta sítí');
     case 'not_connected':
       return t('rsvc.lte_reason_not_connected', 'Bez registrace v síti');
+    case 'no_internet':
+      return t('rsvc.lte_reason_no_internet', 'Data neprojdou');
     case 'interface_down':
       return t('rsvc.lte_reason_interface_down', 'Rozhraní vypnuté');
     case null:

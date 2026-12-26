@@ -778,6 +778,12 @@ check_true('a stavový kód je v textu', str_contains($v['text'], '902'));
 $v = bk_lte_backup_state(['lte_up' => false, 'lte_connected' => null, 'lte_sim_state' => null]);
 check_true('vypnuté rozhraní = nefunkční', $v['ok'] === false && $v['reason'] === 'interface_down');
 
+$le = fn (array $over): array => bk_lte_backup_state($over + ['lte_up' => true, 'lte_connected' => true, 'lte_sim_state' => 'ready', 'lte_internet' => false, 'lte_internet_seen' => true]);
+check('záloha je v síti, ale data neprojdou', [$le([])['ok'], $le([])['reason']], [false, 'no_internet']);
+check_true('operátor, u kterého ping nikdy neprošel, nic neříká', $le(['lte_internet_seen' => false])['ok'] === true);
+check('SIM a registrace jsou bližší důvod', [$le(['lte_sim_state' => 'no_sim'])['reason'], $le(['lte_connected' => false])['reason']], ['no_sim', 'not_connected']);
+check_true('ping přes modem je důkaz, i když modem mlčí', $le(['lte_connected' => null, 'lte_sim_state' => null, 'lte_internet' => true])['ok'] === true);
+
 // --- WAN link verdict (bk_wan_link_state) -------------------------------------
 //
 // Mirrors wanLinkState() in apps/monitor/src/lib/wan-link.ts (vitest there).
@@ -793,6 +799,10 @@ check_true('starý agent na AP: wan_up=false bez protokolu i pingu = bez verdikt
 check_true('ale s protokolem je vypnuté rozhraní opravdu výpadek', bk_wan_link_state(['wan_up' => false, 'wan_proto' => 'dhcp'])['ok'] === false);
 check_true('a s pingem false taky (bez protokolu)', bk_wan_link_state(['wan_up' => false, 'wan_internet' => false])['ok'] === false);
 check_true('oba signály dobré = funkční', bk_wan_link_state(['wan_up' => true, 'wan_internet' => true])['ok'] === true);
+check('po nepovedeném pingu nestačí, že je rozhraní nahoře: bez pingu není verdikt, ping rozhodne',
+    array_map(fn (?bool $ping): ?bool => bk_wan_link_state(['wan_up' => true, 'wan_internet' => $ping, 'wan_bad_reason' => 'no_internet'])['ok'], [null, true, false]),
+    [null, true, false]);
+check_true('po vypnutém rozhraní stačí, že je zase nahoře', bk_wan_link_state(['wan_up' => true, 'wan_bad_reason' => 'interface_down'])['ok'] === true);
 
 // --- PagerDuty event per status (bk_pagerduty_action) ---------------------------
 //
@@ -998,8 +1008,8 @@ check_true('bool = null', bk_agent_str(['h' => true], 'h') === null);
 check('číslo se vrátí jako řetězec', bk_agent_str(['h' => 12], 'h'), '12');
 check('porty: jen celá čísla 1-65535, každé jednou a seřazená',
     bk_agent_ports(['ports' => [443, '<img src=x onerror=alert(1)>', '22', 0, 70000, 443, 3.5, '8a', -1, ['x'], null, true]]), [22, 443]);
-check('porty: chybějící klíč nebo řetězec místo seznamu = prázdný seznam',
-    [bk_agent_ports([]), bk_agent_ports(['ports' => '22, 80'])], [[], []]);
+check('porty: chybějící klíč, null nebo řetězec místo seznamu = neví se, prázdný seznam = nic neposlouchá',
+    [bk_agent_ports([]), bk_agent_ports(['ports' => null]), bk_agent_ports(['ports' => '22, 80']), bk_agent_ports(['ports' => []])], [null, null, null, []]);
 check_true('true/false projdou', bk_agent_bool(['a' => true], 'a') === true && bk_agent_bool(['a' => false], 'a') === false);
 check_true('1/0 a "1"/"0"', bk_agent_bool(['a' => 1], 'a') === true && bk_agent_bool(['a' => '0'], 'a') === false);
 check_true('"false" je false, ne true jako u (bool)', bk_agent_bool(['a' => 'false'], 'a') === false);
@@ -1816,7 +1826,9 @@ foreach ($reg_new as $reg_key) {
     if (($reg_def['col'] ?? null) !== $reg_key || !in_array($reg_key, $schema_tables['vps_metrics'] ?? [], true)) {
         $reg_bad_col[] = $reg_key;
     }
-    if (($reg_def['only'] ?? null) !== ['openwrt']) {
+    // The agents of servers say how long they ran and what time they have, too.
+    $reg_only = in_array($reg_key, ['agent_run_ms', 'clock_skew_s', 'agent_prev_cpu_ms'], true) ? ['openwrt', 'vps'] : ['openwrt'];
+    if (($reg_def['only'] ?? null) !== $reg_only) {
         $reg_bad_only[] = $reg_key;
     }
     // metrics_daily.metric_key is VARCHAR(30).
@@ -1825,7 +1837,7 @@ foreach ($reg_new as $reg_key) {
     }
 }
 check('registr metrik: klíč = sloupec vps_metrics a sloupec existuje ve schématu', $reg_bad_col, []);
-check('registr metrik: nové metriky posílá jen OpenWrt', $reg_bad_only, []);
+check('registr metrik: nové metriky posílá jen OpenWrt, o běhu agenta i servery', $reg_bad_only, []);
 check('registr metrik: klíč se vejde do metrics_daily.metric_key', $reg_long, []);
 $reg_steps = [];
 foreach ($reg as $reg_key => $reg_def) {
@@ -2156,6 +2168,9 @@ $fs_3 = bk_fs_alert_eval($fs_one(95.0), $fs_2['state'], 90.0, $fs_now + 120);
 check('dvě hlášení nad limitem',
     [$fs_types($fs_1), $fs_types($fs_2), $fs_types($fs_3)], [[], ['fs_full'], []]);
 check('zaplněný oddíl jde jako storage_warning', $fs_2['events'][0]['status'], 'storage_warning');
+$fs_win = $fs_one(95.0, 'C:', ['system' => true]);
+check('systémový disk Windows hlásí hdd, ne ještě jednou oddíl',
+    bk_fs_alert_eval($fs_win, bk_fs_alert_eval($fs_win, [], 90.0, $fs_now)['state'], 90.0, $fs_now + 60)['events'], []);
 
 $fs_hold = bk_fs_alert_eval($fs_one(86.0), $fs_2['state'], 90.0, $fs_now + 180);
 $fs_free = bk_fs_alert_eval($fs_one(84.0), $fs_hold['state'], 90.0, $fs_now + 240);
@@ -2620,6 +2635,66 @@ check('monitor, který je dole nebo v odstávce, mluví sám', array_map(fn (arr
     [$monitor + ['restart_service' => 'nginx']])[1], [['status' => 'down'], ['status' => 'maintenance'], ['maintenance' => 1]]), ['', '', '']);
 check('monitor jiné služby nic nezadrží', str_starts_with($ma_services([[0, ['nginx' => 'failed']], [120, ['nginx' => 'failed']]],
     [['restart_service' => 'mysql', 'status' => 'down']])[1], 'service_failed: '), true);
+
+// Units of systemd. Each step is a report: seconds from the start, the failed units, in a window.
+$ma_units = function (array $steps, array $cur = []) use ($ma_run, $ma_said, $ma_text): array {
+    $state = [];
+    $out = [];
+    foreach ($steps as $step) {
+        [$at, $units] = $step;
+        $res = $ma_run($cur + ['failed_units' => $units === null ? null : bk_failed_units_read(['total' => $step[3] ?? count($units), 'units' => $units])],
+            $state, [], $step[2] ?? false, 3000, $at);
+        $state = $res['state'];
+        $out[] = $ma_said($res) === [] ? '' : implode(' | ', array_column($res['events'], 'status')) . ': ' . implode(' | ', array_column($res['events'], 'message'));
+    }
+    return $out;
+};
+check('co agent pošle jako selhané jednotky', array_map('bk_failed_units_read', [null, 'x', ['total' => 1], ['units' => []],
+    ['total' => 2, 'units' => ['a.service', 'dev-disk-by\\x2duuid.mount', 'a.service', '<b>', '', 7, ['x']]], ['total' => 30, 'units' => array_map(fn ($i) => "u{$i}.service", range(1, 25))]]),
+    [null, null, null, ['total' => 0, 'units' => []], ['total' => 2, 'units' => ['a.service', 'dev-disk-by\\x2duuid.mount']],
+        ['total' => 30, 'units' => array_map(fn ($i) => "u{$i}.service", range(1, 20))]]);
+check('co selhalo dřív než přišel nový agent, se nehlásí, nové selhání po dvou minutách jednou a konec po deseti',
+    $ma_units([[0, ['old.service']], [60, ['old.service', 'new.service']], [120, ['old.service', 'new.service']], [180, ['old.service', 'new.service']],
+        [240, ['old.service', 'new.service']], [300, []], [899, []], [900, []]]),
+    ['', '', '', 'unit_failed: Služba new.service na serveru selhala.', '', '', '', 'unit_restored: Služba new.service už selhání nehlásí.']);
+check('úloha časovače, která selhává při každém pokusu, se řekne jednou',
+    $ma_units([[0, []], [60, ['t.service']], [180, ['t.service']], [240, []], [300, ['t.service']], [900, ['t.service']], [960, []], [1020, ['t.service']]]),
+    ['', '', 'unit_failed: Služba t.service na serveru selhala.', '', '', '', '', '']);
+check('co se zvedlo do dvou minut, se neřekne vůbec', $ma_units([[0, []], [60, ['a.service']], [120, []], [180, ['a.service']], [240, ['a.service']]]), ['', '', '', '', '']);
+check('seznam, který agent nepřečetl, nic nemění', $ma_units([[0, []], [60, ['a.service']], [120, null], [180, ['a.service']], [240, null], [900, null]])
+    , ['', '', '', 'unit_failed: Služba a.service na serveru selhala.', '', '']);
+check('ze zkráceného seznamu konec neplyne', $ma_units([[0, []], [60, ['a.service']], [180, ['a.service']], [240, ['b.service'], false, 30], [900, ['b.service'], false, 30]])[4],
+    'unit_failed: Služba b.service na serveru selhala.');
+check('služba z RESTART_SERVICES má pravidlo svoje', $ma_units([[0, []], [60, ['nginx.service']], [600, ['nginx.service']]], ['restart_services' => [['name' => 'nginx', 'state' => null]]]), ['', '', '']);
+check('v odstávce se mlčí a po ní se řekne, co pořád selhává', $ma_units([[0, []], [60, ['a.service'], true], [600, ['a.service'], true], [660, ['a.service']]]),
+    ['', '', '', 'unit_failed: Služba a.service na serveru selhala.']);
+
+// A disk that turned read-only. Each step: seconds, mount => read-only, in a window.
+$ma_mounts = function (array $steps) use ($ma_run, $ma_said, $ma_text): array {
+    $state = [];
+    $out = [];
+    foreach ($steps as $step) {
+        [$at, $mounts] = $step;
+        $cur = ['filesystems' => $mounts === null ? null : array_map(fn ($m, $ro) => ['mount' => $m, 'ro' => $ro], array_keys($mounts), $mounts)];
+        $res = $ma_run($cur, $state, [], $step[2] ?? false, 3000, $at);
+        // agent_report.php stores the list only when the report has one.
+        $state = $res['state'] + array_filter($cur, 'is_array') + $state;
+        if ($mounts !== null) {
+            $state['filesystems'] = $cur['filesystems'];
+        }
+        $out[] = $ma_said($res) === [] ? '' : implode(' | ', $ma_said($res)) . ': ' . implode(' | ', array_column($res['events'], 'message'));
+    }
+    return $out;
+};
+check('oddíl, na který přestalo jít zapisovat, se řekne po dvou minutách jednou, a pak jeho konec',
+    $ma_mounts([[0, ['/' => false]], [60, ['/' => true]], [120, ['/' => true]], [180, ['/' => true]], [240, null], [300, ['/' => true]], [360, ['/' => false]], [420, ['/' => false]]]),
+    ['', '', '', 'fs_readonly -> storage_failing: Na oddíl / už nejde zapisovat, je jen pro čtení.', '', '', 'fs_writable -> storage_recovered: Na oddíl / jde zase zapisovat.', '']);
+check('co je jen pro čtení odjakživa, a agent, který režim neposílá, nic nehlásí',
+    [$ma_mounts([[0, ['/rom' => true]], [600, ['/rom' => true]]]), $ma_mounts([[0, ['/' => null]], [60, ['/' => true]], [600, ['/' => true]]])], [['', ''], ['', '', '']]);
+check('více oddílů je jedna zpráva', $ma_mounts([[0, ['/' => false, '/srv' => false]], [60, ['/' => true, '/srv' => true]], [180, ['/' => true, '/srv' => true]]])[2],
+    'fs_readonly -> storage_failing: Na oddíly / a /srv už nejde zapisovat, jsou jen pro čtení.');
+check('přepnutí v odstávce se řekne po ní', $ma_mounts([[0, ['/' => false]], [60, ['/' => true], true], [600, ['/' => true], true], [660, ['/' => true]]])[3],
+    'fs_readonly -> storage_failing: Na oddíl / už nejde zapisovat, je jen pro čtení.');
 
 // The window of the agent's own monitor.
 $ma_broken = ['smart' => $ma_disks('/dev/sda'), 'ups_status' => 'OB LB', 'restart_services' => [['name' => 'nginx', 'state' => 'failed']]];
@@ -5524,7 +5599,7 @@ foreach (['BK_HEALTH_FORMULA_VERSION', 'BK_HEALTH_MIN_COMPONENTS', 'BK_HEALTH_AV
         eval(trim($hs_c[0]));
     }
 }
-foreach (['BK_HEALTH_COMPONENTS', 'BK_HEALTH_ROUTER_LATCHES'] as $hs_name) {
+foreach (['BK_HEALTH_COMPONENTS', 'BK_HEALTH_ROUTER_LATCHES', 'BK_HEALTH_MACHINE_LISTS'] as $hs_name) {
     if (!defined($hs_name) && preg_match('/\nconst ' . $hs_name . ' = \[\n.*?\n\];/s', (string)file_get_contents(__DIR__ . '/../functions.php'), $hs_c)) {
         eval(trim($hs_c[0]));
     }
@@ -5667,6 +5742,24 @@ foreach (['BK_HEALTH_COMPONENTS', 'BK_HEALTH_ROUTER_LATCHES'] as $hs_name) {
         array_map(fn ($a) => [$a['kind'], $a['severity']], $hs_in['alerts']), [['wan_lost', 'critical'], ['conntrack_full', 'warning']]);
     $hs_in = bk_health_inputs($hs_router, $hs_latched, 99.0, null, $hs_lim, 14, $hs_now, true);
     check('zdraví/vstupy: veřejně žádné vnitřnosti routeru', $hs_in['alerts'], []);
+    // What a server's report was told for: one problem for each list, with the names.
+    $hs_told = ['since' => $hs_now - 900, 'told' => true];
+    $hs_server = ['services_failed' => ['nginx' => $hs_told, 'redis' => ['told' => false] + $hs_told],
+        'fs_readonly' => ['/data' => $hs_told],
+        'units_failed' => ['old.service' => ['told' => null, 'gone' => null] + $hs_told, 'backup.service' => ['gone' => null] + $hs_told,
+            'new.service' => ['told' => false, 'gone' => null] + $hs_told, 'over.service' => ['gone' => $hs_now - 60] + $hs_told]] + $hs_det;
+    $hs_vps_up = ['type' => 'vps'] + $hs_router;
+    $hs_in = bk_health_inputs($hs_vps_up, $hs_server, 100.0, null, $hs_lim, 14, $hs_now, false);
+    check('zdraví/vstupy: spadlé služby a disk jen pro čtení, ale jen to, co se řeklo a trvá',
+        array_map(fn ($a) => [$a['kind'], $a['severity'], $a['params']], $hs_in['alerts']),
+        [['service_failed', 'critical', ['nginx']], ['fs_readonly', 'critical', ['/data']], ['unit_failed', 'warning', ['backup.service']]]);
+    // 120 of a 100-point component that weighs 15 of the 90 measured: 16.7 points in the ratio 50 : 50 : 20.
+    check('zdraví: takový server přijde o celou složku a srážky mají jména', array_map(fn ($d) => [$d['kind'], $d['params'], $d['points']],
+        array_values(array_filter(bk_health_score($hs_in)['deductions'], fn ($d) => $d['component'] === 'alerts'))),
+        [['service_failed', ['nginx'], 6.9], ['fs_readonly', ['/data'], 6.9], ['unit_failed', ['backup.service'], 2.8]]);
+    check('zdraví/vstupy: veřejně žádná jména služeb ani disků', bk_health_inputs($hs_vps_up, $hs_server, 100.0, null, $hs_lim, 14, $hs_now, true)['alerts'], []);
+    check('zdraví/vstupy: ani ze starého hlášení (VPS hlásí po 5 min, 10 intervalů = 3000 s)',
+        bk_health_inputs(['last_checked' => null] + $hs_vps_up, ['agent_last_seen' => $hs_now - 3001] + $hs_server, 100.0, null, $hs_lim, 14, $hs_now, false)['alerts'], []);
     // 10 cadences of 60 s: 600 s is still current, 601 s is a stale snapshot.
     $hs_in = bk_health_inputs($hs_router, ['agent_last_seen' => $hs_now - 600] + $hs_latched, 99.0, null, $hs_lim, 14, $hs_now, false);
     check('zdraví/vstupy: hlášení staré 10 intervalů ještě platí', [$hs_in['cpu_pct'], $hs_in['cpu_temp_c'], count($hs_in['alerts'])], [12.0, 55.0, 2]);
@@ -5680,6 +5773,8 @@ foreach (['BK_HEALTH_COMPONENTS', 'BK_HEALTH_ROUTER_LATCHES'] as $hs_name) {
     check('zdraví: nulový limit taky ne (CPU i disk)', [$hs_pts(['cpu_pct' => 80.0, 'cpu_limit' => 0.0] + $hs_full, 'cpu_ram'), $hs_pts(['disk_pct' => 80.0, 'disk_limit' => 0.0] + $hs_full, 'disk')], [50, 50]);
     $hs_in = bk_health_inputs($hs_router, ['storage_disks' => [['smart' => ['state' => 'failing', 'passed' => false]]]] + $hs_det, 99.0, null, $hs_lim, 14, $hs_now, false);
     check('zdraví/vstupy: selhávající disk se pozná', $hs_in['smart_failed'], true);
+    $hs_smart = fn (?array $told): ?bool => bk_health_inputs($hs_vps_up, ['storage_disks' => null, 'smart_told' => $told] + $hs_det, 99.0, null, $hs_lim, 14, $hs_now, false)['smart_failed'];
+    check('zdraví/vstupy: i u serveru, který ho jen jmenuje, a bez něj se nic netvrdí', [$hs_smart(['/dev/sda']), $hs_smart(null)], [true, null]);
 
     // --- words -----------------------------------------------------------------
     $hs_lang = $GLOBALS['BK_LANG'] ?? null;
@@ -5687,8 +5782,14 @@ foreach (['BK_HEALTH_COMPONENTS', 'BK_HEALTH_ROUTER_LATCHES'] as $hs_name) {
     check('zdraví/slova: česky desetinná čárka, dostupnost se nezaokrouhlí nahoru na 100',
         [bk_health_value_text(99.996, '%', 'availability_low'), bk_health_value_text(1234.4, 'ms', 'latency_high'), bk_health_value_text(720, 's', 'stale'), bk_health_value_text(71.4, '°C', 'cpu_temp_high')],
         ['99,99 %', '1 234 ms', '12 min', '71 °C']);
+    check('zdraví/slova: spadlé služby a disky jménem, nejvýš tři', array_map('bk_health_deduction_label', [
+        ['kind' => 'service_failed', 'params' => ['nginx']], ['kind' => 'unit_failed', 'params' => ['a', 'b', 'c', 'd', 'e']], ['kind' => 'fs_readonly', 'params' => ['/', '/data']]]),
+        ['Služba serveru spadla: nginx', 'Služba systemd selhala: a, b, c (+2)', 'Oddíl jen pro čtení: /, /data']);
     $GLOBALS['BK_LANG'] = 'en';
     check('zdraví/slova: anglicky desetinná tečka', [bk_health_value_text(99.25, '%', 'availability_low'), bk_health_value_text(1234.4, 'ms', 'latency_high')], ['99.25 %', '1,234 ms']);
+    check('zdraví/slova: žádná srážka nemá místo slov svůj klíč', array_filter(
+        array_merge(array_column(BK_HEALTH_ROUTER_LATCHES, 0), array_column(BK_HEALTH_MACHINE_LISTS, 0)),
+        fn (string $kind): bool => str_contains(bk_health_deduction_label(['kind' => $kind, 'params' => ['x']]), $kind)), []);
     if ($hs_lang === null) {
         unset($GLOBALS['BK_LANG']);
     } else {

@@ -26,6 +26,8 @@ const BK_SERVICE_WATCHED_SECS = 900;
 /** One message about a restart and one about the memory in this time. The others are in the history. */
 const BK_REBOOT_TOLD_SECS = 21600;
 const BK_OOM_TOLD_SECS = 86400;
+/** How long a failed unit is off the list before it counts as over. One started by a timer leaves it for each try. */
+const BK_UNIT_GONE_SECS = 600;
 /** What systemd-detect-virt says of a machine that shares its kernel, and so the count of ended processes, with others. */
 const BK_SHARED_KERNELS = ['openvz', 'lxc', 'lxc-libvirt', 'systemd-nspawn', 'docker', 'podman', 'rkt', 'pouch', 'proot', 'container-other'];
 
@@ -37,8 +39,8 @@ const BK_SHARED_KERNELS = ['openvz', 'lxc', 'lxc-libvirt', 'systemd-nspawn', 'do
  * monitor is in maintenance only the history is written, and what is still
  * wrong when the window ends is judged then.
  *
- * @param array<string, mixed> $cur agent_type, uptime, oom_kills, virtualization, smart, ups_status, ups_battery_pct
- *        and restart_services of this report
+ * @param array<string, mixed> $cur agent_type, uptime, oom_kills, virtualization, smart, ups_status, ups_battery_pct,
+ *        restart_services, failed_units (bk_failed_units_read) and filesystems of this report
  * @param array<string, mixed> $state last_details
  * @param callable(): list<array<string, mixed>> $device the monitors of the device (bk_restart_device), read only when a rule asks
  * @param ?int $offline_secs bk_agent_offline_secs()
@@ -54,6 +56,8 @@ function bk_machine_alert_eval(array $cur, array $state, bool $in_window, callab
         'ups_since' => $at('ups_since'),
         'ups_told' => in_array($state['ups_told'] ?? null, ['battery', 'low'], true) ? $state['ups_told'] : null,
         'services_failed' => is_array($state['services_failed'] ?? null) ? $state['services_failed'] : null,
+        'units_failed' => is_array($state['units_failed'] ?? null) ? $state['units_failed'] : null,
+        'fs_readonly' => is_array($state['fs_readonly'] ?? null) ? $state['fs_readonly'] : null,
     ];
     $router = ($cur['agent_type'] ?? null) === 'openwrt';
     $events = [];
@@ -105,6 +109,11 @@ function bk_machine_alert_eval(array $cur, array $state, bool $in_window, callab
         [$st, $service_events] = bk_service_rule($st, is_array($cur['restart_services'] ?? null) ? $cur['restart_services'] : [], $device, $now);
         $events = [...$events, ...$disk_events, ...$power_events, ...$service_events];
     }
+    // These two compare with the report before, so they follow a window too and only wait with the words.
+    $offered = array_column(is_array($cur['restart_services'] ?? null) ? $cur['restart_services'] : [], 'name');
+    [$st, $unit_events] = bk_unit_rule($st, $cur['failed_units'] ?? null, $offered, $in_window, $now);
+    [$st, $mount_events] = bk_readonly_rule($st, $cur['filesystems'] ?? null, $state['filesystems'] ?? null, $in_window, $now);
+    $events = [...$events, ...$unit_events, ...$mount_events];
     return ['events' => $events, 'state' => $st, 'rebooted' => $rebooted];
 }
 
@@ -271,6 +280,151 @@ function bk_service_rule(array $st, array $services, callable $device, int $now)
             count($back) === 1 ? "Služba {$back[0]} zase běží." : 'Služby ' . bk_names_cs($back) . ' zase běží.');
     }
     $st['services_failed'] = $failed !== [] ? $failed : null;
+    return [$st, $events];
+}
+
+/**
+ * What systemd lists as failed, null when the agent could not tell or does not
+ * know the question. Up to twenty names, and how many there are. Pure.
+ *
+ * @return array{total: int, units: list<string>}|null
+ */
+function bk_failed_units_read(mixed $raw): ?array {
+    if (!is_array($raw) || !is_array($raw['units'] ?? null)) {
+        return null;
+    }
+    $units = [];
+    foreach ($raw['units'] as $name) {
+        if (is_string($name) && preg_match('/^[A-Za-z0-9:_.\\\\@-]{1,255}$/D', $name) === 1) {
+            $units[$name] = $name;
+        }
+    }
+    $units = array_slice(array_values($units), 0, 20);
+    return ['total' => max(count($units), bk_ranged_int($raw['total'] ?? null, 0, 100000) ?? 0), 'units' => $units];
+}
+
+/**
+ * A unit that has failed since the agent first sent the list. What had failed
+ * before that is in the findings only: a new version of the agent must not
+ * announce a fault that is months old.
+ *
+ * The services offered for a restart have a rule of their own. Those somebody
+ * has named, so they are told at once. A unit nobody named, a nightly job for
+ * example, is a warning and waits for the end of the quiet hours.
+ *
+ * @param array<string, mixed> $st
+ * @param array{total: int, units: list<string>}|null $failed bk_failed_units_read()
+ * @param list<string> $offered the names in restart_services
+ * @return array{0: array<string, mixed>, 1: list<array<string, mixed>>}
+ */
+function bk_unit_rule(array $st, ?array $failed, array $offered, bool $in_window, int $now): array {
+    if ($failed === null) {
+        return [$st, []];
+    }
+    $first = $st['units_failed'] === null;
+    $known = [];
+    $due = [];
+    $back = [];
+    foreach ($failed['units'] as $name) {
+        if (in_array($name, $offered, true) || in_array(preg_replace('/\.service$/D', '', $name), $offered, true)) {
+            continue;
+        }
+        $row = $st['units_failed'][$name] ?? ['since' => $now, 'told' => $first ? null : false];
+        $row['gone'] = null;
+        if ($row['told'] === false && !$in_window && $now - (int)$row['since'] >= BK_MACHINE_HOLD_SECS) {
+            $row['told'] = true;
+            $due[] = $name;
+        }
+        $known[$name] = $row;
+    }
+    // A list cut at twenty names says nothing of the units that are not on it.
+    $whole = $failed['total'] <= count($failed['units']);
+    foreach (array_diff_key((array)$st['units_failed'], $known) as $name => $row) {
+        if ($row['told'] === false && $whole) {
+            continue;
+        }
+        $row['gone'] = $whole ? ($row['gone'] ?? $now) : null;
+        if ($row['gone'] === null || $now - (int)$row['gone'] < BK_UNIT_GONE_SECS || $in_window) {
+            $known[$name] = $row;
+        } elseif ($row['told'] === true) {
+            $back[] = (string)$name;
+        }
+    }
+    $st['units_failed'] = array_slice($known, 0, 40, true);
+    $events = [];
+    if ($due !== []) {
+        $one = count($due) === 1;
+        $events[] = bk_router_alert_event('unit_failed', 'unit_failed',
+            $one ? "Služba {$due[0]} na serveru selhala." : 'Na serveru selhaly služby ' . bk_names_cs($due) . '.')
+            + ['more' => "Důvod ukáže systemctl status {$due[0]}. Co hlásit nechcete, napište do IGNORE_UNITS v agent.cfg."];
+    }
+    if ($back !== []) {
+        $events[] = bk_router_alert_event('unit_restored', 'unit_restored',
+            count($back) === 1 ? "Služba {$back[0]} už selhání nehlásí." : 'Služby ' . bk_names_cs($back) . ' už selhání nehlásí.');
+    }
+    return [$st, $events];
+}
+
+/**
+ * A disk that could be written to and now cannot. Linux switches it so after a
+ * fault of the storage: the server still answers, and everything that writes
+ * is broken. One that is read-only by design was never seen otherwise.
+ *
+ * @param array<string, mixed> $st
+ * @param mixed $before filesystems of the report before
+ * @return array{0: array<string, mixed>, 1: list<array<string, mixed>>}
+ */
+function bk_readonly_rule(array $st, mixed $filesystems, mixed $before, bool $in_window, int $now): array {
+    if (!is_array($filesystems)) {
+        return [$st, []];
+    }
+    $modes = static function (mixed $list): array {
+        $out = [];
+        foreach (is_array($list) ? array_slice($list, 0, 64) : [] as $fs) {
+            if (is_array($fs) && is_string($fs['mount'] ?? null) && is_bool($fs['ro'] ?? null)) {
+                $out[mb_substr($fs['mount'], 0, 128)] = $fs['ro'];
+            }
+        }
+        return $out;
+    };
+    $was = $modes($before);
+    $known = [];
+    $due = [];
+    $back = [];
+    foreach ($modes($filesystems) as $mount => $ro) {
+        $row = $st['fs_readonly'][$mount] ?? null;
+        if (!$ro) {
+            if (!empty($row['told'])) {
+                if ($in_window) {
+                    $known[$mount] = $row;
+                } else {
+                    $back[] = (string)$mount;
+                }
+            }
+            continue;
+        }
+        $row ??= ($was[$mount] ?? null) === false ? ['since' => $now, 'told' => false] : null;
+        if ($row === null) {
+            continue;
+        }
+        if (!$row['told'] && !$in_window && $now - (int)$row['since'] >= BK_MACHINE_HOLD_SECS) {
+            $row['told'] = true;
+            $due[] = (string)$mount;
+        }
+        $known[$mount] = $row;
+    }
+    $st['fs_readonly'] = $known !== [] ? $known : null;
+    $events = [];
+    if ($due !== []) {
+        $events[] = bk_router_alert_event('fs_readonly', 'storage_failing',
+            count($due) === 1 ? "Na oddíl {$due[0]} už nejde zapisovat, je jen pro čtení."
+                : 'Na oddíly ' . bk_names_cs($due) . ' už nejde zapisovat, jsou jen pro čtení.')
+            + ['more' => 'Linux to dělá po chybě úložiště. Zálohujte data a podívejte se do protokolu jádra (dmesg).'];
+    }
+    if ($back !== []) {
+        $events[] = bk_router_alert_event('fs_writable', 'storage_recovered',
+            (count($back) === 1 ? "Na oddíl {$back[0]}" : 'Na oddíly ' . bk_names_cs($back)) . ' jde zase zapisovat.');
+    }
     return [$st, $events];
 }
 

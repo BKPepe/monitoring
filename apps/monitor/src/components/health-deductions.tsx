@@ -19,6 +19,8 @@ const OUTAGE_KINDS = new Set([
   'smart_failed',
   'firewall_disabled',
   'dns_resolver_failed',
+  'service_failed',
+  'fs_readonly',
 ]);
 
 /**
@@ -73,7 +75,7 @@ export function HealthDeductions({
             key={`${d.monitorId ?? ''}-${d.kind}-${i}`}
             className="grid grid-cols-[minmax(0,1fr)_3rem_2.25rem] items-center gap-3 sm:grid-cols-[minmax(0,1fr)_6rem_2.25rem]"
           >
-            <span className="text-muted-foreground min-w-0 text-xs leading-snug">
+            <span className="text-muted-foreground min-w-0 text-xs leading-snug break-words">
               {device && d.monitorId != null ? (
                 <Link
                   to={`/infrastructure/${d.monitorId}`}

@@ -591,12 +591,15 @@ function bk_agent_str(array $data, string $key, int $max = 255): ?string {
  * device's agent key (it sits in agent.cfg) could run a script in the admin's
  * session.
  *
- * @return list<int>
+ * Null when the agent sends no list: it could not read it, or it is a router,
+ * which never sends one. An empty list says that nothing listens.
+ *
+ * @return list<int>|null
  */
-function bk_agent_ports(array $data): array {
+function bk_agent_ports(array $data): ?array {
     $raw = $data['ports'] ?? null;
     if (!is_array($raw)) {
-        return [];
+        return null;
     }
     $ports = [];
     foreach ($raw as $p) {
@@ -1158,13 +1161,13 @@ function bk_metric_column_map(): array {
     'wan_ring_drops' => ['col' => 'wan_ring_drops', 'unit' => '', 'label' => 'Zahozeno ve frontě portu WAN', 'only' => ['openwrt'], 'step' => true],
     'wan_link_flaps' => ['col' => 'wan_link_flaps', 'unit' => '', 'label' => 'Výpadky linky na portu WAN', 'only' => ['openwrt'], 'step' => true],
     'conntrack_drops' => ['col' => 'conntrack_drops', 'unit' => '', 'label' => 'Odmítnutá spojení v conntracku', 'only' => ['openwrt'], 'step' => true],
-    'agent_run_ms' => ['col' => 'agent_run_ms', 'unit' => 'ms', 'label' => 'Doba běhu agenta', 'only' => ['openwrt']],
+    'agent_run_ms' => ['col' => 'agent_run_ms', 'unit' => 'ms', 'label' => 'Doba běhu agenta', 'only' => ['openwrt', 'vps']],
     // Absolute value: a median of a signed column cannot be derived from a
     // daily avg/min/max, a weighted mean of a non-negative one can.
-    'clock_skew_s' => ['col' => 'clock_skew_s', 'unit' => 's', 'label' => 'Odchylka hodin routeru', 'only' => ['openwrt']],
+    'clock_skew_s' => ['col' => 'clock_skew_s', 'unit' => 's', 'label' => 'Odchylka hodin zařízení', 'only' => ['openwrt', 'vps']],
     // Agent 0.1.9: CPU time of the PREVIOUS run (user + system, children
     // included), a level like agent_run_ms. / 60,000 = the share of one core.
-    'agent_prev_cpu_ms' => ['col' => 'agent_prev_cpu_ms', 'unit' => 'ms', 'label' => 'CPU čas běhu agenta', 'only' => ['openwrt']],
+    'agent_prev_cpu_ms' => ['col' => 'agent_prev_cpu_ms', 'unit' => 'ms', 'label' => 'CPU čas běhu agenta', 'only' => ['openwrt', 'vps']],
     // Agent 0.1.13: the WAN port's own counters, hourly STEPS of the same
     // `ethtool -S` read as wan_ring_drops. They split what wan_errors and
     // wan_ring_drops lump together: damaged frames from the line (CRC, MAC
@@ -1244,7 +1247,7 @@ function bk_metric_labels_en(): array {
     'wan_errors' => 'WAN port errors', 'wan_drops' => 'Dropped packets on WAN (incl. unknown protocols)',
     'wan_ring_drops' => 'Dropped in the WAN port queue', 'wan_link_flaps' => 'Link drops on the WAN port',
     'conntrack_drops' => 'Connections refused by conntrack',
-    'agent_run_ms' => 'Agent run time', 'clock_skew_s' => 'Router clock offset',
+    'agent_run_ms' => 'Agent run time', 'clock_skew_s' => 'Device clock offset',
     'agent_prev_cpu_ms' => 'Agent run CPU time',
     'wan_rx_overrun' => 'Receive FIFO overruns on the WAN port',
     'wan_rx_discard' => 'Frames discarded by the WAN port (address filter or no room)',
@@ -3485,6 +3488,21 @@ function bk_get_knowledge_tips($monitor, $details, $check_stages, $status, $enab
                 $add('critical', 'knowledge_tip_service_failed', (string)$service['name']);
             }
         }
+        // What else systemd lists as failed (agent_alerts.php). A service from the list above has its line.
+        $offered = array_column(is_array($details['restart_services'] ?? null) ? $details['restart_services'] : [], 'name');
+        $units = array_filter((array)($details['failed_units']['units'] ?? []), static fn ($name): bool
+            => is_string($name) && !in_array($name, $offered, true) && !in_array(preg_replace('/\.service$/D', '', $name), $offered, true));
+        if ($units !== []) {
+            $more = (int)($details['failed_units']['total'] ?? 0) - count((array)$details['failed_units']['units']);
+            $add('warn', 'knowledge_tip_units_failed', implode(', ', $units) . ($more > 0 ? " (+{$more})" : ''));
+        }
+        foreach (array_keys(is_array($details['fs_readonly'] ?? null) ? $details['fs_readonly'] : []) as $mount) {
+            $add('critical', 'knowledge_tip_fs_readonly', (string)$mount);
+        }
+        // The agents refuse an action whose time differs by over 30 seconds. A router has the weekly rule clock_skew.
+        if (($details['agent_type'] ?? null) !== 'openwrt' && (int)($details['clock_skew_s'] ?? 0) > 20) {
+            $add('warn', 'knowledge_tip_clock_skew', (string)(int)$details['clock_skew_s']);
+        }
         if ($monitor && !empty($monitor['monitored_processes'])) {
             $missing = $details['missing_processes'] ?? [];
             foreach ($missing as $proc) {
@@ -3907,21 +3925,6 @@ function bk_baseline_anomaly_from_stats(?float $mean, ?float $sigma, ?int $count
  * @return array{ok: bool|null, reason: string|null, text: string|null}
  */
 /**
- * Whether a router's primary link (WAN) carries traffic.
- *
- * Two signals from the OpenWrt agent: the interface state (`wan_up`, all
- * versions) and one ICMP echo bound to the WAN device (`wan_internet`,
- * agent 0.1.1+). Either one false means the primary link is dead - while
- * the router itself may still report through the LTE backup, which is
- * exactly when nobody would notice otherwise. An older agent that does not
- * measure reachability is judged on the interface alone; no signal at all
- * is no verdict.
- *
- * Mirrors wanLinkState() in apps/monitor/src/lib/wan-link.ts.
- *
- * @return array{ok: bool|null, reason: string|null, text: string|null}
- */
-/**
  * PagerDuty event for a notification status: 'trigger' for something that
  * needs a human now, 'resolve' for its recovery, null for everything that
  * belongs on other channels (warnings, maintenance, an expiring certificate).
@@ -3940,7 +3943,7 @@ function bk_alert_color_class(string $status): string {
         // A public address back on the WAN.
         'public_ipv4_restored', 'wan_ipv6_restored',
         // The end of what a machine said of itself.
-        'ups_power_back', 'service_restored'], true)) {
+        'ups_power_back', 'service_restored', 'unit_restored'], true)) {
         return 'good';
     }
     if (in_array($status, ['maintenance', 'vps_warning', 'latency_degraded', 'ssl_expiring', 'ssl_invalid', 'config_change', 'storage_warning',
@@ -3952,7 +3955,7 @@ function bk_alert_color_class(string $status): string {
         // only reaching it from the internet does not.
         'public_ipv4_lost', 'wan_ipv6_lost',
         // The machine works through these too. A service that has fallen over does not.
-        'server_rebooted', 'oom_kill', 'ups_on_battery',
+        'server_rebooted', 'oom_kill', 'ups_on_battery', 'unit_failed',
         // What the quiet hours held back, no outage among it.
         'quiet_hours'], true)) {
         return 'warn';
@@ -4300,6 +4303,25 @@ function bk_maintenance_window_expired(array $monitor, int $now): bool {
     return $end !== false && $now > $end;
 }
 
+/**
+ * Whether a router's primary link (WAN) carries traffic.
+ *
+ * Two signals from the OpenWrt agent: the interface state (`wan_up`, all
+ * versions) and one ICMP echo bound to the WAN device (`wan_internet`,
+ * agent 0.1.1+). Either one false means the primary link is dead - while
+ * the router itself may still report through the LTE backup, which is
+ * exactly when nobody would notice otherwise. An older agent that does not
+ * measure reachability is judged on the interface alone. No signal at all
+ * is no verdict.
+ *
+ * After a failed echo only an echo says that the line is back: the interface
+ * was up all that time. `wan_bad_reason` is why the reports before found the
+ * line bad.
+ *
+ * Mirrors wanLinkState() in apps/monitor/src/lib/wan-link.ts.
+ *
+ * @return array{ok: bool|null, reason: string|null, text: string|null}
+ */
 function bk_wan_link_state(array $d): array {
     $up = array_key_exists('wan_up', $d) && is_bool($d['wan_up']) ? $d['wan_up'] : null;
     $internet = array_key_exists('wan_internet', $d) && is_bool($d['wan_internet']) ? $d['wan_internet'] : null;
@@ -4320,6 +4342,9 @@ function bk_wan_link_state(array $d): array {
     if ($internet === false) {
         return ['ok' => false, 'reason' => 'no_internet', 'text' => 'Primární připojení (WAN) je nahoře, ale ven přes něj neprojde ani ping (1.1.1.1 / 9.9.9.9).'];
     }
+    if ($internet === null && ($d['wan_bad_reason'] ?? null) === 'no_internet') {
+        return ['ok' => null, 'reason' => null, 'text' => null];
+    }
     return ['ok' => true, 'reason' => null, 'text' => null];
 }
 
@@ -4330,6 +4355,10 @@ function bk_lte_backup_state(array $d): array {
     $pin_left = array_key_exists('lte_sim_pin_left', $d) ? $d['lte_sim_pin_left'] : null;
     $conn_code = array_key_exists('lte_conn_code', $d) ? $d['lte_conn_code'] : null;
     $sim_status = array_key_exists('lte_sim_status_code', $d) ? $d['lte_sim_status_code'] : null;
+
+    // One echo through the modem's device (agent 0.1.17). A lost one counts only
+    // where an echo has come back before, some operators drop pings.
+    $internet = is_bool($d['lte_internet'] ?? null) ? $d['lte_internet'] : null;
 
     if ($up === null && $connected === null && $sim === null) {
         return ['ok' => null, 'reason' => null, 'text' => null];
@@ -4355,7 +4384,10 @@ function bk_lte_backup_state(array $d): array {
         $code = is_numeric($conn_code) ? " (stav {$conn_code})" : '';
         return ['ok' => false, 'reason' => 'not_connected', 'text' => "Modem není přihlášen do mobilní sítě{$code}."];
     }
-    if ($connected === true) {
+    if ($internet === false && !empty($d['lte_internet_seen'])) {
+        return ['ok' => false, 'reason' => 'no_internet', 'text' => 'Modem je v síti, ale data přes něj neprojdou (tři pokusy o ping po sobě bez odpovědi).'];
+    }
+    if ($connected === true || $internet === true) {
         return ['ok' => true, 'reason' => null, 'text' => null];
     }
     // Interface up, modem silent about registration: not a verdict.
@@ -4440,11 +4472,9 @@ function bk_get_network_insights($pdo, $monitor, $details) {
     }
 
     // DNS cache efficiency
-    if (isset($details['dns_queries']) && $details['dns_queries'] !== null && $details['dns_queries'] > 0) {
-        $hits = (int)($details['dns_cache_hits'] ?? 0);
-        $total = (int)$details['dns_queries'];
-        $hit_rate = $total > 0 ? ($hits / $total) * 100 : 0;
-        if ($hit_rate < 50 && $total > 100) {
+    if (isset($details['dns_queries'], $details['dns_cache_hits']) && $details['dns_queries'] > 100) {
+        $hit_rate = (int)$details['dns_cache_hits'] / (int)$details['dns_queries'] * 100;
+        if ($hit_rate < 50) {
             $insights[] = [
                 'type' => 'network',
                 'icon' => 'fa-magnifying-glass',
@@ -4582,6 +4612,7 @@ function bk_get_network_insights($pdo, $monitor, $details) {
             'invalid' => 'net_insight_lte_reason_invalid',
             'not_connected' => 'net_insight_lte_reason_not_connected',
             'interface_down' => 'net_insight_lte_reason_interface_down',
+            'no_internet' => 'net_insight_lte_reason_no_internet',
         ];
         $insights[] = [
             'type' => 'network',
@@ -4594,6 +4625,7 @@ function bk_get_network_insights($pdo, $monitor, $details) {
             'detail' => t(match ($lte_backup['reason']) {
                 'interface_down' => 'net_insight_lte_backup_detail_down',
                 'not_connected' => 'net_insight_lte_backup_detail_unregistered',
+                'no_internet' => 'net_insight_lte_backup_detail_no_internet',
                 default => 'net_insight_lte_backup_detail',
             }),
         ];
@@ -10178,15 +10210,28 @@ const BK_HEALTH_ROUTER_LATCHES = [
 ];
 
 /**
+ * What a machine's report has been told for (agent_alerts.php) and what still
+ * lasts. One problem for each list, however many names are on it, and the
+ * names go into its words. A unit that had failed before the first list was
+ * never told, so it stays a finding and costs nothing.
+ */
+const BK_HEALTH_MACHINE_LISTS = [
+    'services_failed' => ['service_failed', 'critical'],
+    'fs_readonly' => ['fs_readonly', 'critical'],
+    'units_failed' => ['unit_failed', 'warning'],
+];
+
+/**
  * The inputs of bk_health_score() for one monitor, from what is stored about
  * it. Pure: the caller reads the 7-day availability, the last hour's latency
  * and the open incidents in one batch for many monitors
  * (bk_health_for_monitors).
  *
- * Hardware readings (CPU/RAM, disks, temperatures) and the router's latches
- * of a report older than 10 cadences are left out: they describe the machine
- * as it was, not as it is, and the stale data already costs its freshness.
- * The public view gets no router latches - they are the router's internals.
+ * Hardware readings (CPU/RAM, disks, temperatures), the router's latches and
+ * the failed services of a report older than 10 cadences are left out: they
+ * describe the machine as it was, not as it is, and the stale data already
+ * costs its freshness. The public view gets neither latches nor the names of
+ * services and disks - they are the machine's internals.
  *
  * @param array<string,mixed> $monitor a monitors row
  * @param array<string,mixed> $details its decoded last_details
@@ -10250,6 +10295,13 @@ function bk_health_inputs(array $monitor, array $details, ?float $availability, 
                     $alerts[] = ['kind' => $kind, 'severity' => $severity, 'params' => []];
                 }
             }
+            foreach (BK_HEALTH_MACHINE_LISTS as $list => [$kind, $severity]) {
+                $told = array_filter(is_array($details[$list] ?? null) ? $details[$list] : [], static fn ($row): bool
+                    => is_array($row) && ($row['told'] ?? null) === true && !isset($row['gone']));
+                if ($told !== []) {
+                    $alerts[] = ['kind' => $kind, 'severity' => $severity, 'params' => array_map('strval', array_keys($told))];
+                }
+            }
         }
     }
 
@@ -10276,6 +10328,10 @@ function bk_health_inputs(array $monitor, array $details, ?float $availability, 
         } elseif (($smart['passed'] ?? null) === true && $smart_failed === null) {
             $smart_failed = false;
         }
+    }
+    // A server sends one sentence for all its disks. Which of them fail is kept by agent_alerts.php.
+    if (!empty($details['smart_told'])) {
+        $smart_failed = true;
     }
 
     return [
@@ -10489,6 +10545,9 @@ function bk_health_deduction_label(array $d): string {
         'conntrack_full' => t('health_d_conntrack_full'),
         'firewall_disabled' => t('health_d_firewall_disabled'),
         'dns_resolver_failed' => t('health_d_dns_resolver_failed'),
+        // Three names say enough here, the findings on the same page list them all.
+        'service_failed', 'unit_failed', 'fs_readonly' => sprintf(t('health_d_' . $kind),
+            implode(', ', array_slice($params, 0, 3)) . (count($params) > 3 ? ' (+' . (count($params) - 3) . ')' : '')),
         default => $kind,
     };
     if (is_numeric($d['limit'] ?? null)) {
@@ -11480,7 +11539,8 @@ function bk_fs_alert_eval($filesystems, $fs_state, float $threshold, ?int $now =
             continue;
         }
         $mount = $fs['mount'];
-        if (in_array($mount, $skip_mounts, true) || in_array($fs['fstype'] ?? null, $skip_fstypes, true)) {
+        // agent.ps1 marks the drive of the system, which hdd speaks for.
+        if (in_array($mount, $skip_mounts, true) || in_array($fs['fstype'] ?? null, $skip_fstypes, true) || !empty($fs['system'])) {
             continue;
         }
         $total_kb = $fs['total_kb'] ?? null;
@@ -14158,6 +14218,7 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
             'disk_emmc_eol' => 'digest_event_disk_emmc_eol',
             'disk_temp_critical' => 'digest_event_disk_temp_critical',
             'fs_full' => 'digest_event_fs_full',
+            'fs_readonly' => 'digest_event_fs_readonly',
             'disk_replaced' => 'digest_event_disk_replaced',
             // The seven NOTIFYING router events of alert sheet 2.2. The
             // timeline-only ones (conntrack_normal, router_rebooted and the
@@ -14182,6 +14243,8 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
             'ups_power_back' => 'digest_event_ups_power_back',
             'service_failed' => 'digest_event_service_failed',
             'service_restored' => 'digest_event_service_restored',
+            'unit_failed' => 'digest_event_unit_failed',
+            'unit_restored' => 'digest_event_unit_restored',
         ] + ($ev['monitor_type'] !== 'openwrt' ? ['oom_kill' => 'digest_event_oom_kill'] : []);
         if ($ev['event_type'] === 'monitor_added') {
             // monitor_id still exists here (the monitor was just added) - the link works.

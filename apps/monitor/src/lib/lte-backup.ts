@@ -10,7 +10,7 @@
  * when it reports nothing, the answer is "unknown" - never "working".
  */
 export type LteBackupReason =
-  'no_sim' | 'pin_required' | 'puk_required' | 'invalid' | 'not_connected' | 'interface_down';
+  'no_sim' | 'pin_required' | 'puk_required' | 'invalid' | 'not_connected' | 'interface_down' | 'no_internet';
 
 export interface LteBackupState {
   /** true = can carry traffic, false = cannot, null = nothing to judge by. */
@@ -29,6 +29,8 @@ export function lteBackupState(d: Record<string, unknown>): LteBackupState {
   if (up === false) return { ok: false, reason: 'interface_down' };
   if (sim !== null && BAD_SIM.has(sim)) return { ok: false, reason: sim as LteBackupReason };
   if (connected === false) return { ok: false, reason: 'not_connected' };
-  if (connected === true) return { ok: true, reason: null };
+  // One echo through the modem. Lost ones count only where one has come back before.
+  if (d.lte_internet === false && d.lte_internet_seen === true) return { ok: false, reason: 'no_internet' };
+  if (connected === true || d.lte_internet === true) return { ok: true, reason: null };
   return { ok: null, reason: null };
 }

@@ -99,7 +99,7 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://your-server/status/api.p
 
       <Fold id="alerts" title="Alerts and quiet hours">
         <p>Channels and rules are in the app under <strong>Settings → Notifications</strong>. When several monitors go down in the same round of checks, one message comes about all of them, and one when they return. Everybody finds in it only the monitors they are to hear about. PagerDuty gets each monitor on its own.</p>
-        <p>Quiet hours are off until you switch them on. During them warnings, the end of one and planned maintenance wait and come in one message at their end. An outage and a return, a silent agent, a lost connection or LTE backup, a failing disk, a router without its firewall, a failed service, power from a battery and escalation still come at once. The hours are in the server's time and apply to every recipient. <strong>Outgoing messages</strong> show what is waiting.</p>
+        <p>Quiet hours are off until you switch them on. During them warnings, the end of one and planned maintenance wait and come in one message at their end. An outage and a return, a silent agent, a lost connection or LTE backup, a failing disk, a router without its firewall, a failed service from <code>RESTART_SERVICES</code>, power from a battery and escalation still come at once. The hours are in the server's time and apply to every recipient. <strong>Outgoing messages</strong> show what is waiting.</p>
       </Fold>
 
       <Fold id="domains" title="Certificates and domains">
@@ -138,6 +138,11 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://your-server/status/api.p
 ALLOWED_ACTIONS="restart_service"
 RESTART_SERVICES="teamspeak, nginx"</code></pre>
         </div>
+        <p>On a server with systemd the agent also names the services that failed, and a warning comes about each new one. The Docker variant does not see them. What you do not want to hear about goes into the same file:</p>
+        <div class="code">
+          <pre><code>IGNORE_UNITS="fwupd-refresh, some-old.timer"</code></pre>
+        </div>
+        <p>An alert also comes about a disk that Linux turned read-only after a fault. With ext4, kernels from about 5.15 to 6.14 give no sign of it, so on Debian 12 and 13, for example, you will not hear about it.</p>
       </Fold>
 
       <Fold id="agent-trouble" title="A script that went silent">

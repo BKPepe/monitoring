@@ -809,15 +809,16 @@ prints "—"), never an invented number.
 |---|---|---|
 | `availability` | 30 | The last 7 days' availability in time (today included); every 0.1 % below 100 % costs 2 points (99.9 % = 98, 99 % = 80, 95 % or less = 0) |
 | `latency` | 10 | The last hour's mean response (at least 2 readings). An agent (`vps`, `openwrt`) measures its WAN latency: 100 up to 30 ms, 0 from 300 ms. A check from the hosting: 100 up to 300 ms, 0 from 3 s. WAN packet loss is not measured by agent 0.1.10, so it is not part of the formula; it joins under a new `formulaVersion` once an agent reports it |
-| `alerts` | 15 | Open problems of the monitor: 100 minus 50 per critical and 20 per warning, at least 0. They are the attention reasons of the findings feed (down, degraded, agent silent, certificate, unreachable target), an open incident of a monitor that is not down (one warning, however many incidents), and in the app view the router's own debounced verdicts: primary WAN without internet, local DNS resolver failing and firewall off (critical), LTE backup down, WAN link below its usual rate and a full connection table (warning). `null` until the monitor has reported |
+| `alerts` | 15 | Open problems of the monitor: 100 minus 50 per critical and 20 per warning, at least 0. They are the attention reasons of the findings feed (down, degraded, agent silent, certificate, unreachable target), an open incident of a monitor that is not down (one warning, however many incidents), and in the app view the router's own debounced verdicts: primary WAN without internet, local DNS resolver failing and firewall off (critical), LTE backup down, WAN link below its usual rate and a full connection table (warning). The app view also counts what a server's report was told for and what still lasts: one critical for the failed services from `RESTART_SERVICES`, one critical for the disks that turned read-only and one warning for the other failed services, however many names each of the three has. `null` until the monitor has reported |
 | `freshness` | 10 | Age of the newest report against the expected cadence (60 s for the OpenWrt agent, 300 s for the VPS/Windows/Docker agent and a check, the heartbeat's own interval): 100 up to 3 cadences, 50 up to 10, then 0 |
 | `cpu_ram` | 15 | The worse of CPU and RAM usage against the monitor's limits (the documented defaults 90/95 % when none is set): 100 up to 20 points under the limit, 0 at the limit |
 | `disk` | 10 | Disk usage the same way (default limit 90 %); a disk whose SMART verdict failed is 0 |
 | `temperature` | 10 | The worse of the CPU (100 up to 65 °C - where the knowledge tip warns - 0 from 90 °C) and the disk closest to its class limit L (60 °C spinning, 70 °C SSD, 80 °C NVMe, as the disk alert uses): 100 up to L - 10, 0 at L |
 
-The hardware readings (`cpu_ram`, `disk`, `temperature`) and the router's
-verdicts of a report older than 10 cadences are left out: they describe the
-machine as it was, and the stale report already costs its `freshness`.
+The hardware readings (`cpu_ram`, `disk`, `temperature`), the router's verdicts
+and the failed services and disks of a report older than 10 cadences are left
+out: they describe the machine as it was, and the stale report already costs its
+`freshness`.
 Every monitor is scored from its own measurements: a website that shares a
 machine with an agent does not borrow the agent's CPU/RAM (the asset page's
 tips do), because the server has its own score.
@@ -1218,6 +1219,14 @@ dashboard restart: at most ten services, each with its `name` and `state`, or
 actions. The dashboard offers nothing else, and the agent refuses any other
 name.
 
+`failed_units` (`agent.sh`, `agent.py`) is `{total, units}`, what systemd lists
+as failed with at most twenty names, or `null` without systemd and in Docker.
+Each of `filesystems` carries `ro` when the agent knows whether it can be
+written to, and `system: true` marks the system drive of Windows, which `hdd`
+speaks for already. `agent_run_ms`, `agent_prev_cpu_ms` and `agent_time` are
+the agent about itself: how long the run took, what the one before cost in
+processor time and what time the machine has.
+
 **What a report raises by itself** (`agent_alerts.php`), subject to the
 `agent_notifications_enabled` switch. The event is written to the timeline
 either way:
@@ -1229,6 +1238,8 @@ either way:
 | `storage_failing`, `storage_recovered` | `smart` | A disk that was not told yet fails its own test, and all of them pass again |
 | `ups_on_battery`, `ups_power_back` | `ups_status` | `OB` for two minutes, at once with `LB`, and `OL` for two minutes. `agent.ps1` is left out, it cannot tell a UPS from the battery of a laptop |
 | `service_failed`, `service_restored` | `restart_services` | A listed service is `failed` for two minutes. One that a monitor restarts (`restart_service`) is left to that monitor for a quarter of an hour, and for as long as it is down |
+| `unit_failed`, `unit_restored` | `failed_units` | Another systemd unit is failed for two minutes, and off the list for ten. It is a warning and waits for the end of the quiet hours. What had failed when the agent first sent the list is in the findings only. The agent leaves out what `IGNORE_UNITS` in `agent.cfg` names |
+| `storage_failing`, `storage_recovered` | `filesystems[].ro` | A mount that was writable is mounted read-only for two minutes, and is writable again. One that was never seen writable is left alone. ext4 on kernels from about 5.15 to 6.14 stops the writes after an error and still says it is writable, so there nobody can tell |
 
 A router says its restart and its lack of memory only in the timeline. While the
 agent's own monitor is in maintenance nothing is said, and what is still wrong

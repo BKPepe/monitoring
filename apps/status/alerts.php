@@ -53,7 +53,10 @@ const BK_ALERT_STATUSES = [
     'ups_on_battery' => ['🔋', 'NAPÁJENÍ Z BATERIE', 'alert_status_ups_on_battery'],
     'ups_power_back' => ['🟢', 'NAPÁJENÍ ZE SÍTĚ ZPĚT', 'alert_status_ups_power_back'],
     'service_failed' => ['🔴', 'SLUŽBA SERVERU SPADLA', 'alert_status_service_failed'],
-    'service_restored' => ['🟢', 'SLUŽBA SERVERU ZASE BĚŽÍ', 'alert_status_service_restored'],
+    'service_restored' => ['🟢', 'SLUŽBA SERVERU V POŘÁDKU', 'alert_status_service_restored'],
+    // The same of a unit that nobody has named: a nightly job, say.
+    'unit_failed' => ['⚠️', 'SLUŽBA SYSTEMD SELHALA', 'alert_status_unit_failed'],
+    'unit_restored' => ['🟢', 'SLUŽBA SYSTEMD V POŘÁDKU', 'alert_status_unit_restored'],
     // A warning about the future, not an outage now.
     'ssl_expiring' => ['🔒', 'SSL CERTIFIKÁT BRZY VYPRŠÍ', 'alert_status_ssl_expiring'],
     // The page answers, but a browser stops in front of it.
@@ -65,14 +68,14 @@ const BK_ALERT_STATUSES = [
 /**
  * What waits for the end of the quiet hours: a warning, the end of one and a
  * planned maintenance. An outage and a return, a silent agent, a lost line, a
- * failing disk, a router without its firewall, a service that has fallen over
- * and a machine on its battery go out at once, and so does every status that
- * is missing here.
+ * failing disk, a router without its firewall, a service from the agent's list
+ * that has fallen over and a machine on its battery go out at once, and so does
+ * every status that is missing here.
  */
 const BK_ALERT_QUIET_STATUSES = ['maintenance', 'vps_warning', 'latency_degraded', 'latency_recovered', 'ssl_expiring',
     'ssl_invalid', 'storage_warning', 'storage_recovered', 'wan_link_degraded', 'wan_link_restored', 'conntrack_full', 'dns_resolver_failed',
     'dns_resolver_restored', 'public_ipv4_lost', 'public_ipv4_restored', 'wan_ipv6_lost', 'wan_ipv6_restored',
-    'server_rebooted', 'oom_kill'];
+    'server_rebooted', 'oom_kill', 'unit_failed', 'unit_restored'];
 
 /** How many times an alert is tried when an error ends the sending before it is done. */
 const BK_ALERT_TRIES = 3;
@@ -90,7 +93,7 @@ const BK_ALERT_AGENT_STATUSES = ['vps_warning', 'lte_backup_lost', 'lte_backup_r
     'storage_failing', 'storage_warning', 'storage_recovered', 'wan_link_degraded', 'wan_link_restored', 'conntrack_full',
     'firewall_disabled', 'firewall_restored', 'dns_resolver_failed', 'dns_resolver_restored',
     'public_ipv4_lost', 'public_ipv4_restored', 'wan_ipv6_lost', 'wan_ipv6_restored', 'server_rebooted', 'oom_kill',
-    'ups_on_battery', 'ups_power_back', 'service_failed', 'service_restored'];
+    'ups_on_battery', 'ups_power_back', 'service_failed', 'service_restored', 'unit_failed', 'unit_restored'];
 
 /**
  * Whether an alert says what an agent has measured. The status tells, except

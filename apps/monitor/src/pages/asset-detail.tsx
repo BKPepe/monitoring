@@ -1721,7 +1721,9 @@ function OverviewTab({
           (() => {
             const ports: number[] = Array.isArray(d?.ports) ? d.ports : [];
             const found: any[] = Array.isArray(d?.discovered_services) ? d.discovered_services : [];
-            if (ports.length === 0 && found.length === 0) {
+            // Null from an agent that sends the list: it could not be read. A router never sends one.
+            const unread = d?.ports === null && d?.agent_type != null && d.agent_type !== 'openwrt';
+            if (ports.length === 0 && found.length === 0 && !unread) {
               return (
                 <p className="text-xs text-muted-foreground px-3 py-6 text-center">
                   {t('asset.no_related_services', 'Žádné navázané podslužby.')}
@@ -1751,6 +1753,11 @@ function OverviewTab({
                       {t('asset.agent_found_hint', 'Sledovat je můžete jedním kliknutím v přehledu Infrastruktura.')}
                     </p>
                   </div>
+                )}
+                {unread && (
+                  <p className="text-xs text-muted-foreground">
+                    {t('asset.ports_unread', 'Seznam portů agent nepřečetl.')}
+                  </p>
                 )}
                 {ports.length > 0 && (
                   <div className="space-y-1.5">
@@ -2551,6 +2558,8 @@ function NetworkTab({
               label={t('net.lte_backup_state', 'Stav zálohy')}
               value={(() => {
                 const b = lteBackupState(d);
+                if (b.ok === true && d.lte_internet === true)
+                  return t('net.lte_backup_carries', 'Funkční - data procházejí');
                 if (b.ok === true) return t('net.lte_backup_ok', 'Funkční - modem přihlášen, SIM připravená');
                 if (b.ok === false)
                   return {
@@ -2560,6 +2569,7 @@ function NetworkTab({
                     invalid: t('net.lte_backup_invalid', 'NEFUNKČNÍ - SIM neplatná'),
                     not_connected: t('net.lte_backup_not_connected', 'NEFUNKČNÍ - modem není přihlášen do sítě'),
                     interface_down: t('net.lte_backup_iface_down', 'NEFUNKČNÍ - rozhraní vypnuté'),
+                    no_internet: t('net.lte_backup_no_internet', 'NEFUNKČNÍ - data neprojdou'),
                   }[b.reason ?? 'not_connected'];
                 return d.lte_up === true ? t('net.lte_backup_unverified', 'Neověřeno - modem nehlásí stav SIM') : null;
               })()}

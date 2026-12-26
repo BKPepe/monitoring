@@ -652,15 +652,12 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       caveat: `${t('help.wan_oversize_caveat', 'Ukazuje na nesoulad MTU mezi portem a stranou poskytovatele, ne na závadu hardwaru.')} ${stepCaveat}`,
     },
     agent_run_ms: {
-      what: t(
-        'help.agent_run_ms_what',
-        'Jak dlouho agentovi na routeru trvalo jedno měření, od startu po sestavení hlášení.'
-      ),
-      how: t('help.agent_run_ms_how', 'Rozdíl /proc/uptime na začátku běhu a při sestavení hlášení, v milisekundách.'),
+      what: t('help.agent_run_ms_what', 'Jak dlouho agentovi trvalo jedno měření, od startu po sestavení hlášení.'),
+      how: t('help.agent_run_ms_how', 'Čas od začátku běhu po sestavení hlášení, v milisekundách.'),
       source: agent,
       caveat: t(
         'help.agent_run_ms_caveat',
-        'Odeslání hlášení se do hodnoty nepočítá. Běh, který se blíží 60 sekundám, začne vynechávat minuty.'
+        'Odeslání hlášení se nepočítá. Běh delší než interval mezi hlášeními některá vynechá.'
       ),
     },
     // Agent 0.1.9. The wall time above includes waiting on the network; this
@@ -669,21 +666,24 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
     // dictionary is on the critical path, at its size budget (see there).
     agent_prev_cpu_ms: {
       what: t('help.agent_prev_cpu_ms_what', 'CPU čas předchozího běhu agenta i se vším, co spustil.'),
-      how: t('help.agent_prev_cpu_ms_how', 'utime+stime+cutime+cstime z /proc/<agent>/stat.'),
+      how: t('help.agent_prev_cpu_ms_how', 'Počítá ho systém. Na Windows jde jen o samotný skript.'),
       source: agent,
     },
     // Computed by the server, but from the agent's report and at its cadence,
     // like wifi_6e_unserved above.
     clock_skew_s: {
-      what: t('help.clock_skew_s_what', 'O kolik sekund se hodiny routeru liší od hodin serveru, bez ohledu na směr.'),
+      what: t(
+        'help.clock_skew_s_what',
+        'O kolik sekund se hodiny zařízení liší od hodin monitoringu, bez ohledu na směr.'
+      ),
       how: t(
         'help.clock_skew_s_how',
-        'Server odečte čas, který agent uvedl v hlášení (date +%s), od času, kdy hlášení přijal, a uloží absolutní hodnotu.'
+        'Server odečte čas uvedený v hlášení od času, kdy hlášení přijal, a uloží absolutní hodnotu.'
       ),
       source: agent,
       caveat: t(
         'help.clock_skew_s_caveat',
-        'Zhruba 2 sekundy připadají na přenos hlášení. Při rozdílu nad 30 sekund router odmítá vzdálené akce.'
+        'Zhruba 2 sekundy připadají na přenos hlášení. Při rozdílu nad 30 sekund agent odmítá vzdálené akce.'
       ),
     },
   };

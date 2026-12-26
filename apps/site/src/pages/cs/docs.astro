@@ -99,7 +99,7 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://vas-server/status/api.ph
 
       <Fold id="alerts" title="Upozornění a tiché hodiny">
         <p>Kanály a pravidla jsou v aplikaci v části <strong>Nastavení → Notifikace</strong>. Když v jednom kole kontrol spadne víc monitorů, přijde o nich jedna zpráva, po návratu také. Každý v ní najde jen monitory, o kterých má dostávat upozornění. Do PagerDuty jde každý monitor zvlášť.</p>
-        <p>Tiché hodiny jsou vypnuté, dokud je nezapnete. Varování, jejich konec a plánovaná údržba během nich počkají a přijdou na jejich konci v jedné zprávě. Dál hned přijde výpadek a návrat, mlčící agent, ztráta připojení nebo LTE zálohy, selhávající disk, router bez firewallu, spadlá služba, napájení z baterie a eskalace. Hodiny jsou v čase serveru a platí pro všechny příjemce. Co zrovna čeká, ukazují <strong>Odchozí zprávy</strong>.</p>
+        <p>Tiché hodiny jsou vypnuté, dokud je nezapnete. Varování, jejich konec a plánovaná údržba během nich počkají a přijdou na jejich konci v jedné zprávě. Dál hned přijde výpadek a návrat, mlčící agent, ztráta připojení nebo LTE zálohy, selhávající disk, router bez firewallu, spadlá služba z <code>RESTART_SERVICES</code>, napájení z baterie a eskalace. Hodiny jsou v čase serveru a platí pro všechny příjemce. Co zrovna čeká, ukazují <strong>Odchozí zprávy</strong>.</p>
       </Fold>
 
       <Fold id="domains" title="Certifikáty a domény">
@@ -138,6 +138,11 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://vas-server/status/api.ph
 ALLOWED_ACTIONS="restart_service"
 RESTART_SERVICES="teamspeak, nginx"</code></pre>
         </div>
+        <p>Na serveru se systemd agent vyjmenuje i služby, které selhaly, a o každé nové přijde varování. Varianta pro Docker je nevidí. O čem slyšet nechcete, napište do stejného souboru:</p>
+        <div class="code">
+          <pre><code>IGNORE_UNITS="fwupd-refresh, some-old.timer"</code></pre>
+        </div>
+        <p>Upozornění přijde i na disk, který Linux po chybě přepnul jen pro čtení. U ext4 to ale jádra zhruba od 5.15 do 6.14 nedají najevo, takže se to třeba na Debianu 12 a 13 nedozvíte.</p>
       </Fold>
 
       <Fold id="agent-trouble" title="Skript, který se odmlčel">

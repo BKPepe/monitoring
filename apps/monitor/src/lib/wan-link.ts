@@ -10,6 +10,9 @@
  * still report through the LTE backup, which is exactly when nobody would
  * notice otherwise. An older agent that does not measure reachability is
  * judged on the interface alone; no signal at all is no verdict.
+ *
+ * After a failed echo only an echo says that the line is back: the interface
+ * was up all that time. `wan_bad_reason` is why the server last found it bad.
  */
 export type WanLinkReason = 'interface_down' | 'no_internet';
 
@@ -31,5 +34,6 @@ export function wanLinkState(d: Record<string, unknown>): WanLinkState {
   if (up === false && internet === null && proto === null) return { ok: null, reason: null };
   if (up === false) return { ok: false, reason: 'interface_down' };
   if (internet === false) return { ok: false, reason: 'no_internet' };
+  if (internet === null && d.wan_bad_reason === 'no_internet') return { ok: null, reason: null };
   return { ok: true, reason: null };
 }

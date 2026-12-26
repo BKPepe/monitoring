@@ -189,12 +189,18 @@ const raw: Dict = {
         title: 'Servery',
         items: [
           { name: 'Vytížení', text: 'Procesor, paměť, disky a síť. Skript je pro Linux, Windows a Docker.' },
-          { name: 'Zdraví disků', text: 'Napíše, když disk sám hlásí, že dosluhuje (SMART).' },
+          {
+            name: 'Zdraví disků',
+            text: 'Napíše, když disk sám hlásí, že dosluhuje (SMART), nebo když se přepne jen pro čtení.',
+          },
           {
             name: 'Aktualizace',
             text: 'Kolik jich na Linuxu čeká a kolik z nich opravuje bezpečnost. Nic neinstaluje.',
           },
-          { name: 'Služby', text: 'Najde, co na serveru běží, a nabídne, že to bude hlídat.' },
+          {
+            name: 'Služby',
+            text: 'Najde, co na serveru běží, a nabídne, že to bude hlídat. Se systemd řekne i to, co selhalo.',
+          },
           {
             name: 'Žádný otevřený port',
             text: 'Skript každých pět minut odešle hlášení a skončí. Na serveru nic nenaslouchá.',
@@ -210,7 +216,7 @@ const raw: Dict = {
           { name: 'Wi-\u2060Fi', text: 'Kanál, klienti, signál a vytížení. Okolí neprohledává.' },
           {
             name: 'Záložní LTE',
-            text: 'Signál a připojení modemu Huawei HiLink, takže víte, že záloha zabere.',
+            text: 'Signál a připojení modemu Huawei HiLink a každých 15 minut ping přes něj, takže víte, že záloha zabere.',
           },
           {
             name: 'Soukromí',

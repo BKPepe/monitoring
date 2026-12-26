@@ -22,6 +22,7 @@ const DOWN = [
   'service_lost',
   // What a machine says of its own service and its own disk.
   'service_failed',
+  'fs_readonly',
   'disk_smart_failed',
   'disk_emmc_eol',
 ];
@@ -46,6 +47,8 @@ const WARNING = [
   'firewall_disabled',
   'dns_resolver_failed',
   'oom_kill',
+  // A unit of systemd that nobody has named, a nightly job for example.
+  'unit_failed',
   // The machine runs on, just not for long.
   'ups_on_battery',
   'disk_errors_growing',
@@ -85,6 +88,8 @@ const UP = [
   'wan_ipv6_restored',
   'server_back',
   'service_restored',
+  'unit_restored',
+  'fs_writable',
   'ups_power_back',
   'disk_smart_ok',
   'disk_temp_normal',
@@ -156,7 +161,9 @@ export function timelineTitle(type: string, t: TranslateFn): string {
     ups_on_battery: t('asset.tl_ups_on_battery', 'Napájení z baterie'),
     ups_power_back: t('asset.tl_ups_power_back', 'Napájení ze sítě je zpět'),
     service_failed: t('asset.tl_service_failed', 'Služba serveru spadla'),
-    service_restored: t('asset.tl_service_restored', 'Služba serveru zase běží'),
+    service_restored: t('asset.tl_service_restored', 'Služba serveru je v pořádku'),
+    unit_failed: t('asset.tl_unit_failed', 'Služba systemd selhala'),
+    unit_restored: t('asset.tl_unit_restored', 'Služba systemd je v pořádku'),
     // The disks and their partitions. A router has sent these since 0.1.7 and
     // every one of them arrived here as its raw key.
     disk_smart_failed: t('asset.tl_disk_smart_failed', 'Disk hlásí selhání SMART'),
@@ -169,6 +176,8 @@ export function timelineTitle(type: string, t: TranslateFn): string {
     disk_replaced: t('asset.tl_disk_replaced', 'Disk byl vyměněn'),
     fs_full: t('asset.tl_fs_full', 'Oddíl je téměř plný'),
     fs_freed: t('asset.tl_fs_freed', 'Na oddílu je zase místo'),
+    fs_readonly: t('asset.tl_fs_readonly', 'Na oddíl nejde zapisovat'),
+    fs_writable: t('asset.tl_fs_writable', 'Na oddíl jde zase zapisovat'),
     // The router's public addresses. `ipv6_prefix_changed` was logged all
     // along and arrived here as its raw key.
     public_ipv4_lost: t('asset.tl_public_ipv4_lost', 'Router přišel o veřejnou IPv4'),

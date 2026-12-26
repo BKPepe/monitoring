@@ -174,12 +174,18 @@ export const en = {
         title: 'Servers',
         items: [
           { name: 'Load', text: 'Processor, memory, disks and network. The script is for Linux, Windows and Docker.' },
-          { name: 'Disk health', text: 'An alert when a disk itself reports that it is failing (SMART).' },
+          {
+            name: 'Disk health',
+            text: 'An alert when a disk itself reports that it is failing (SMART) or when it turns read-only.',
+          },
           {
             name: 'Updates',
             text: 'How many are pending on Linux and how many of them are security fixes. It installs nothing.',
           },
-          { name: 'Services', text: 'It finds what runs on the server and offers to watch it.' },
+          {
+            name: 'Services',
+            text: 'It finds what runs on the server and offers to watch it. With systemd it also says what has failed.',
+          },
           {
             name: 'No open port',
             text: 'The script sends a report every five minutes and exits. Nothing listens on the server.',
@@ -195,7 +201,7 @@ export const en = {
           { name: 'Wi-\u2060Fi', text: 'Channel, clients, signal and load. It does not scan the air around you.' },
           {
             name: 'LTE backup',
-            text: 'The signal and the connection of a Huawei HiLink modem, so you know that the backup will work.',
+            text: 'The signal and the connection of a Huawei HiLink modem, and a ping through it every 15 minutes, so you know that the backup will work.',
           },
           {
             name: 'Privacy',

@@ -29,4 +29,19 @@ describe('wanLinkState', () => {
     expect(wanLinkState({ wan_up: true, wan_internet: true })).toEqual({ ok: true, reason: null });
     expect(wanLinkState({ wan_up: true })).toEqual({ ok: true, reason: null });
   });
+
+  it('takes no interface for the end of a failed echo', () => {
+    expect(wanLinkState({ wan_up: true, wan_internet: null, wan_bad_reason: 'no_internet' })).toEqual({
+      ok: null,
+      reason: null,
+    });
+    expect(wanLinkState({ wan_up: true, wan_internet: true, wan_bad_reason: 'no_internet' })).toEqual({
+      ok: true,
+      reason: null,
+    });
+    expect(wanLinkState({ wan_up: true, wan_internet: null, wan_bad_reason: 'interface_down' })).toEqual({
+      ok: true,
+      reason: null,
+    });
+  });
 });

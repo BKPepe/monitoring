@@ -797,7 +797,8 @@ if (function_exists('bk_pagerduty_action')) {
         ['bad', 'warn', 'good']);
     // What a server says of itself (agent_alerts.php) is no page for PagerDuty.
     // Only its failing disk is, as with a router.
-    $pd_machine = ['server_rebooted' => 'warn', 'oom_kill' => 'warn', 'ups_on_battery' => 'warn', 'ups_power_back' => 'good', 'service_failed' => 'bad', 'service_restored' => 'good'];
+    $pd_machine = ['server_rebooted' => 'warn', 'oom_kill' => 'warn', 'ups_on_battery' => 'warn', 'ups_power_back' => 'good', 'service_failed' => 'bad', 'service_restored' => 'good',
+        'unit_failed' => 'warn', 'unit_restored' => 'good'];
     check('barvy toho, co o sobě říká server', array_map('bk_alert_color_class', array_combine(array_keys($pd_machine), array_keys($pd_machine))), $pd_machine);
     check('a nikoho nevolá z PagerDuty', array_filter(array_keys($pd_machine), fn (string $status): bool => bk_pagerduty_action($status) !== null), []);
 }

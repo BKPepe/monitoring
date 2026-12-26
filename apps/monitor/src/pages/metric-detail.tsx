@@ -585,7 +585,9 @@ export function MetricDetailPage() {
                 'oom_kill',
                 'ups_on_battery',
                 'service_failed',
+                'unit_failed',
                 'disk_smart_failed',
+                'fs_readonly',
               ].includes(e.type)
                 ? ('alert' as const)
                 : ('info' as const),

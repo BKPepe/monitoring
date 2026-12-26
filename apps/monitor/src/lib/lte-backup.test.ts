@@ -36,6 +36,13 @@ describe('lteBackupState', () => {
     expect(lteBackupState({ lte_up: false })).toEqual({ ok: false, reason: 'interface_down' });
   });
 
+  it('believes a lost echo only where one has come back before', () => {
+    const on = { lte_up: true, lte_connected: true, lte_sim_state: 'ready', lte_internet: false };
+    expect(lteBackupState({ ...on, lte_internet_seen: true })).toEqual({ ok: false, reason: 'no_internet' });
+    expect(lteBackupState({ ...on, lte_internet_seen: false })).toEqual({ ok: true, reason: null });
+    expect(lteBackupState({ lte_up: true, lte_internet: true })).toEqual({ ok: true, reason: null });
+  });
+
   it('has no verdict for a router without LTE', () => {
     expect(lteBackupState({})).toEqual({ ok: null, reason: null });
     expect(lteBackupState({ wan_up: true })).toEqual({ ok: null, reason: null });

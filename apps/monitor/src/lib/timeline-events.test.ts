@@ -95,6 +95,8 @@ describe('what a machine says of itself, and its disks', () => {
     oom_kill_host: 'info',
     service_failed: 'down',
     service_restored: 'up',
+    unit_failed: 'warning',
+    unit_restored: 'up',
     ups_on_battery: 'warning',
     ups_power_back: 'up',
     disk_smart_failed: 'down',
@@ -107,6 +109,8 @@ describe('what a machine says of itself, and its disks', () => {
     disk_replaced: 'info',
     fs_full: 'warning',
     fs_freed: 'up',
+    fs_readonly: 'down',
+    fs_writable: 'up',
   };
 
   it('has words in both languages and a tone for each', () => {

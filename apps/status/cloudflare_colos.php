@@ -35,6 +35,7 @@ function bk_cf_colos(): array {
         'CDG' => ['Paris', 'FR'],
         'CWB' => ['Curitiba', 'BR'],
         'DEL' => ['New Delhi', 'IN'],
+        'DEN' => ['Denver', 'US'],
         'DFW' => ['Dallas', 'US'],
         'DUB' => ['Dublin', 'IE'],
         'DUS' => ['Düsseldorf', 'DE'],
