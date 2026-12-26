@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { PublicStatusPage } from './public-status';
@@ -79,13 +79,21 @@ const incident = (
   ...extra,
 });
 
-function update(message: string, extra: { automatic?: boolean; status?: string; at?: string } = {}) {
+function update(
+  message: string,
+  extra: { automatic?: boolean; status?: string; at?: string; messageEn?: string | null } = {}
+) {
   return { status: 'investigating', message, automatic: false, at: '23.09.2026 09:20:00', ...extra };
 }
 
 function answering(
   monitors: unknown[],
-  extra: { incidents?: unknown[]; events?: unknown[]; page?: { monitorIds: number[] } } = {}
+  extra: {
+    incidents?: unknown[];
+    announcements?: unknown[];
+    events?: unknown[];
+    page?: { monitorIds: number[]; showIncidents?: boolean };
+  } = {}
 ) {
   const urls: string[] = [];
   const api = (url: string): Response => {
@@ -101,11 +109,24 @@ function answering(
         nodes: [],
       });
     if (url.includes('action=status_page'))
-      return json({ title: 'Herní servery', monitorIds: extra.page?.monitorIds ?? [] });
+      return json({
+        title: 'Herní servery',
+        monitorIds: extra.page?.monitorIds ?? [],
+        ...(extra.page?.showIncidents === false && {
+          displayOptions: {
+            showRegions: true,
+            showEvents: true,
+            showIncidents: false,
+            showUptime: true,
+            detailLevel: 'full',
+          },
+        }),
+      });
     if (url.includes('action=regions')) return json({ regions: [] });
     if (url.includes('action=events')) return json({ events: extra.events ?? [] });
     // The API orders by id DESC, newest first.
-    if (url.includes('action=incidents')) return json({ incidents: [], manualIncidents: extra.incidents ?? [] });
+    if (url.includes('action=incidents'))
+      return json({ incidents: [], manualIncidents: extra.incidents ?? [], announcements: extra.announcements });
     if (url.includes('action=daily_uptime'))
       return json({
         series: {
@@ -221,6 +242,193 @@ describe('Veřejná stránka: každý fakt jednou (W2-5)', () => {
     expect(earlier.open).toBe(false);
     expect(within(earlier).getByText('Vyšetřuje se:').parentElement?.textContent).toContain('Hledáme příčinu.');
     expect(screen.queryByText(/Automaticky detekován|Incident převzat/)).toBeNull();
+  });
+
+  it('hotovou větu čte anglický návštěvník anglicky, vlastní slova tak, jak byla napsaná', async () => {
+    const past = incident(2, 'Výpadek: Wiki', 'resolved', 2, {
+      updates: [
+        update('Vyřešeno, služba běží.', { status: 'resolved', messageEn: 'Resolved, the service is running.' }),
+      ],
+    });
+    const now = incident(3, 'Výpadek: E-shop', 'identified', 1, {
+      updates: [
+        update('Volali jsme na podporu.', { messageEn: null }),
+        update('Příčinu známe.', { status: 'identified', messageEn: 'We know the cause.' }),
+      ],
+    });
+    renderPage(
+      answering([monitor(1, 'E-shop', 'down'), monitor(2, 'Wiki', 'up')], { incidents: [now, past] }),
+      '/public?lang=en'
+    );
+    expect((await screen.findByText('Identified:')).parentElement?.textContent).toContain('We know the cause.');
+    expect(screen.getByText('Investigating:').parentElement?.textContent).toContain('Volali jsme na podporu.');
+    expect(screen.getByText('Resolved: Resolved, the service is running.')).toBeTruthy();
+    expect(screen.queryByText(/Příčinu známe|Vyřešeno/)).toBeNull();
+  });
+
+  describe('oznámení, které samo skončí', () => {
+    const inMinutes = (n: number) => new Date(clock + n * 60_000).toISOString();
+    const announced = (extra: Record<string, unknown> = {}) => ({
+      id: 1,
+      message: 'V neděli stěhujeme server.',
+      messageEn: 'We are moving the server on Sunday.',
+      kind: 'info',
+      createdAtIso: inMinutes(-30),
+      endsAtIso: inMinutes(30),
+      ...extra,
+    });
+
+    it('stojí celé nad tím, co se právě děje, a na verdiktu nic nemění', async () => {
+      const long = 'Dlouhé oznámení '.repeat(30).trim();
+      renderPage(
+        answering([monitor(1, 'E-shop', 'up')], {
+          incidents: [incident(4, 'Výpadek hostingu', 'investigating', null)],
+          announcements: [announced({ kind: 'warning' }), announced({ id: 2, message: long, messageEn: null })],
+        })
+      );
+      const warning = await screen.findByText('Upozornění:');
+      expect(warning.parentElement?.textContent).toContain('V neděli stěhujeme server.');
+      expect(screen.getByText('Oznámení:').parentElement?.textContent).toContain(long);
+      expect(before(screen.getByText('Oznámení:'), screen.getByText('Výpadek hostingu'))).toBe(true);
+      cleanup();
+      clock += 60_000;
+      renderPage(answering([monitor(1, 'E-shop', 'up')], { announcements: [announced({ kind: 'warning' })] }));
+      expect(await screen.findByText('Upozornění:')).toBeTruthy();
+      expect(screen.getByText('Všechny systémy jsou online')).toBeTruthy();
+    });
+
+    it('výpadek pod oznámením má svoje jméno, „Trvá 14 minut“ by patřilo oznámení', async () => {
+      const down = { ...monitor(1, 'E-shop', 'down'), lastStatusChange: inMinutes(-14) };
+      const { unmount } = renderPage(answering([down]));
+      expect(await screen.findByText(/^Trvá 14 minut, od /)).toBeTruthy();
+      unmount();
+      clock += 60_000;
+      renderPage(answering([{ ...down, lastStatusChange: inMinutes(-14) }], { announcements: [announced()] }));
+      const said = await screen.findByText('Oznámení:');
+      const lasts = screen.getByText(/^14 minut, od /);
+      expect(lasts.parentElement?.textContent).toMatch(/^E-shopVýpadek14 minut/);
+      expect(before(said, lasts)).toBe(true);
+      expect(screen.queryByText(/^Trvá /)).toBeNull();
+    });
+
+    it('anglicky anglicky, a bez anglického znění první text', async () => {
+      const only = announced({ id: 2, kind: 'warning', message: 'Jen česky.', messageEn: null });
+      renderPage(answering([monitor(1, 'E-shop', 'up')], { announcements: [announced(), only] }), '/public?lang=en');
+      expect((await screen.findByText('Announcement:')).parentElement?.textContent).toContain(
+        'We are moving the server on Sunday.'
+      );
+      expect(screen.getByText('Notice:').parentElement?.textContent).toContain('Jen česky.');
+    });
+
+    it('na otevřené stránce zmizí po svém konci, i když se ji nepodaří obnovit', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        let failing = false;
+        const { api } = answering([monitor(1, 'E-shop', 'up')], { announcements: [announced()] });
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (input: RequestInfo | URL) => (failing ? json({}, 500) : api(String(input))))
+        );
+        render(
+          <LanguageProvider>
+            <MemoryRouter initialEntries={['/public']}>
+              <PublicStatusPage />
+            </MemoryRouter>
+          </LanguageProvider>
+        );
+        expect(await screen.findByText('Oznámení:')).toBeTruthy();
+        failing = true;
+        clock += 29 * 60_000;
+        act(() => vi.advanceTimersByTime(60_000));
+        expect(screen.getByText('Oznámení:')).toBeTruthy();
+        clock += 60_000;
+        act(() => vi.advanceTimersByTime(60_000));
+        expect(screen.queryByText('Oznámení:')).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('vlastní stránka ho ukáže s incidenty, a bez nich ne', async () => {
+      const page = { monitorIds: [1] };
+      renderPage(answering([monitor(1, 'E-shop', 'up')], { announcements: [announced()], page }), '/public?page=herni');
+      expect(await screen.findByText('Oznámení:')).toBeTruthy();
+      cleanup();
+      clock += 60_000;
+      renderPage(
+        answering([monitor(1, 'E-shop', 'up')], {
+          announcements: [announced()],
+          page: { ...page, showIncidents: false },
+        }),
+        '/public?page=herni'
+      );
+      await screen.findByRole('region', { name: 'Služby' });
+      expect(screen.queryByText('Oznámení:')).toBeNull();
+    });
+  });
+
+  describe('problém nahlášený ručně, který kontroly nevidí', () => {
+    const headline = async (status: string, extra: Record<string, unknown> = {}, monitorId: number | null = null) => {
+      cleanup();
+      clock += 60_000;
+      const reported = incident(4, 'Pomalé stahování', status, monitorId, { updates: [update('Víme o tom.')] });
+      renderPage(
+        answering([monitor(1, 'E-shop', 'up'), monitor(2, 'Wiki', 'up')], { incidents: [reported], ...extra }),
+        extra.page ? '/public?page=herni' : '/public'
+      );
+      await screen.findByRole('region', { name: 'Služby' });
+      return document.querySelector('.public-display')?.textContent;
+    };
+
+    it('nad ním nestojí „Všechny systémy jsou online“, dokud služba zase neběží', async () => {
+      for (const status of ['investigating', 'identified']) {
+        expect(await headline(status)).toBe('Provoz je částečně omezen');
+        // No service reports anything, so there is none to count.
+        expect(screen.queryByText(/hlásí zhoršení/)).toBeNull();
+        expect(screen.getByText('Pomalé stahování')).toBeTruthy();
+      }
+      expect(await headline('identified', {}, 1)).toBe('Provoz je částečně omezen');
+      expect(await headline('monitoring')).toBe('Všechny systémy jsou online');
+      expect(screen.getByText('Pomalé stahování')).toBeTruthy();
+      expect(await headline('resolved')).toBe('Všechny systémy jsou online');
+    });
+
+    it('vlastní stránka se řídí jen tím, co sama ukazuje', async () => {
+      const page = { monitorIds: [1] };
+      expect(await headline('investigating', { page })).toBe('Provoz je částečně omezen');
+      expect(await headline('investigating', { page }, 2)).toBe('Všechny systémy jsou online');
+      expect(await headline('investigating', { page: { ...page, showIncidents: false } })).toBe(
+        'Všechny systémy jsou online'
+      );
+    });
+
+    it('zelený nadpis počká na incidenty, aby ho stránka nemusela vzít zpátky', async () => {
+      let answer: (r: Response) => void = () => {};
+      const { api } = answering([monitor(1, 'E-shop', 'up')]);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) =>
+          String(input).includes('action=incidents')
+            ? new Promise<Response>((resolve) => (answer = resolve))
+            : Promise.resolve(api(String(input)))
+        )
+      );
+      render(
+        <LanguageProvider>
+          <MemoryRouter initialEntries={['/public']}>
+            <PublicStatusPage />
+          </MemoryRouter>
+        </LanguageProvider>
+      );
+      // Every other answer is in by now.
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 100)));
+      expect(screen.getByText('Zjišťuji stav…')).toBeTruthy();
+      expect(screen.queryByText('Všechny systémy jsou online')).toBeNull();
+      await act(async () =>
+        answer(json({ incidents: [], manualIncidents: [incident(4, 'Pomalé stahování', 'investigating', null)] }))
+      );
+      expect(await screen.findByText('Provoz je částečně omezen')).toBeTruthy();
+    });
   });
 
   it('otevřený incident starší než deset vyřešených zůstane nad službami (PUB-04)', async () => {

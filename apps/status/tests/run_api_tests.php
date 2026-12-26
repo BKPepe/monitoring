@@ -776,6 +776,8 @@ try {
 foreach ([
     'incident_action' => 'akce nad incidentem',
     'create_incident' => 'založení incidentu',
+    'announcement_save' => 'oznámení',
+    'announcement_end' => 'ukončení oznámení',
     'save_settings' => 'uložení nastavení',
     'test_notification' => 'testovací notifikace',
 ] as $action => $label) {
@@ -988,7 +990,7 @@ foreach ([
     'import_discovered_service', 'upload_logo', 'trigger_remote_action',
     'convert_to_agent_check', 'clear_monitor_history', 'redetect_location',
     'toggle_maintenance', 'test_notification', 'save_settings',
-    'generate_metrics_token', 'incident_action', 'create_incident',
+    'generate_metrics_token', 'incident_action', 'create_incident', 'announcement_save', 'announcement_end',
     'save_preset', 'delete_preset', 'save_status_page',
     'delete_status_page', 'send_digest', 'save_user', 'delete_user',
     'router_recommendation_mute', 'wan_settings_save', 'delete_public_subscriber',
@@ -1159,13 +1161,22 @@ $pi_upd = $pdo->prepare("INSERT INTO incident_updates (incident_id, status, mess
 $pi_upd->execute([$pi_id, 'Automaticky detekován výpadek. Důvod: Chybí běžící proces: tajny-proces']);
 $pi_upd->execute([$pi_id, 'Incident převzal: operator-jmeno']);
 $pi_upd->execute([$pi_id, '[operator-jmeno] Měníme zdroj']);
+// Since the column automatic the app's words are in English as well, with the
+// same reason and the same name.
+$pi_both = $pdo->prepare('INSERT INTO incident_updates (incident_id, status, automatic, message, message_en) VALUES (?, ?, ?, ?, ?)');
+$pi_both->execute([$pi_id, 'investigating', 1, 'Incident převzal: operator-jmeno', 'Taken over by operator-jmeno']);
+$pi_both->execute([$pi_id, 'investigating', 1, 'Automaticky detekován výpadek. Důvod: tajny-proces', 'Outage detected automatically. Reason: tajny-proces']);
+$pi_both->execute([$pi_id, 'identified', 0, '[operator-jmeno] Známe příčinu', '[operator-jmeno] We know the cause']);
 $pdo->prepare("UPDATE incidents SET acknowledged_by = 'operator-jmeno', acknowledged_at = '2026-07-10 08:30:00', created_at = '2026-07-10 08:00:00' WHERE id = ?")
     ->execute([$pi_id]);
 [, $pi_anon, $pi_anon_raw] = api_get($base, 'action=incidents&scope=public');
 $pi_row = array_column($pi_anon['manualIncidents'] ?? [], null, 'id')[$pi_id] ?? [];
 check('veřejná aktualizace řekne, jestli ji napsal člověk',
     array_column($pi_row['updates'] ?? [], 'automatic', 'message'),
-    ['Automaticky detekován výpadek.' => true, 'Incident převzat.' => true, 'Měníme zdroj' => false]);
+    ['Automaticky detekován výpadek.' => true, 'Incident převzat.' => true, 'Měníme zdroj' => false, 'Známe příčinu' => false]);
+check('anglicky veřejná aktualizace nese jen slova člověka',
+    array_column($pi_row['updates'] ?? [], 'messageEn'), [null, null, null, null, null, 'We know the cause']);
+check_false('že je incident na stavové stránce, veřejná odpověď neříká', array_key_exists('onStatusPage', $pi_row));
 // The page counts "how long ago" from these, the times beside them have no zone.
 check('časy incidentu jsou i se zónou',
     [$pi_row['createdAtIso'] ?? null, $pi_row['acknowledgedAtIso'] ?? null, $pi_row['resolvedAtIso'] ?? 'nic'],
@@ -1174,7 +1185,7 @@ $pi_times = array_map(fn($at) => date('c', strtotime($at)),
     $pdo->query("SELECT created_at FROM incident_updates WHERE incident_id = {$pi_id} ORDER BY created_at")->fetchAll(PDO::FETCH_COLUMN));
 $pi_iso = array_column($pi_row['updates'] ?? [], 'atIso');
 sort($pi_iso);
-check('i čas každé aktualizace', [count($pi_iso), $pi_iso], [3, $pi_times]);
+check('i čas každé aktualizace', [count($pi_iso), $pi_iso], [6, $pi_times]);
 check_true('veřejná aktualizace nese text poznámky', str_contains($pi_anon_raw, 'Měníme zdroj'));
 check_false('veřejná aktualizace nenese důvod kontroly', str_contains($pi_anon_raw, 'tajny-proces'));
 check_false('veřejná aktualizace nejmenuje operátora', str_contains($pi_anon_raw, 'operator-jmeno'));
@@ -1254,6 +1265,8 @@ check_true(
     $cookie_jar
 );
 check('druhý otevřený incident k témuž monitoru neprojde', $oi_dup_code, 409);
+[$oi_dup_code] = api_post($base, 'action=create_incident', ['monitorId' => 96, 'reopen' => true], $cookie_jar);
+check('ani když se výpadek otevírá znovu', $oi_dup_code, 409);
 [$oi_missing_code] = api_post(
     $base,
     'action=create_incident',
@@ -1261,6 +1274,16 @@ check('druhý otevřený incident k témuž monitoru neprojde', $oi_dup_code, 40
     $cookie_jar
 );
 check('incident k neexistujícímu monitoru neprojde', $oi_missing_code, 404);
+
+// "The service runs" over a monitor that is down would be a lie to the visitors.
+foreach (['watching', 'solved'] as $oi_say) {
+    foreach (['note', 'resolve'] as $oi_op) {
+        [$oi_lie_code] = api_post($base, 'action=incident_action', ['id' => (int)($oi_new['id'] ?? 0), 'op' => $oi_op, 'sentence' => $oi_say], $cookie_jar);
+        check("nad výpadkem nejde říct, že služba běží: {$oi_say} přes {$oi_op}", $oi_lie_code, 409);
+    }
+}
+check('a incident zůstane otevřený a beze slova', $pdo->query("SELECT CONCAT(i.status, ' ', COUNT(u.id)) FROM incidents i
+    LEFT JOIN incident_updates u ON u.incident_id = i.id WHERE i.id = " . (int)($oi_new['id'] ?? 0) . ' GROUP BY i.id')->fetchColumn(), 'investigating 0');
 
 // What the buttons write by themselves is the app's, a note is somebody's,
 // also one that begins with the app's own sentence.
@@ -1278,6 +1301,103 @@ foreach ([
 $oi_updates = (array_column($oi_said['manualIncidents'] ?? [], null, 'id')[(int)($oi_new['id'] ?? 0)] ?? [])['updates'] ?? [];
 check('co napsala tlačítka, je zpráva aplikace, poznámka je zpráva člověka',
     array_column($oi_updates, 'automatic'), [true, true, false, true, true]);
+check('zpráva aplikace je v obou jazycích, slova člověka tak, jak je napsal',
+    array_column($oi_updates, 'messageEn'), ['Taken over by admin', '[admin] Postmortem added.', null, '[admin] Postmortem removed.',
+        '[admin] Incident closed by hand. The monitor was still down at that moment.']);
+check_false('router na stavové stránce není a odpověď to správci řekne',
+    (array_column($oi_said['manualIncidents'] ?? [], null, 'id')[(int)($oi_new['id'] ?? 0)] ?? [])['onStatusPage'] ?? true);
+// Only who can send them gets the ready sentences.
+[, $oi_user] = api_get_auth($base, 'action=incidents', $jar3);
+check('běžný uživatel hotové věty nedostane, správce ano',
+    [is_array($oi_user['manualIncidents'] ?? null), array_key_exists('sentences', $oi_user ?? []), count($oi_said['sentences'] ?? [])], [true, false, 5]);
+
+// The outage goes on and its record is closed: the second one is the app's
+// again, as the first was, and nobody has said a word yet.
+[$oi_again_code, $oi_again] = api_post($base, 'action=create_incident', ['monitorId' => 96, 'reopen' => true, 'title' => 'jen jméno od stránky'], $cookie_jar);
+$oi_second = $pdo->query('SELECT i.title, i.impact, i.status, i.acknowledged_by, u.automatic, u.message, u.message_en FROM incidents i
+    JOIN incident_updates u ON u.incident_id = i.id WHERE i.id = ' . (int)($oi_again['id'] ?? 0))->fetchAll();
+check('znovu otevřený incident pojmenuje a začne server', [$oi_again_code, $oi_second], [200, [[
+    'title' => 'Výpadek: Router s trvajícím výpadkem', 'impact' => 'major', 'status' => 'investigating', 'acknowledged_by' => null,
+    'automatic' => 1, 'message' => 'Incident znovu otevřen, monitor je stále nedostupný.', 'message_en' => 'Incident reopened, the monitor is still down.',
+]]]);
+// Somebody's last word stays theirs, that the monitor was still down is the app's.
+api_post($base, 'action=incident_action', ['id' => (int)($oi_again['id'] ?? 0), 'op' => 'resolve', 'note' => 'Router vypínáme.'], $cookie_jar);
+check('poslední slovo člověka a poznámka aplikace jsou dvě zprávy',
+    $pdo->query('SELECT automatic, message FROM incident_updates WHERE incident_id = ' . (int)($oi_again['id'] ?? 0) . ' ORDER BY id DESC LIMIT 2')->fetchAll(PDO::FETCH_KEY_PAIR),
+    [1 => '[admin] Incident uzavřen ručně. Monitor byl v tu chvíli stále nedostupný.', 0 => '[admin] Router vypínáme.']);
+$pdo->exec("UPDATE monitors SET status = 'up' WHERE id = 96");
+[$oi_up_code] = api_post($base, 'action=create_incident', ['monitorId' => 96, 'reopen' => true], $cookie_jar);
+check('když monitor zase běží, není co otevírat', $oi_up_code, 409);
+
+// An announcement is no incident. It has an end, which is a moment with its
+// zone, and is gone after it without anybody closing it.
+$an_iso = fn (int $at): string => gmdate('Y-m-d\\TH:i:s', $at) . '.000Z';
+$an_ok = ['message' => 'V neděli <b>stěhujeme</b> server.', 'messageEn' => 'We are moving the server on Sunday.', 'kind' => 'info', 'endsAt' => $an_iso(time() + 3600)];
+$an_send = fn (array $body, string $op = 'save'): array => api_post($base, "action=announcement_{$op}", $body, $cookie_jar);
+$an_public = fn (): array => api_get($base, 'action=incidents&scope=public')[1]['announcements'] ?? ['chybí'];
+$an_feed = function (string $query = '') use ($base): array {
+    $feed = simplexml_load_string(bk_raw_request($base . '/rss.php' . $query)[2]);
+    $found = [];
+    foreach ($feed === false ? [] : $feed->channel->item as $item) {
+        if (str_starts_with((string)$item->guid, 'announcement-')) {
+            $found[(string)$item->guid] = [(string)$item->title, (string)$item->description];
+        }
+    }
+    return $found;
+};
+foreach ([
+    'bez textu' => ['message' => "  \n"],
+    'delší než 500 znaků' => ['message' => str_repeat('ř', 501)],
+    's delším anglickým textem' => ['messageEn' => str_repeat('a', 501)],
+    'neznámého druhu' => ['kind' => 'danger'],
+    'bez konce' => ['endsAt' => null],
+    's koncem bez časové zóny' => ['endsAt' => date('Y-m-d\\TH:i', time() + 3600)],
+    's koncem v minulosti' => ['endsAt' => $an_iso(time() - 60)],
+    's koncem za víc než rok' => ['endsAt' => $an_iso(time() + 367 * 86400)],
+] as $an_name => $an_bad) {
+    check("oznámení {$an_name} neprojde", $an_send($an_bad + $an_ok)[0], 400);
+}
+check('a žádné nevzniklo', $an_public(), []);
+$an_incidents = (int)$pdo->query('SELECT COUNT(*) FROM incidents')->fetchColumn();
+// 500 letters are allowed, also when they take more bytes.
+[$an_code, $an_new] = $an_send(['message' => str_repeat('ř', 500)] + $an_ok);
+$an_long = (int)($an_new['id'] ?? 0);
+[$an_code2, $an_new] = $an_send($an_ok);
+$an_id = (int)($an_new['id'] ?? 0);
+$an_seen = $an_public();
+check('běží obě, novější první', [$an_code, $an_code2, array_column($an_seen, 'id')], [200, 200, [$an_id, $an_long]]);
+check('návštěvník čte text v obou jazycích, od kdy a do kdy, ne kdo ho napsal', $an_seen[0] ?? null, [
+    'id' => $an_id, 'message' => $an_ok['message'], 'messageEn' => $an_ok['messageEn'], 'kind' => 'info',
+    'createdAtIso' => date('c', strtotime((string)$pdo->query("SELECT created_at FROM announcements WHERE id = {$an_id}")->fetchColumn())),
+    'endsAtIso' => date('c', strtotime($an_ok['endsAt'])),
+]);
+[, $an_admin] = api_get_auth($base, 'action=incidents', $cookie_jar);
+[, $an_user] = api_get_auth($base, 'action=incidents', $jar3);
+check('kdo oznámení napsal, vidí jen správce',
+    [($an_admin['announcements'][0] ?? [])['createdBy'] ?? null, count($an_user['announcements'] ?? []), array_column($an_user['announcements'] ?? [], 'createdBy')],
+    ['admin', 2, []]);
+check('oznámení není incident', (int)$pdo->query('SELECT COUNT(*) FROM incidents')->fetchColumn(), $an_incidents);
+check('v RSS je česky i anglicky, s textem beze změny', [$an_feed()["announcement-{$an_id}"] ?? null, $an_feed('?lang=en')["announcement-{$an_id}"] ?? null], [
+    ['[Oznámení] ' . $an_ok['message'], $an_ok['message']],
+    ['[Announcement] ' . $an_ok['messageEn'], $an_ok['messageEn']],
+]);
+// Changed while it runs: the same one, said since the same moment.
+[$an_code] = $an_send(['id' => $an_id, 'message' => 'Stěhujeme už v sobotu.', 'messageEn' => '', 'kind' => 'warning'] + $an_ok);
+$an_after = $an_public()[0] ?? [];
+check('úprava změní text, druh i angličtinu, ne začátek', [$an_code, $an_after['id'] ?? null, $an_after['message'] ?? null, $an_after['messageEn'] ?? 'nic', $an_after['kind'] ?? null, $an_after['createdAtIso'] ?? null],
+    [200, $an_id, 'Stěhujeme už v sobotu.', 'nic', 'warning', $an_seen[0]['createdAtIso'] ?? null]);
+check('bez angličtiny nese RSS první text i anglicky', $an_feed('?lang=en')["announcement-{$an_id}"] ?? null, ['[Notice] Stěhujeme už v sobotu.', 'Stěhujeme už v sobotu.']);
+check('neznámé oznámení nejde upravit ani ukončit', [$an_send(['id' => 999999] + $an_ok)[0], $an_send(['id' => 999999], 'end')[0]], [404, 404]);
+// Its time comes: nobody pressed anything and it is nowhere.
+$pdo->exec("UPDATE announcements SET ends_at = NOW() WHERE id = {$an_id}");
+[, $an_admin] = api_get_auth($base, 'action=incidents', $cookie_jar);
+check('po svém konci zmizí všude samo', [array_column($an_public(), 'id'), array_column($an_admin['announcements'] ?? [], 'id'), isset($an_feed()["announcement-{$an_id}"])],
+    [[$an_long], [$an_long], false]);
+check('úpravou ho nejde vzkřísit', $an_send(['id' => $an_id] + $an_ok)[0], 409);
+check('ukončit dřív jde hned, a podruhé to nevadí', [$an_send(['id' => $an_long], 'end')[0], $an_public(), $an_send(['id' => $an_long], 'end')[0]], [200, [], 200]);
+check('protokol si pamatuje, kdo co oznámil a ukončil', $pdo->query("SELECT action, COUNT(*) FROM audit_log WHERE action LIKE 'announcement%' GROUP BY action ORDER BY action")->fetchAll(PDO::FETCH_KEY_PAIR),
+    ['announcement_created' => 2, 'announcement_ended' => 1, 'announcement_updated' => 1]);
+$pdo->exec('DELETE FROM announcements');
 
 $pdo->exec("DELETE FROM incident_updates WHERE incident_id IN (SELECT id FROM incidents WHERE monitor_id = 96)");
 $pdo->exec("DELETE FROM incidents WHERE monitor_id = 96");
@@ -2236,6 +2356,63 @@ check('instalace v podadresáři: kanál odkazuje na /app vedle svého /status',
 // mechanism: what really gets written to the database and above all what
 // does NOT when escalation has nowhere to go.
 require_once __DIR__ . '/../bootstrap.php';
+
+// An incident for everybody, told with ready sentences: one click says it in
+// both languages, sets the state that belongs to it and takes the incident over.
+$say_find = function (int $id, bool $public) use ($base, $cookie_jar): array {
+    [, $answer] = $public ? api_get($base, 'action=incidents&scope=public') : api_get_auth($base, 'action=incidents', $cookie_jar);
+    return [array_column($answer['manualIncidents'] ?? [], null, 'id')[$id] ?? [], $answer];
+};
+$say_words = fn (array $row): array => array_map(fn (array $u): array => [$u['status'], $u['message'], $u['messageEn'], $u['automatic']], $row['updates'] ?? []);
+$say_ready = BK_INCIDENT_SENTENCES;
+foreach (['watching', 'solved', 'nic'] as $say_bad) {
+    [$say_code] = api_post($base, 'action=create_incident', ['title' => 'Nemá vzniknout', 'sentence' => $say_bad], $cookie_jar);
+    check("nový incident nezačne větou {$say_bad}", $say_code, 400);
+}
+check('a žádný nevznikl', (int)$pdo->query("SELECT COUNT(*) FROM incidents WHERE title = 'Nemá vzniknout'")->fetchColumn(), 0);
+[$say_code, $say_new] = api_post($base, 'action=create_incident',
+    ['title' => 'Výpadek hostingu', 'sentence' => 'provider', 'message' => $say_ready['provider']['en']], $cookie_jar);
+$say_id = (int)($say_new['id'] ?? 0);
+[$say_row, $say_answer] = $say_find($say_id, false);
+check('incident začne hotovou větou, jejím stavem a je převzatý',
+    [$say_code, $say_row['status'] ?? null, $say_row['acknowledgedBy'] ?? null, $say_row['onStatusPage'] ?? null, $say_words($say_row)],
+    [200, 'identified', 'admin', true, [['identified', '[admin] ' . $say_ready['provider']['cs'], '[admin] ' . $say_ready['provider']['en'], false]]]);
+check('správce dostane k incidentům i hotové věty', $say_answer['sentences'] ?? null,
+    array_map(fn (string $key): array => ['key' => $key] + $say_ready[$key], array_keys($say_ready)));
+[$say_code] = api_post($base, 'action=incident_action', ['id' => $say_id, 'op' => 'note', 'sentence' => 'watching', 'message' => 'Běží, ale pomalu.'], $cookie_jar);
+[$say_code2] = api_post($base, 'action=incident_action', ['id' => $say_id, 'op' => 'note', 'message' => 'Vlastní slova.'], $cookie_jar);
+[$say_code3] = api_post($base, 'action=incident_action', ['id' => $say_id, 'op' => 'note', 'sentence' => 'nic', 'message' => 'x'], $cookie_jar);
+[$say_code4] = api_post($base, 'action=incident_action', ['id' => $say_id, 'op' => 'note', 'message' => '  '], $cookie_jar);
+check('přepsaná věta a vlastní slova projdou, neznámá věta a prázdná zpráva ne', [$say_code, $say_code2, $say_code3, $say_code4], [200, 200, 400, 400]);
+[$say_code] = api_post($base, 'action=incident_action', ['id' => $say_id, 'op' => 'note', 'sentence' => 'solved'], $cookie_jar);
+[$say_row, $say_answer] = $say_find($say_id, true);
+check('návštěvník čte věty bez jména, ve svém jazyce, a poslední incident uzavře', [$say_code, $say_row['status'] ?? null, $say_words($say_row)], [200, 'resolved', [
+    ['identified', $say_ready['provider']['cs'], $say_ready['provider']['en'], false],
+    ['monitoring', 'Běží, ale pomalu.', null, false],
+    ['monitoring', 'Vlastní slova.', null, false],
+    ['resolved', $say_ready['solved']['cs'], $say_ready['solved']['en'], false],
+]]);
+check_false('hotové věty veřejná odpověď nenese', array_key_exists('sentences', $say_answer ?? []));
+// A page open since before the end must not close it a second time.
+$pdo->exec("UPDATE incidents SET resolved_at = '2026-07-10 09:00:00' WHERE id = {$say_id}");
+[$say_code] = api_post($base, 'action=incident_action', ['id' => $say_id, 'op' => 'resolve'], $cookie_jar);
+[$say_code2] = api_post($base, 'action=incident_action', ['id' => $say_id, 'op' => 'note', 'sentence' => 'looking'], $cookie_jar);
+check('uzavřený incident nejde uzavřít znovu ani mu vrátit stav, konec zůstane',
+    [$say_code, $say_code2, $pdo->query("SELECT CONCAT(status, ' ', resolved_at) FROM incidents WHERE id = {$say_id}")->fetchColumn()], [409, 409, 'resolved 2026-07-10 09:00:00']);
+
+// Who writes to the visitors works on it: the escalation has nobody to wake.
+$pdo->exec("INSERT INTO incidents (title, impact, status, created_at) VALUES ('Nikdo ho nepřevzal', 'minor', 'investigating', DATE_SUB(NOW(), INTERVAL 40 MINUTE))");
+$say_id2 = (int)$pdo->lastInsertId();
+$say_due = fn (): bool => bk_escalation_due($pdo->query("SELECT * FROM incidents WHERE id = {$say_id2}")->fetch(), 15)['escalate'];
+$say_who = fn (): string => (string)$pdo->query("SELECT acknowledged_by FROM incidents WHERE id = {$say_id2}")->fetchColumn();
+$say_before = $say_due();
+api_post($base, 'action=incident_action', ['id' => $say_id2, 'op' => 'note', 'sentence' => 'looking'], $cookie_jar);
+check('zpráva návštěvníkům incident převezme a eskalace mlčí', [$say_before, $say_due(), $say_who()], [true, false, 'admin']);
+$pdo->exec("UPDATE incidents SET acknowledged_by = 'kolega' WHERE id = {$say_id2}");
+api_post($base, 'action=incident_action', ['id' => $say_id2, 'op' => 'note', 'sentence' => 'known'], $cookie_jar);
+check('kdo ho převzal první, tomu zůstane', $say_who(), 'kolega');
+$pdo->exec("DELETE FROM incident_updates WHERE incident_id IN ({$say_id}, {$say_id2})");
+$pdo->exec("DELETE FROM incidents WHERE id IN ({$say_id}, {$say_id2})");
 
 // Enrichment borrows from another monitor on the same machine only what the
 // viewer may see (bk_visible_monitor_ids). monitor.php printed the borrowed

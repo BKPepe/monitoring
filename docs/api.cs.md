@@ -1054,12 +1054,45 @@ LTE zálohu; to číslo je skutečné, jen to není rychlost linky.
 
 | Endpoint | Přístup | Popis |
 |---|---|---|
-| `action=incidents` | veřejný stav / přiřazené | Seznam incidentů. Začátek výpadku je okamžik, kdy monitor spadl (`last_status_change`), ne poslední potvrzení výpadku. Veřejný pohled vynechá cíle, jména operátorů a důvody kontrol, i v `updates`. Aktualizaci s `automatic: true` napsala sama aplikace, ne člověk. `createdAt`, `acknowledgedAt`, `resolvedAt` a `at` u aktualizace jsou místní čas serveru, stejná pole s koncovkou `Iso` nesou i časovou zónu |
-| `action=create_incident` | admin | Ruční založení. Volitelné `monitorId` naváže incident na monitor: 404 neznámý, 409 archivovaný, 409 když už monitor otevřený incident má |
-| `action=incident_action` | admin | `op`: acknowledge / resolve / postmortem. `resolve` vrátí `monitorStillDown: true`, když je monitor i po uzavření incidentu dál nedostupný |
+| `action=incidents` | veřejný stav / přiřazené | Seznam incidentů. Začátek výpadku je okamžik, kdy monitor spadl (`last_status_change`), ne poslední potvrzení výpadku. Veřejný pohled vynechá cíle, jména operátorů a důvody kontrol, i v `updates`. Aktualizaci s `automatic: true` napsala sama aplikace, ne člověk. `createdAt`, `acknowledgedAt`, `resolvedAt` a `at` u aktualizace jsou místní čas serveru, stejná pole s koncovkou `Iso` nesou i časovou zónu. `messageEn` je aktualizace anglicky, `null`, když zazněla jen v jednom jazyce. `announcements` jsou právě běžící oznámení (viz níž), nejnovější první. Pohled aplikace přidává ke každému incidentu `onStatusPage` a správci i `sentences`, hotové věty k odeslání |
+| `action=create_incident` | admin | Ruční založení. Volitelné `monitorId` naváže incident na monitor: 404 neznámý, 409 archivovaný, 409 když už monitor otevřený incident má. První zpráva je `message`, nebo hotová věta podle svého `sentence`. `reopen: true` s `monitorId` otevře druhý incident k výpadku, který pořád trvá, a pojmenuje ho server (409, když monitor nedostupný není) |
+| `action=incident_action` | admin | `op`: `ack`, `note` (`message`), `resolve` (`note`) nebo `postmortem`. Viz „Zprávy k incidentu“ níž. `resolve` vrátí `monitorStillDown: true`, když je monitor i po uzavření incidentu dál nedostupný. Zpráva k uzavřenému incidentu ani jeho druhé uzavření neprojde (409) |
+| `action=announcement_save` | admin | Oznámí něco všem na stavové stránce. `message` (1 až 500 znaků), volitelné `messageEn`, `kind` (`info` nebo `warning`) a `endsAt`, ISO 8601 i s časovou zónou, v budoucnosti a nejdál za rok. S `id` upraví běžící oznámení, 409, když mezitím skončilo |
+| `action=announcement_end` | admin | Ukončí oznámení s tímto `id` hned |
 | `action=events&monitor_id=&limit=` | veřejný stav / přiřazené | Události monitoru Navíc vrací `statusChange`: kontrolu, která zaznamenala poslední změnu stavu (přišpendlenou na `monitors.last_status_change`, se stavem, ze kterého se přešlo: stavem nejnovějšího řádku před ní; ani jeden z nich nikdy není řádek vzdálené sondy, viz `node_api.php` níž), nebo `null` - v samotném seznamu ten řádek často není, protože okno drží nejnovější kontroly plus nejnovější výpadky. Každá událost nese `statusKey` / `statusLabel` / `statusTone` ze sdíleného slovníku stavů (`up`, `warning`, `down`, `maintenance`, `paused`, `unknown_new`, `unknown_stale`); údržba ani neznámý stav už nejsou `"OK"` a řádek bez zprávy dostane větu svého stavu. `source` říká, kdo řádek zapsal (`cron`, `heartbeat`, `agent`, `probe`; `null` před schématem r024). Řádek sondy v seznamu zůstává, ale jeho `down` je neúspěšné měření, ne výpadek: `rawStatus`, `statusKey`, `statusLabel` a `statusTone` říkají, co naměřil (`down`), `isDown` je false, bez `outageEnd` / `outageDurationSec`; výpadek neukončí, není `isRecovery` a výpadky přimíchané za nejnovějšími kontrolami nikdy nejsou sondy |
 | `action=sla_report&days=` | přiřazený monitor | SLA přehled v čase: `outageMinutes` a `totalOutageMinutes` (`null`, když se nic nezměřilo, nikdy 0), `uptimePct` (`null` bez jediné naměřené sekundy), `outageMinutes` = skutečné minuty výpadku včetně mlčení agenta, `silentMinutes` = kolik z nich agent mlčel, `unmeasuredMinutes` = čas, který nikdo neměřil (mimo procento). `upChecks` / `downChecks` zůstávají počty řádků; za 30 dní (`days` 90 / 365) jdou z `uptime_daily` plus dnešních logů, ne z měsíce logů, který zbyl. Odpověď nese `days`, `windowStart` (první den okna), `since` (první den s daty, i u každého řádku) a `percentileDays` (percentily latence čtou syrové logy, nejvýš 30 dní). U řádku navíc `measuredMinutes`, `budgetMinutes` (výpadek, který cíl SLA dovolí za změřený čas, proti `outageMinutes`) a `incidentCount` (incidenty otevřené v okně; `null`, když se nepodařilo je přečíst). `lastOutage` běží od první kontroly `down` po poslední kontrole `up` nebo `maintenance` do další kontroly `up` nebo `maintenance` a `warning` uvnitř ho nerozdělí. Okno údržby ho ohraničí stejně jako `outageMinutes`: jeho kontroly `maintenance` výpadek ukončí a samy výpadkem nejsou, ale kontrola `down` zapsaná uvnitř okna je výpadek až do další kontroly okna, stejně jako v dostupnosti, a jde i do `mttrSec`. Incident monitoru zůstává přes okno otevřený a zavře se až dalším `up`. Řádek vzdálené sondy (`monitor_logs.source = 'probe'`) se tu nepočítá: jeho `up` výpadek neukončí ani nerozdělí a jeho `down` žádný nezačne, zatímco `uptimePct`, `outageMinutes` a `upChecks` / `downChecks` ho počítají dál (dostupnost); řádek bez zdroje se počítá jako dřív. Monitor, který z `down` odešel bez další kontroly `up` nebo `maintenance`, má `end` i `durationSec` `null` a `mttrSec` je délka vyřešeného výpadku. Bez kontroly `up` nebo `maintenance` v uchovaných lozích (30 dní) je `start` nejstarší uchovaná kontrola `down`, takže starší výpadek je na ni oříznutý a jeho `durationSec` i `mttrSec` vycházejí kratší. Selhání je `500 {"error": "sla_report_unavailable"}` |
 | `action=audit_logs&limit=` | admin | Poslední kontroly napříč monitory. Formulované sdíleným slovníkem stavů (`statusKey`, `statusLabel`, `statusTone`); `user` říká, kdo řádek zapsal: cron, agent, sonda nebo heartbeat |
+
+### Zprávy k incidentu
+
+Co správce napíše, stojí na stavové stránce, když incident patří ke službě,
+která na ní je, nebo k žádné službě. Které z toho platí, říká `onStatusPage`, a
+aplikace to napíše k poli dřív, než se zpráva odešle.
+
+Zpráva může být jedna z hotových vět `BK_INCIDENT_SENTENCES`, vybraná klíčem v
+`sentence`. Přinese s sebou stav incidentu (`investigating`, `identified`,
+`monitoring`, `resolved`), uloží se česky i anglicky a návštěvník ji čte v jazyce
+stránky. Když se poslaný text od věty liší, zveřejní se tak, jak ho správce
+napsal, jen v jednom jazyce, a zůstane po ní pouze stav. Věta, která říká, že
+služba běží, se při nedostupném monitoru odmítne (409). Když monitor zase běží,
+incident jeho výpadku se uzavře sám, takže tyhle věty slouží hlavně ručně
+nahlášeným incidentům.
+
+Kdo zprávu napíše, incident tím převezme, pokud ho ještě nikdo nemá, takže se
+neeskaluje.
+
+Dokud je incident ve stavu `investigating` nebo `identified`, nadpis stavové
+stránky neříká, že jsou všechny systémy online, i když kontroly nic nenašly.
+`status` z `action=public_status` a odznak dál říkají jen to, co kontroly
+naměřily.
+
+### Oznámení
+
+Oznámení je pro to, co není výpadek: stěhování, pomalejší večer, jiné hodiny.
+Musí mít konec a ten den a hodinu ze stavové stránky zmizí samo, i kdyby cron
+stál. Není to incident, takže nikoho neupozorní, neeskaluje se, nemění verdikt
+stránky a v historii výpadků nezůstane. Vlastní stavová stránka ho ukazuje
+spolu s incidenty. V RSS je, dokud běží, odběratelům kvůli němu e-mail nejde.
 
 ---
 

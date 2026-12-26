@@ -1345,6 +1345,23 @@ foreach ([
     check('slova člověka: ' . $iua_word, bk_incident_update_automatic($iua_word), false);
 }
 
+// The ready sentences go out in the administrator's name, in both languages.
+foreach (BK_INCIDENT_SENTENCES as $say_key => $say) {
+    check("věta {$say_key} má stav, který incident zná",
+        in_array($say['status'], ['investigating', 'identified', 'monitoring', 'resolved'], true), true);
+    check("věta {$say_key} je celá věta v obou jazycích",
+        [str_ends_with($say['cs'], '.'), str_ends_with($say['en'], '.'), $say['cs'] === $say['en']], [true, true, false]);
+    check("nedotčená věta {$say_key} se uloží v obou jazycích, ať ji člověk viděl v kterémkoli",
+        [bk_incident_words($say_key, ''), bk_incident_words($say_key, "  {$say['cs']}\n"), bk_incident_words($say_key, $say['en'])],
+        [$say, $say, $say]);
+}
+check('že služba běží, říkají jen poslední dvě', array_keys(array_filter(array_column(BK_INCIDENT_SENTENCES, 'runs'))), [3, 4]);
+check('přepsaná věta je jen v jazyce, ve kterém ji člověk napsal, stav zůstane',
+    bk_incident_words('watching', 'Běží, ale pomalu.'), ['status' => 'monitoring', 'runs' => false, 'cs' => 'Běží, ale pomalu.', 'en' => null]);
+check('vlastní slova stav nemění', bk_incident_words(null, ' Měníme disk. '), ['status' => null, 'runs' => false, 'cs' => 'Měníme disk.', 'en' => null]);
+check('prázdný klíč je bez věty', bk_incident_words('', ''), ['status' => null, 'runs' => false, 'cs' => '', 'en' => null]);
+check('neznámou větu server nevezme', [bk_incident_words('nic', 'text'), bk_incident_words(['looking'], ''), bk_incident_words(0, '')], [null, null, null]);
+
 $wb = bk_wifi_band_totals([
     ['band' => '2.4GHz', 'clients' => 3, 'clients_6ghz_capable' => 1, 'clients_caps_known' => 3],
     ['band' => '2.4GHz', 'clients' => '2', 'clients_6ghz_capable' => '0', 'clients_caps_known' => '1'],

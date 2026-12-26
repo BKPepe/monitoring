@@ -23,6 +23,7 @@ import {
   type NowRow,
   type PublicIncident as Incident,
 } from '@/components/public/incident-list';
+import { Announcements } from '@/components/public/announcements';
 import { Fold } from '@/components/public/fold';
 import { ProbeLocations, type ProbeRegion as Region } from '@/components/public/probe-locations';
 import { SubscribePanel } from '@/components/public/subscribe-panel';
@@ -38,6 +39,7 @@ import { versionCommitUrl } from '@/lib/version';
 import { cn, formatPercentValue } from '@/lib/utils';
 import { LoadingState, ErrorState } from '@/components/ui/states';
 import { pluralForm } from '@/lib/plural';
+import { runningAnnouncements, type Announcement } from '@/lib/announcements';
 import { publicDocTitle, syncPublicCanonical } from '@/lib/public-head';
 import { parsePublicHealth, type PublicHealth } from '@/lib/public-health';
 import { outageDurationText, outageEpisode, outageResolutions, type MonitorOutageFacts } from '@/lib/public-events';
@@ -229,6 +231,8 @@ export function PublicStatusPage() {
   // so a 90-day share never sits beside a 30-day strip.
   const [uptimeDays, setUptimeDays] = React.useState<30 | 90 | null>(null);
   const [incidents, setIncidents] = React.useState<Incident[] | null>(null);
+  // What was announced for everybody. An older server does not send any.
+  const [announcements, setAnnouncements] = React.useState<Announcement[]>([]);
   // Nothing to show because the request failed is not "no incidents": a visitor
   // who came because of an outage must not read the silence as nothing announced.
   const [incidentsFailed, setIncidentsFailed] = React.useState(false);
@@ -360,6 +364,7 @@ export function PublicStatusPage() {
         if (!active) return;
         if (!Array.isArray(d.manualIncidents)) throw new Error('no incidents');
         setIncidents(d.manualIncidents);
+        setAnnouncements(Array.isArray(d.announcements) ? d.announcements : []);
         setIncidentsFailed(false);
       })
       .catch(() => {
@@ -592,6 +597,10 @@ export function PublicStatusPage() {
   // server's verdict can say so - no answer yet is not "unverified".
   const unverified =
     status?.status === 'unknown' || collectionFresh === false || (collectionFresh === null && monitors !== null);
+  // Somebody reported by hand what the checks do not see. "All systems online"
+  // right above their words made the page contradict itself. A service that runs
+  // again and is only watched ("monitoring") leaves the verdict to the checks.
+  const reported = openIncidents.some((i) => i.status === 'investigating' || i.status === 'identified');
   // The order of bk_overall_verdict: down > degraded > unknown > maintenance.
   // A page with no service on it is not "all online" either: a ?page= whose
   // selection is private (or deleted) lists nothing, and nothing is down. A
@@ -612,7 +621,12 @@ export function PublicStatusPage() {
                 ? 'unverified'
                 : inMaintenance > 0
                   ? 'maintenance'
-                  : 'ok';
+                  : reported
+                    ? 'partial'
+                    : // Not claimed and taken back a moment later: the services wait for the incidents too.
+                      showIncidents && !incidentsSettled
+                      ? 'loading'
+                      : 'ok';
 
   // The tab and search-result title: a running outage comes first, so a tab
   // left open says so without being looked at (W1-G4). Only a verdict built
@@ -777,6 +791,7 @@ export function PublicStatusPage() {
   // A line that says more than the list of services is never cut: with the
   // whole hosting down, the one announcement about it would be the first to go.
   const nowShown = nowRows.filter((row, i) => i < NOW_ROWS || saysMore(row));
+  const announced = showIncidents ? runningAnnouncements(announcements, nowTs) : [];
   const VerdictIcon = verdictLook.icon;
   const rssHref = pageSlug ? `/status/rss.php?page=${encodeURIComponent(pageSlug)}` : '/status/rss.php';
 
@@ -835,7 +850,7 @@ export function PublicStatusPage() {
               >
                 {verdictText}
               </p>
-              {verdict === 'partial' && <p className="text-muted-foreground text-base">{partialText}</p>}
+              {verdict === 'partial' && partial > 0 && <p className="text-muted-foreground text-base">{partialText}</p>}
               {/* The cause only when the server named it: cron known stale.
                     A missing flag or a bare 'unknown' says no more than that,
                     and a failed ?page= answer only that it failed. */}
@@ -864,13 +879,22 @@ export function PublicStatusPage() {
                     : t('public.load_error', 'Data se nepodařilo načíst.')}
                 </p>
               )}
+              {/* What was announced comes first, it often explains the rest. A
+                    failed refresh keeps the last one, but never past its end. */}
+              {(listReady || listFailed) && <Announcements items={announced} now={nowTs} />}
               {/* What is happening comes right under the verdict and arrives
                     with the list below it, in one paint. */}
               {(listReady || listFailed) && (
                 <NowList
                   rows={nowShown}
                   // Only while the headline really names it: a failed refresh keeps the row and changes the headline.
-                  named={verdict === 'down' && down === 1 && nowRows[0]?.key === `m${downList[0]?.id}`}
+                  // And only right under it: below an announcement, "it lasts 14 minutes" was said of the announcement.
+                  named={
+                    verdict === 'down' &&
+                    down === 1 &&
+                    nowRows[0]?.key === `m${downList[0]?.id}` &&
+                    announced.length === 0
+                  }
                   now={nowTs}
                 />
               )}

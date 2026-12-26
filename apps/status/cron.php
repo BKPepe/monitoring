@@ -206,6 +206,8 @@ try {
     // agent reconnect and remote action since the install, forever.
     $pdo->prepare("DELETE FROM monitor_events WHERE occurred_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['event_days']]);
     $pdo->prepare("DELETE FROM hosting_starts WHERE requested_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['event_days']]);
+    // Nothing shows an announcement that has ended.
+    $pdo->prepare("DELETE FROM announcements WHERE ends_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['event_days']]);
     echo "Vyčištění starých dat dokončeno.\n";
 
     // --- Process history --------------------------------------------------

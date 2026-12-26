@@ -1,3 +1,4 @@
+import type { AnnouncementKind } from '@/lib/announcements';
 import { parseFleetHealth, type FleetHealth } from '@/lib/health';
 import { STATUS_API } from './http-source';
 import { requestSessionRecheck } from './session-recheck';
@@ -377,6 +378,17 @@ export const appApi = {
   unarchiveMonitor: (id: number) => mutate<{ success: true }>('unarchive_monitor', { id }),
 
   deleteMonitor: (id: number) => mutate<{ success: true }>('delete_monitor', { id }),
+
+  /** Tells everybody on the status page, until `endsAt` (ISO 8601 with its zone). With an id it changes a running one. */
+  saveAnnouncement: (announcement: {
+    id?: number;
+    message: string;
+    messageEn: string;
+    kind: AnnouncementKind;
+    endsAt: string;
+  }) => mutate<{ success: true; id: number }>('announcement_save', announcement),
+
+  endAnnouncement: (id: number) => mutate<{ success: true }>('announcement_end', { id }),
 
   /** The agent key and this server's addresses for installing one monitor's agent (admin only). */
   getAgentInstallInfo: (monitorId: number) => request<AgentInstallInfo>(`agent_install_info&monitor_id=${monitorId}`),

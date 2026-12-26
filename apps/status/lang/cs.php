@@ -502,10 +502,12 @@ return [
     // --- RSS feed ----------------------------------------------------
     // A subscription instead of waiting for someone to open the status page themselves.
     'rss_channel_suffix' => 'Stav služeb',
-    'rss_channel_description' => 'Výpadky a jejich vyřešení, jak je zaznamenal monitoring.',
+    'rss_channel_description' => 'Výpadky, jejich vyřešení a oznámení.',
     'rss_default_site' => 'Monitoring',
     'rss_prefix_opened' => '[Výpadek]',
     'rss_prefix_resolved' => '[Vyřešeno]',
+    'rss_prefix_announcement' => '[Oznámení]',
+    'rss_prefix_warning' => '[Upozornění]',
     'rss_resolved_body' => 'Incident byl uzavřen.',
     'rss_impact_label' => 'Dopad',
     'rss_impact_minor' => 'drobný',

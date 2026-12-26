@@ -1076,12 +1076,46 @@ LTE backup; that figure is real, it is just not the line speed.
 
 | Endpoint | Access | Description |
 |---|---|---|
-| `action=incidents` | public status / assigned | List of incidents. An outage starts when the monitor went down (`last_status_change`), not when the outage was last confirmed. The public view drops targets, operator names and check reasons, also from `updates`. An update with `automatic: true` was written by the app itself, not by a person. `createdAt`, `acknowledgedAt`, `resolvedAt` and an update's `at` are the server's wall time, the same fields ending in `Iso` carry the zone |
-| `action=create_incident` | admin | Manual creation. Optional `monitorId` ties the incident to a monitor: 404 unknown, 409 archived, 409 when that monitor already has an open incident |
-| `action=incident_action` | admin | `op`: acknowledge / resolve / postmortem. `resolve` answers `monitorStillDown: true` when the monitor is down even after the incident is closed |
+| `action=incidents` | public status / assigned | List of incidents. An outage starts when the monitor went down (`last_status_change`), not when the outage was last confirmed. The public view drops targets, operator names and check reasons, also from `updates`. An update with `automatic: true` was written by the app itself, not by a person. `createdAt`, `acknowledgedAt`, `resolvedAt` and an update's `at` are the server's wall time, the same fields ending in `Iso` carry the zone. `messageEn` is an update in English, `null` when it was said in one language only. `announcements` are the running ones (see below), the newest first. The app view adds `onStatusPage` to every incident, and for an administrator `sentences`, the ready sentences to send |
+| `action=create_incident` | admin | Manual creation. Optional `monitorId` ties the incident to a monitor: 404 unknown, 409 archived, 409 when that monitor already has an open incident. The first message is `message`, or a ready one by its `sentence`. `reopen: true` with a `monitorId` opens a second incident to an outage that still lasts, the server names it (409 when the monitor is not down) |
+| `action=incident_action` | admin | `op`: `ack`, `note` (`message`), `resolve` (`note`) or `postmortem`. See "Messages about an incident" below. `resolve` answers `monitorStillDown: true` when the monitor is down even after the incident is closed. A message to a closed incident, or closing it again, is 409 |
+| `action=announcement_save` | admin | Announces something to everybody on the status page. `message` (1 to 500 characters), optional `messageEn`, `kind` (`info` or `warning`) and `endsAt`, ISO 8601 with its zone, in the future and at most a year ahead. With an `id` it changes a running one, 409 when that has ended meanwhile |
+| `action=announcement_end` | admin | Ends the announcement of that `id` now |
 | `action=events&monitor_id=&limit=` | public status / assigned | Monitor events Additionally returns `statusChange`: the check that recorded the last status change (pinned to `monitors.last_status_change`, with the status it came from: that of the newest row before it; neither is ever a remote probe's row, see `node_api.php` below), or `null` - that row is often absent from the list itself, whose window is the newest checks plus the newest failures. Each event carries `statusKey` / `statusLabel` / `statusTone` from the shared status vocabulary (`up`, `warning`, `down`, `maintenance`, `paused`, `unknown_new`, `unknown_stale`); a maintenance or unknown row is no longer `"OK"`, and a row without a message gets the sentence of its own state. `source` names the row's writer (`cron`, `heartbeat`, `agent`, `probe`; `null` before schema r024). A probe's row stays in the list, but its `down` is a failed measurement, not an outage: `rawStatus`, `statusKey`, `statusLabel` and `statusTone` say what it measured (`down`), `isDown` is false, no `outageEnd` / `outageDurationSec`; it ends no outage and is no `isRecovery`, and the failures mixed in beyond the newest checks are never a probe's |
 | `action=sla_report&days=` | assigned monitor | SLA overview in time: `outageMinutes` and `totalOutageMinutes` (`null` when nothing was measured, never 0), `uptimePct` (`null` without a measured second), `outageMinutes` = real minutes of outage including an agent's silence, `silentMinutes` = the part of it an agent was silent, `unmeasuredMinutes` = time nobody measured (outside the percentage). `upChecks` / `downChecks` stay row counts; past 30 days (`days` 90 / 365) they come from `uptime_daily` plus today's logs, not from the month of logs that is left. The answer carries `days`, `windowStart` (the window's first day), `since` (the first day with data, also per row) and `percentileDays` (latency percentiles read raw logs, at most 30 days). Per row also `measuredMinutes`, `budgetMinutes` (the downtime the SLA goal allows over the measured time, to set `outageMinutes` against) and `incidentCount` (incidents opened in the window; `null` when they could not be read). `lastOutage` runs from the first `down` check after the last `up` or `maintenance` check to the next `up` or `maintenance` check, and a `warning` inside does not split it. A maintenance window bounds it the way it bounds `outageMinutes`: its `maintenance` checks end an outage and are not one, but a `down` check logged inside a window is an outage until the window's next check, as it is in availability, and goes into `mttrSec` too. The monitor's incident stays open over a window and closes at the next `up`. A remote probe's row (`monitor_logs.source = 'probe'`) does not count here: its `up` neither ends nor splits the outage and its `down` starts none, while `uptimePct`, `outageMinutes` and `upChecks` / `downChecks` still count it (availability); a row without a source counts as before. A monitor that left `down` without an `up` or `maintenance` check since has `end` and `durationSec` `null`, and `mttrSec` is the duration of a resolved one. Without either in the kept logs (30 days) `start` is the oldest kept `down` check, so an older outage is clipped to it and its `durationSec` and `mttrSec` come out too short. A failure is `500 {"error": "sla_report_unavailable"}` |
 | `action=audit_logs&limit=` | admin | Latest checks across monitors. Worded with the shared status vocabulary (`statusKey`, `statusLabel`, `statusTone`); `user` names who wrote the row: the cron, an agent, a probe or a heartbeat |
+
+### Messages about an incident
+
+What an administrator writes stands on the status page when the incident belongs
+to a service shown there, or to no service at all. `onStatusPage` says which it
+is, and the app says it at the field before the message goes out.
+
+A message can be one of the ready sentences of `BK_INCIDENT_SENTENCES`, chosen
+by its key in `sentence`. It brings the state of the incident with it
+(`investigating`, `identified`, `monitoring`, `resolved`), is stored in Czech and
+in English, and the visitor reads it in the language of the page. When the text
+sent along differs from the sentence, it goes out as it was written, in the one
+language, and only the state stays. A sentence that says the service runs is
+refused with 409 while the monitor is down. When the monitor is up again, the
+incident of its outage closes by itself, so those sentences are mostly for
+incidents reported by hand.
+
+Whoever writes takes the incident over when nobody has, so it does not escalate.
+
+While an incident is `investigating` or `identified`, the headline of the status
+page does not say that all systems are online, even when every check is fine.
+The `status` of `action=public_status` and the badge still say only what the
+checks measured.
+
+### Announcements
+
+An announcement is for what is not an outage: a move, a slower evening, changed
+hours. It has to have an end and disappears from the status page by itself then,
+also when the cron stopped. It is no incident, so it alerts nobody, does not
+escalate, does not change the verdict of the page and stays out of the history
+of outages. A custom status page shows it together with the incidents. The RSS
+feed carries it while it runs, the subscribers get no e-mail about it.
 
 ---
 

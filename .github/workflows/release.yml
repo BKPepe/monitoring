@@ -54,6 +54,18 @@ jobs:
           cache: 'npm'
           cache-dependency-path: 'package-lock.json'
 
+      # The app shows this version in its footer, and an installation is told
+      # by it what it runs. v0.1.2-alpha went out saying 0.1.1-alpha.
+      - name: Check that the app says the version of the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="v$(node -p "require('./apps/monitor/package.json').version")"
+          if [ "$VERSION" != "$TAG" ]; then
+            echo "::error::the tag is $TAG and apps/monitor/package.json says $VERSION"
+            exit 1
+          fi
+
       - name: Build the app
         run: |
           npm ci

@@ -109,7 +109,7 @@ describe('IncidentsPage', () => {
       </LanguageProvider>
     );
 
-    const notesButton = await screen.findByRole('button', { name: /poznámky a akce|notes & actions/i });
+    const notesButton = await screen.findByRole('button', { name: 'Zprávy a akce' });
     // R275: the duration arrives in seconds and reads "2 h", not "2 hodin".
     expect(screen.getAllByText('2 h').length).toBeGreaterThan(0);
     expect(screen.queryByText(/hodin/)).toBeNull();
@@ -121,8 +121,11 @@ describe('IncidentsPage', () => {
     fireEvent.click(notesButton);
     const card = notesButton.closest('[data-slot="incident-card"]') as HTMLElement;
     expect(within(card).getAllByText(/Incident převzal: admin/).length).toBeGreaterThan(0);
-    expect(within(card).getByPlaceholderText(/poznámka do timeline|note/i)).toBeTruthy();
-    expect(within(card).getByRole('button', { name: /uzavřít incident|resolve/i })).toBeTruthy();
+    // The state in words, not the stored "investigating".
+    expect(within(card).getByText('Vyšetřuje se')).toBeTruthy();
+    expect(within(card).queryByText('investigating')).toBeNull();
+    expect(within(card).getByRole('textbox', { name: 'Text zprávy' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Uzavřít incident' })).toBeTruthy();
   });
 
   it('offers a way back when the incident is closed but the monitor is still down', async () => {
@@ -148,7 +151,8 @@ describe('IncidentsPage', () => {
     fireEvent.click(reopen);
     const posted = fetchMock.mock.calls.find((c) => String(c[0]).includes('action=create_incident'));
     expect(posted).toBeTruthy();
-    expect(JSON.parse(String(posted?.[1]?.body))).toMatchObject({ monitorId: 7, impact: 'major' });
+    // Its title and first line are the server's, not somebody's words.
+    expect(JSON.parse(String(posted?.[1]?.body))).toEqual({ monitorId: 7, reopen: true });
   });
 
   describe('nový incident a zasažená služba', () => {
@@ -177,7 +181,8 @@ describe('IncidentsPage', () => {
     };
 
     it('vybraný monitor jde jako monitorId', async () => {
-      expect(await report('7')).toMatchObject({ title: 'Porucha', monitorId: 7 });
+      // Nothing was written, so nothing is said: neither the scope nor "reported by hand".
+      expect(await report('7')).toEqual({ title: 'Porucha', message: '', impact: 'minor', monitorId: 7 });
     });
 
     it('globální incident žádný monitor nemá', async () => {

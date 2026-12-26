@@ -7857,17 +7857,18 @@ function bk_incident_lifecycle($pdo, $monitor, $new_status, $error_msg = '') {
             if ($stmt->fetchColumn() === false) {
                 $ins = $pdo->prepare("INSERT INTO incidents (title, impact, status, monitor_id) VALUES (?, 'major', 'investigating', ?)");
                 $ins->execute(['Výpadek: ' . ($monitor['name'] ?? ('monitor #' . $monitor_id)), $monitor_id]);
-                $incident_id = (int)$pdo->lastInsertId();
-                $upd = $pdo->prepare("INSERT INTO incident_updates (incident_id, status, message) VALUES (?, 'investigating', ?)");
-                $upd->execute([$incident_id, 'Automaticky detekován výpadek. ' . ($error_msg !== '' ? 'Důvod: ' . $error_msg : '')]);
+                bk_incident_update_add($pdo, (int)$pdo->lastInsertId(), 'investigating', true,
+                    'Automaticky detekován výpadek.' . ($error_msg !== '' ? ' Důvod: ' . $error_msg : ''),
+                    'Outage detected automatically.' . ($error_msg !== '' ? ' Reason: ' . $error_msg : ''));
             }
         } elseif ($new_status === 'up') {
             $stmt = $pdo->prepare("SELECT id FROM incidents WHERE monitor_id = ? AND status != 'resolved'");
             $stmt->execute([$monitor_id]);
             foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $incident_id) {
                 $pdo->prepare("UPDATE incidents SET status = 'resolved', resolved_at = NOW() WHERE id = ?")->execute([$incident_id]);
-                $pdo->prepare("INSERT INTO incident_updates (incident_id, status, message) VALUES (?, 'resolved', 'Monitor je opět dostupný - incident uzavřen automaticky.')")
-                    ->execute([$incident_id]);
+                bk_incident_update_add($pdo, (int)$incident_id, 'resolved', true,
+                    'Monitor je opět dostupný - incident uzavřen automaticky.',
+                    'The monitor is reachable again, the incident was closed automatically.');
             }
         }
     } catch (Throwable $e) {
@@ -20330,16 +20331,92 @@ function bk_public_incident_update(?string $message): ?string {
 }
 
 /**
- * Whether the app wrote this update by itself: the outage lifecycle, the
- * archiving of a monitor, or an incident button pressed without a word added.
+ * What an administrator can tell the visitors about an incident with one
+ * click: the state it puts the incident into and the sentence in the two
+ * languages of the status page.
  *
- * Every outage opens an incident and writes into it, so an incident with
- * updates is not yet one that somebody works on. The public page says so only
- * for the updates this returns false for.
+ * They stand here and nowhere else. The app gets them with the incidents and
+ * sends back which one was chosen, and both languages are stored with the
+ * update. A visitor then reads it in the language of the page, not in the
+ * administrator's.
+ *
+ * runs = the sentence says that the service works, so it is refused while the
+ * monitor is down.
+ */
+const BK_INCIDENT_SENTENCES = [
+    'looking' => ['status' => 'investigating', 'runs' => false,
+        'cs' => 'Víme o tom a hledáme příčinu.',
+        'en' => 'We know about it and are looking for the cause.'],
+    'known' => ['status' => 'identified', 'runs' => false,
+        'cs' => 'Příčinu známe a pracujeme na opravě.',
+        'en' => 'We know the cause and are working on a fix.'],
+    'provider' => ['status' => 'identified', 'runs' => false,
+        'cs' => 'Porucha je u poskytovatele. Čekáme, až ji odstraní.',
+        'en' => 'The fault is at our provider. We are waiting for them to fix it.'],
+    'watching' => ['status' => 'monitoring', 'runs' => true,
+        'cs' => 'Služba zase běží. Ještě ji sledujeme.',
+        'en' => 'The service is running again. We are keeping an eye on it.'],
+    'solved' => ['status' => 'resolved', 'runs' => true,
+        'cs' => 'Vyřešeno, služba běží.',
+        'en' => 'Resolved, the service is running.'],
+];
+
+/**
+ * What an administrator wants to say about an incident: a ready sentence, or
+ * words of their own.
+ *
+ * A ready sentence nobody rewrote is kept in both languages. A rewritten one is
+ * the administrator's and has the one language it was written in, only the
+ * state that came with the choice stays.
+ *
+ * @param mixed $key  A key of BK_INCIDENT_SENTENCES, empty for own words
+ * @param mixed $text What stands in the field
+ * @return ?array{status: ?string, runs: bool, cs: string, en: ?string} null for a key nobody knows
+ */
+function bk_incident_words(mixed $key, mixed $text): ?array {
+    $text = is_string($text) ? trim($text) : '';
+    if ($key === null || $key === '') {
+        return ['status' => null, 'runs' => false, 'cs' => $text, 'en' => null];
+    }
+    $said = is_string($key) ? (BK_INCIDENT_SENTENCES[$key] ?? null) : null;
+    if ($said === null || in_array($text, ['', $said['cs'], $said['en']], true)) {
+        return $said;
+    }
+    return ['status' => $said['status'], 'runs' => false, 'cs' => $text, 'en' => null];
+}
+
+/**
+ * Adds an update to the story of an incident.
+ *
+ * @param bool $automatic The app says it by itself. Every outage opens an
+ *        incident and writes into it, so an incident with updates is not yet
+ *        one that somebody works on, and the status page asks by this.
+ */
+function bk_incident_update_add(PDO $pdo, int $incident_id, string $status, bool $automatic, string $message, ?string $message_en = null): void {
+    $pdo->prepare('INSERT INTO incident_updates (incident_id, status, automatic, message, message_en) VALUES (?, ?, ?, ?, ?)')
+        ->execute([$incident_id, $status, $automatic ? 1 : 0, $message, $message_en]);
+}
+
+/**
+ * The announcements that hold at this moment, the newest first.
+ *
+ * One ends by itself, because nobody asks for one whose end has passed. No job
+ * switches it off, so a stopped cron cannot leave an old one on the page.
+ *
+ * @return list<array<string, mixed>>
+ */
+function bk_announcements(PDO $pdo): array {
+    return $pdo->query('SELECT id, message, message_en, kind, ends_at, created_by, created_at
+        FROM announcements WHERE ends_at > NOW() ORDER BY id DESC')->fetchAll();
+}
+
+/**
+ * Whether the app wrote this update by itself, told from its words: for the
+ * updates from before incident_updates.automatic, which have NULL there.
  *
  * The sentences are compared whole. A note that only begins like one of them
  * ("Postmortem doplněn. Příčinou byl disk.") is somebody's own. Two of them go
- * on with a reason or a name, and the app writes those without the name in
+ * on with a reason or a name, and the app wrote those without the name in
  * brackets that every note begins with.
  */
 function bk_incident_update_automatic(?string $message): bool {

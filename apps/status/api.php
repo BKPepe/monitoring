@@ -251,7 +251,7 @@ $bk_post_only_actions = [
     'save_monitor', 'delete_monitor', 'archive_monitor', 'unarchive_monitor', 'import_discovered_service', 'upload_logo',
     'trigger_remote_action', 'convert_to_agent_check', 'save_settings', 'test_notification', 'toggle_maintenance',
     'clear_monitor_history', 'redetect_location',
-    'generate_metrics_token', 'incident_action', 'create_incident',
+    'generate_metrics_token', 'incident_action', 'create_incident', 'announcement_save', 'announcement_end',
     'save_preset', 'delete_preset',
     'update_profile', 'reauth', 'oauth_link_start', 'oauth_unlink', 'totp_setup', 'totp_confirm', 'totp_disable', 'totp_recovery_regenerate',
     'save_status_page', 'delete_status_page', 'send_digest', 'save_subscriptions',
@@ -1314,8 +1314,8 @@ if ($action === 'archive_monitor' || $action === 'unarchive_monitor') {
             $stmt_open->execute([$am_id]);
             foreach ($stmt_open->fetchAll(PDO::FETCH_COLUMN) as $am_incident) {
                 $pdo->prepare("UPDATE incidents SET status = 'resolved', resolved_at = NOW() WHERE id = ?")->execute([(int)$am_incident]);
-                $pdo->prepare("INSERT INTO incident_updates (incident_id, status, message) VALUES (?, 'resolved', 'Monitor byl archivován, incident je uzavřen.')")
-                    ->execute([(int)$am_incident]);
+                bk_incident_update_add($pdo, (int)$am_incident, 'resolved', true,
+                    'Monitor byl archivován, incident je uzavřen.', 'The monitor was archived, the incident is closed.');
                 $am_closed++;
             }
             bk_hosting_tidy_users($pdo);
@@ -3958,6 +3958,8 @@ if ($action === 'incidents') {
         // Manually reported / global incidents (the `incidents` table - title/impact/status,
         // without a link to a specific monitor).
         $manual_incidents = [];
+        // The app says before a message goes out whether visitors will read it.
+        $inc_on_page = $inc_public ? [] : array_flip(bk_public_monitor_ids($pdo));
         // Every open incident, however old, and the latest 50 closed ones. One
         // limit over both let a long outage's record fall off the list: the page
         // then called it closed, and opening another one answered 409.
@@ -3977,15 +3979,19 @@ if ($action === 'incidents') {
             $start_ts = strtotime($r['created_at']);
             $end_ts = $r['resolved_at'] ? strtotime($r['resolved_at']) : time();
             $updates = [];
-            $stmt_upd = $pdo->prepare("SELECT status, message, created_at FROM incident_updates WHERE incident_id = ? ORDER BY id ASC");
+            $stmt_upd = $pdo->prepare("SELECT status, message, message_en, automatic, created_at FROM incident_updates WHERE incident_id = ? ORDER BY id ASC");
             $stmt_upd->execute([(int)$r['id']]);
             foreach ($stmt_upd->fetchAll() as $u) {
+                $automatic = $u['automatic'] === null ? bk_incident_update_automatic($u['message']) : (int)$u['automatic'] === 1;
                 // The lifecycle stores the raw check failure and the incident
                 // actions the operator's name; the public view gets neither.
+                // Its English is only what people said, the app's own words
+                // carry the same reason and name there.
                 $updates[] = [
                     'status' => $u['status'],
                     'message' => $inc_public ? bk_public_incident_update($u['message']) : $u['message'],
-                    'automatic' => bk_incident_update_automatic($u['message']),
+                    'messageEn' => !$inc_public ? $u['message_en'] : ($automatic ? null : bk_public_incident_update($u['message_en'])),
+                    'automatic' => $automatic,
                     'at' => date('d.m.Y H:i:s', strtotime($u['created_at'])),
                     'atIso' => bk_iso_time((string)$u['created_at']),
                 ];
@@ -4009,10 +4015,33 @@ if ($action === 'incidents') {
                 'resolvedAtIso' => bk_iso_time($r['resolved_at'] === null ? null : (string)$r['resolved_at']),
                 'durationSecs' => max(0, $end_ts - $start_ts),
                 'updates' => $updates,
-            ];
+            ] + ($inc_public ? [] : ['onStatusPage' => $r['monitor_id'] === null || isset($inc_on_page[(int)$r['monitor_id']])]);
         }
 
-        echo json_encode(['incidents' => $incidents, 'manualIncidents' => $manual_incidents], JSON_UNESCAPED_UNICODE);
+        // What the administrator can say with one click.
+        $inc_admin = !$inc_public && bk_viewer()['is_admin'];
+        $inc_sentences = [];
+        if ($inc_admin) {
+            foreach (BK_INCIDENT_SENTENCES as $inc_key => $inc_said) {
+                $inc_sentences[] = ['key' => $inc_key] + $inc_said;
+            }
+        }
+
+        // Who wrote an announcement is for the administrators only.
+        $inc_announced = array_map(fn (array $a): array => [
+            'id' => (int)$a['id'],
+            'message' => $a['message'],
+            'messageEn' => $a['message_en'],
+            'kind' => $a['kind'],
+            'createdAtIso' => bk_iso_time((string)$a['created_at']),
+            'endsAtIso' => bk_iso_time((string)$a['ends_at']),
+        ] + ($inc_admin ? ['createdBy' => $a['created_by']] : []), bk_announcements($pdo));
+
+        echo json_encode([
+            'incidents' => $incidents,
+            'manualIncidents' => $manual_incidents,
+            'announcements' => $inc_announced,
+        ] + ($inc_sentences === [] ? [] : ['sentences' => $inc_sentences]), JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
         // Both lists empty was the green "no incidents" box.
         bk_api_fail('incidents_unavailable', 500, $e, 'Incidenty se nepodařilo načíst.');
@@ -4020,8 +4049,10 @@ if ($action === 'incidents') {
     exit;
 }
 
-// 2c2x. Actions on an incident (admin-only): acknowledge, note/status change,
-// resolve with a note, postmortem. Every step is written into
+// 2c2x. Actions on an incident (admin-only): acknowledge, a message with the
+// state that comes with it, resolve with a last word, postmortem. A message is a
+// ready sentence (BK_INCIDENT_SENTENCES) or own words, and the status page
+// shows it when the monitor is on it. Every step is written into
 // incident_updates - the timeline stays complete no matter who did what.
 if ($action === 'incident_action') {
     bk_require_admin();
@@ -4052,44 +4083,69 @@ if ($action === 'incident_action') {
         $ia_still_down = $incident['monitor_id'] !== null
             && (string)($incident['monitor_status'] ?? '') === 'down';
 
-        $add_update = function (string $status, string $message) use ($pdo, $incident_id) {
-            $pdo->prepare("INSERT INTO incident_updates (incident_id, status, message) VALUES (?, ?, ?)")
-                ->execute([$incident_id, $status, $message]);
-        };
+        // Somebody's own words begin with who wrote them, in brackets. The
+        // public view leaves the name out.
+        $ia_by = "[{$username}] ";
+        $ia_words = bk_incident_words($input['sentence'] ?? null, $input[$op === 'resolve' ? 'note' : 'message'] ?? '');
+        if ($ia_words === null) {
+            bk_api_error(400, 'Neznámá věta.');
+        }
+        // What was offered while the service ran may be sent after it fell again.
+        if ($ia_words['runs'] && $ia_still_down) {
+            bk_api_error(409, 'Monitor je stále nedostupný, návštěvníkům nejde napsat, že služba běží.');
+        }
+        // A page open since before the end would close the incident a second
+        // time, and the outage would last until that click.
+        if (in_array($op, ['note', 'resolve'], true) && $incident['status'] === 'resolved') {
+            bk_api_error(409, 'Incident už je uzavřený.');
+        }
+        if ($op === 'note' && $ia_words['status'] === 'resolved') {
+            $op = 'resolve';
+        }
 
         if ($op === 'ack') {
             $pdo->prepare("UPDATE incidents SET acknowledged_by = ?, acknowledged_at = NOW() WHERE id = ?")
                 ->execute([$username, $incident_id]);
-            $add_update((string)$incident['status'], "Incident převzal: {$username}");
+            bk_incident_update_add($pdo, $incident_id, (string)$incident['status'], true,
+                "Incident převzal: {$username}", "Taken over by {$username}");
             bk_audit_log($pdo, 'incident_ack', "Incident #{$incident_id} převzat", 'incident', $incident_id);
         } elseif ($op === 'note') {
-            $message = trim((string)($input['message'] ?? ''));
-            if ($message === '') {
+            if ($ia_words['cs'] === '') {
                 bk_api_error(400, 'Poznámka nesmí být prázdná.');
             }
-            $status = in_array($input['status'] ?? '', ['investigating', 'identified', 'monitoring'], true)
-                ? $input['status'] : (string)$incident['status'];
-            $pdo->prepare("UPDATE incidents SET status = ? WHERE id = ?")->execute([$status, $incident_id]);
-            $add_update($status, "[{$username}] " . $message);
+            $status = $ia_words['status'] ?? (string)$incident['status'];
+            // Who tells the visitors about it works on it. Without this the
+            // escalation would still wake the others.
+            $pdo->prepare("UPDATE incidents SET status = ?, acknowledged_by = COALESCE(acknowledged_by, ?),
+                acknowledged_at = COALESCE(acknowledged_at, NOW()) WHERE id = ?")->execute([$status, $username, $incident_id]);
+            bk_incident_update_add($pdo, $incident_id, $status, false, $ia_by . $ia_words['cs'],
+                $ia_words['en'] === null ? null : $ia_by . $ia_words['en']);
             bk_audit_log($pdo, 'incident_note', "Incident #{$incident_id}: poznámka", 'incident', $incident_id);
         } elseif ($op === 'resolve') {
-            $note = trim((string)($input['note'] ?? ''));
             $pdo->prepare("UPDATE incidents SET status = 'resolved', resolved_at = NOW() WHERE id = ?")
                 ->execute([$incident_id]);
+            if ($ia_words['cs'] !== '') {
+                bk_incident_update_add($pdo, $incident_id, 'resolved', false, $ia_by . $ia_words['cs'],
+                    $ia_words['en'] === null ? null : $ia_by . $ia_words['en']);
+            }
             // A closed incident over a monitor that is still down is a record
             // closed, not an outage ended. The timeline says which one happened.
-            $ia_note = "[{$username}] " . ($note !== '' ? $note : 'Incident uzavřen ručně.');
+            if ($ia_words['cs'] === '' || $ia_still_down) {
+                bk_incident_update_add($pdo, $incident_id, 'resolved', true,
+                    $ia_by . 'Incident uzavřen ručně.' . ($ia_still_down ? ' Monitor byl v tu chvíli stále nedostupný.' : ''),
+                    $ia_by . 'Incident closed by hand.' . ($ia_still_down ? ' The monitor was still down at that moment.' : ''));
+            }
             if ($ia_still_down) {
-                $ia_note .= ' Monitor byl v tu chvíli stále nedostupný.';
                 $ia_extra['monitorStillDown'] = true;
             }
-            $add_update('resolved', $ia_note);
             bk_audit_log($pdo, 'incident_resolve', "Incident #{$incident_id} uzavřen", 'incident', $incident_id);
         } elseif ($op === 'postmortem') {
             $text = trim((string)($input['postmortem'] ?? ''));
             $pdo->prepare("UPDATE incidents SET postmortem = ? WHERE id = ?")
                 ->execute([$text !== '' ? $text : null, $incident_id]);
-            $add_update((string)$incident['status'], "[{$username}] Postmortem " . ($text !== '' ? 'doplněn.' : 'odstraněn.'));
+            bk_incident_update_add($pdo, $incident_id, (string)$incident['status'], true,
+                $ia_by . 'Postmortem ' . ($text !== '' ? 'doplněn.' : 'odstraněn.'),
+                $ia_by . 'Postmortem ' . ($text !== '' ? 'added.' : 'removed.'));
             bk_audit_log($pdo, 'incident_postmortem', "Incident #{$incident_id}: postmortem", 'incident', $incident_id);
         } else {
             bk_api_error(400, 'Neznámá operace.');
@@ -4108,22 +4164,33 @@ if ($action === 'create_incident') {
     bk_require_admin();
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $title = trim($input['title'] ?? '');
-    $message = trim($input['message'] ?? '');
     $impact = in_array($input['impact'] ?? '', ['minor', 'major', 'critical'], true) ? $input['impact'] : 'minor';
+    // The first message, by the same rules as every later one. An incident that
+    // begins with a running service or closed is none.
+    $ci_words = bk_incident_words($input['sentence'] ?? null, $input['message'] ?? '');
+    if ($ci_words === null || $ci_words['runs'] || $ci_words['status'] === 'resolved') {
+        bk_api_error(400, 'Tahle věta se k novému incidentu nehodí.');
+    }
     // An incident may belong to a monitor. Closing the incident of a monitor that
     // is still down used to leave its outage with no record to work in: the
     // outage card hangs off the open incident, and there was none - no notes, no
     // acknowledge, and the escalation had nothing to escalate. Opening one again
     // must not wait for the service to recover.
     $ci_monitor_id = isset($input['monitorId']) ? (int)$input['monitorId'] : 0;
+    // That second record is the app's, as the first one was: its title and
+    // first line come from here. Sent by the page, they were the
+    // administrator's words in the administrator's language, and the status
+    // page said that somebody works on it.
+    $ci_reopen = ($input['reopen'] ?? false) === true && $ci_monitor_id > 0;
 
-    if ($title === '') {
+    if ($title === '' && !$ci_reopen) {
         bk_api_error(400, 'Název incidentu je povinný.');
     }
     if ($ci_monitor_id > 0) {
-        $stmt_ci_mon = $pdo->prepare("SELECT id FROM monitors WHERE id = ?");
+        $stmt_ci_mon = $pdo->prepare("SELECT name, status FROM monitors WHERE id = ?");
         $stmt_ci_mon->execute([$ci_monitor_id]);
-        if ($stmt_ci_mon->fetchColumn() === false) {
+        $ci_monitor = $stmt_ci_mon->fetch();
+        if (!$ci_monitor) {
             bk_api_error(404, 'Monitor nenalezen.');
         }
         bk_refuse_archived_write($pdo, $ci_monitor_id);
@@ -4135,22 +4202,121 @@ if ($action === 'create_incident') {
             // outage card can only ever link to one of them.
             bk_api_error(409, 'Tento monitor už má otevřený incident.', ['id' => (int)$ci_open]);
         }
+        if ($ci_reopen) {
+            if ($ci_monitor['status'] !== 'down') {
+                bk_api_error(409, 'Monitor už zase běží, není co otevírat.');
+            }
+            $title = 'Výpadek: ' . $ci_monitor['name'];
+            $impact = 'major';
+        }
     }
 
     try {
-        $stmt = $pdo->prepare("INSERT INTO incidents (title, impact, status, monitor_id) VALUES (?, ?, 'investigating', ?)");
-        $stmt->execute([$title, $impact, $ci_monitor_id > 0 ? $ci_monitor_id : null]);
+        $username = (string)($_SESSION['admin_username'] ?? 'admin');
+        $ci_status = $ci_words['status'] ?? 'investigating';
+        // Who writes to the visitors works on it, as with every later message.
+        $ci_taken = !$ci_reopen && $ci_words['cs'] !== '';
+        $stmt = $pdo->prepare("INSERT INTO incidents (title, impact, status, monitor_id, acknowledged_by, acknowledged_at) VALUES (?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$title, $impact, $ci_status, $ci_monitor_id > 0 ? $ci_monitor_id : null,
+            $ci_taken ? $username : null, $ci_taken ? date('Y-m-d H:i:s') : null]);
         $incident_id = (int)$pdo->lastInsertId();
 
-        if ($message !== '') {
-            $stmt_upd = $pdo->prepare("INSERT INTO incident_updates (incident_id, status, message) VALUES (?, 'investigating', ?)");
-            $stmt_upd->execute([$incident_id, $message]);
+        if ($ci_reopen) {
+            bk_incident_update_add($pdo, $incident_id, 'investigating', true,
+                'Incident znovu otevřen, monitor je stále nedostupný.', 'Incident reopened, the monitor is still down.');
+        } elseif ($ci_taken) {
+            bk_incident_update_add($pdo, $incident_id, $ci_status, false, "[{$username}] " . $ci_words['cs'],
+                $ci_words['en'] === null ? null : "[{$username}] " . $ci_words['en']);
         }
 
         bk_audit_log($pdo, 'incident_created', $title, 'incident', $incident_id);
         echo json_encode(['success' => true, 'id' => $incident_id], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
         bk_api_error(500, 'Incident se nepodařilo uložit.');
+    }
+    exit;
+}
+
+// 2c2z. Announcements on the status page (admin-only). One is not an incident:
+// nothing is broken, nobody takes it over, no escalation and no history of
+// outages. It has to have an end, and ends by itself (bk_announcements).
+if ($action === 'announcement_save') {
+    bk_require_admin();
+    $input = json_decode(file_get_contents('php://input'), true) ?: [];
+    $an_text = fn (string $key): string => is_string($input[$key] ?? null) ? trim($input[$key]) : '';
+    $an_message = $an_text('message');
+    $an_message_en = $an_text('messageEn');
+    $an_kind = $input['kind'] ?? 'info';
+    if ($an_message === '') {
+        bk_api_error(400, 'Napište text oznámení.');
+    }
+    if (max(mb_strlen($an_message), mb_strlen($an_message_en)) > 500) {
+        bk_api_error(400, 'Oznámení může mít nejvýš 500 znaků.');
+    }
+    if (!in_array($an_kind, ['info', 'warning'], true)) {
+        bk_api_error(400, 'Neznámý druh oznámení.');
+    }
+    // The end is a moment, so it comes with its zone. A bare "2026-12-28 23:59"
+    // is the server's time to PHP and the administrator's own to the one who
+    // typed it, and the announcement would end hours off.
+    $an_ends = preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/', $an_text('endsAt')) === 1
+        ? strtotime($an_text('endsAt')) : false;
+    if ($an_ends === false) {
+        bk_api_error(400, 'Konec oznámení musí být datum a čas i s časovým pásmem.');
+    }
+    if ($an_ends <= time() || $an_ends > strtotime('+1 year')) {
+        bk_api_error(400, 'Konec oznámení musí být v budoucnosti, nejdál za rok.');
+    }
+    try {
+        $an_id = (int)($input['id'] ?? 0);
+        $an_row = [$an_message, $an_message_en !== '' ? $an_message_en : null, $an_kind, date('Y-m-d H:i:s', $an_ends)];
+        $an_said = mb_strimwidth($an_message, 0, 200, '…');
+        if ($an_id > 0) {
+            $stmt_an = $pdo->prepare('SELECT ends_at > NOW() FROM announcements WHERE id = ?');
+            $stmt_an->execute([$an_id]);
+            $an_runs = $stmt_an->fetchColumn();
+            if ($an_runs === false) {
+                bk_api_error(404, 'Oznámení nenalezeno.');
+            }
+            // The form was open past its end. Saved, it would come back on the page.
+            if ((int)$an_runs !== 1) {
+                bk_api_error(409, 'Oznámení mezitím skončilo. Vytvořte nové.');
+            }
+            $pdo->prepare('UPDATE announcements SET message = ?, message_en = ?, kind = ?, ends_at = ? WHERE id = ?')
+                ->execute([...$an_row, $an_id]);
+            bk_audit_log($pdo, 'announcement_updated', $an_said, 'announcement', $an_id);
+        } else {
+            $pdo->prepare('INSERT INTO announcements (message, message_en, kind, ends_at, created_by) VALUES (?, ?, ?, ?, ?)')
+                ->execute([...$an_row, (string)($_SESSION['admin_username'] ?? 'admin')]);
+            $an_id = (int)$pdo->lastInsertId();
+            bk_audit_log($pdo, 'announcement_created', $an_said, 'announcement', $an_id);
+        }
+        echo json_encode(['success' => true, 'id' => $an_id], JSON_UNESCAPED_UNICODE);
+    } catch (Throwable $e) {
+        bk_api_fail('announcement_save_failed', 500, $e, 'Oznámení se nepodařilo uložit.');
+    }
+    exit;
+}
+
+if ($action === 'announcement_end') {
+    bk_require_admin();
+    $input = json_decode(file_get_contents('php://input'), true) ?: [];
+    try {
+        $an_id = (int)($input['id'] ?? 0);
+        $stmt_an = $pdo->prepare('SELECT message, ends_at > NOW() AS runs FROM announcements WHERE id = ?');
+        $stmt_an->execute([$an_id]);
+        $an_row = $stmt_an->fetch();
+        if (!$an_row) {
+            bk_api_error(404, 'Oznámení nenalezeno.');
+        }
+        // One that has ended by itself meanwhile is what was asked for.
+        if ((int)$an_row['runs'] === 1) {
+            $pdo->prepare('UPDATE announcements SET ends_at = NOW() WHERE id = ?')->execute([$an_id]);
+            bk_audit_log($pdo, 'announcement_ended', mb_strimwidth((string)$an_row['message'], 0, 200, '…'), 'announcement', $an_id);
+        }
+        echo json_encode(['success' => true], JSON_UNESCAPED_UNICODE);
+    } catch (Throwable $e) {
+        bk_api_fail('announcement_end_failed', 500, $e, 'Oznámení se nepodařilo ukončit.');
     }
     exit;
 }

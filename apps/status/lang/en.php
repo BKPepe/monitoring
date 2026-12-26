@@ -500,10 +500,12 @@ return [
 
     // --- RSS feed ------------------------------------------------------
     'rss_channel_suffix' => 'Service status',
-    'rss_channel_description' => 'Outages and their resolutions, as recorded by the monitoring.',
+    'rss_channel_description' => 'Outages, their resolutions and announcements.',
     'rss_default_site' => 'Monitoring',
     'rss_prefix_opened' => '[Outage]',
     'rss_prefix_resolved' => '[Resolved]',
+    'rss_prefix_announcement' => '[Announcement]',
+    'rss_prefix_warning' => '[Notice]',
     'rss_resolved_body' => 'The incident has been closed.',
     'rss_impact_label' => 'Impact',
     'rss_impact_minor' => 'minor',

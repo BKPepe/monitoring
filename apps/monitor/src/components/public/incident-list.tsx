@@ -1,19 +1,11 @@
 import * as React from 'react';
 import { ChevronDown } from 'lucide-react';
 import { useLanguage } from '@/context/language-context';
+import { updateStatusLabel, updateText, type IncidentUpdate } from '@/lib/incident-updates';
 import { formatDuration } from '@/lib/metric-format';
 import { agoText, lastsText, serverStamp, stampText, windowText } from '@/lib/public-time';
 import type { StatusKey } from '@/lib/status';
 import { cn } from '@/lib/utils';
-
-export interface IncidentUpdate {
-  status: string;
-  message: string;
-  /** The app wrote it by itself. Only a plain `false` is somebody's own words. */
-  automatic?: boolean;
-  at: string;
-  atIso?: string | null;
-}
 
 export interface PublicIncident {
   id: number;
@@ -38,8 +30,6 @@ export interface PublicIncident {
   /** The post-resolution summary - the admin writes it precisely for the public. */
   postmortem?: string | null;
 }
-
-type TranslateFn = ReturnType<typeof useLanguage>['t'];
 
 /** What people wrote. The rest are the app's own sentences, which say nothing the page does not. */
 const written = (inc: PublicIncident) => (inc.updates ?? []).filter((u) => u.message && u.automatic === false);
@@ -150,7 +140,7 @@ function Written({ incident, name, now }: { incident: PublicIncident | null; nam
     const at = serverStamp(u.atIso ?? u.at);
     return (
       <li key={i}>
-        <span className="font-medium">{updateStatusLabel(u.status, t)}:</span> {u.message}{' '}
+        <span className="font-medium">{updateStatusLabel(u.status, t)}:</span> {updateText(u, lang)}{' '}
         {at && <span className="text-muted-foreground whitespace-nowrap">{stampText(at, now, lang)}</span>}
       </li>
     );
@@ -216,7 +206,7 @@ export function PastOutages({ incidents, now }: { incidents: readonly PublicInci
                 <div className="text-muted-foreground mt-1.5 max-w-[65ch] space-y-1.5 text-sm">
                   {notes.map((u, i) => (
                     <p key={i}>
-                      {updateStatusLabel(u.status, t)}: {u.message}
+                      {updateStatusLabel(u.status, t)}: {updateText(u, lang)}
                     </p>
                   ))}
                   {inc.postmortem && (
@@ -248,22 +238,4 @@ export function PastOutages({ incidents, now }: { incidents: readonly PublicInci
       )}
     </>
   );
-}
-
-/** States from incident_updates - enumerated, so a missing translation cannot leak into EN. */
-function updateStatusLabel(status: string, t: TranslateFn): string {
-  switch (status) {
-    case 'open':
-      return t('public.upd_open', 'Nahlášeno');
-    case 'investigating':
-      return t('public.upd_investigating', 'Vyšetřuje se');
-    case 'identified':
-      return t('public.upd_identified', 'Příčina nalezena');
-    case 'monitoring':
-      return t('public.upd_monitoring', 'Sledujeme');
-    case 'resolved':
-      return t('public.upd_resolved', 'Vyřešeno');
-    default:
-      return status;
-  }
 }

@@ -119,6 +119,17 @@ try {
         'critical' => t('rss_impact_critical'),
     ];
 
+    // What is announced for everybody. Once it ends, it is out of the feed too.
+    foreach (bk_announcements($pdo) as $announced) {
+        $said = ($GLOBALS['BK_LANG'] ?? 'cs') === 'en' ? ($announced['message_en'] ?? $announced['message']) : $announced['message'];
+        $items[] = [
+            'guid' => 'announcement-' . (int)$announced['id'],
+            'title' => ($announced['kind'] === 'warning' ? t('rss_prefix_warning') : t('rss_prefix_announcement')) . ' ' . mb_strimwidth($said, 0, 90, '…'),
+            'description' => $said,
+            'timestamp' => strtotime((string)$announced['created_at']),
+        ];
+    }
+
     foreach ($stmt->fetchAll() as $inc) {
         $monitor_name = $inc['monitor_name'] ?? null;
         $impact = (string)($inc['impact'] ?? '');

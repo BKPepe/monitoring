@@ -459,7 +459,7 @@ function PageDialog({
                 [
                   ['showRegions', t('sp.opt_regions', 'Místa měření')],
                   ['showEvents', t('sp.opt_events', 'Poslední události')],
-                  ['showIncidents', t('sp.opt_incidents', 'Incidenty')],
+                  ['showIncidents', t('sp.opt_incidents', 'Incidenty a oznámení')],
                   ['showUptime', t('sp.opt_uptime', 'Pásy dostupnosti (30 dní)')],
                 ] as const
               ).map(([key, label]) => (

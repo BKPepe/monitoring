@@ -18,6 +18,9 @@ import {
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout/page-header';
 import { usePageChrome } from '@/components/layout/shell-context';
+import { AnnouncementForm, AnnouncementList } from '@/components/announcements-panel';
+import { useNow } from '@/components/charts/use-chart-theme';
+import { IncidentMessage, NO_WORDS, type IncidentWords } from '@/components/incident-message';
 import { Button } from '@/components/ui/button';
 import { IconTile } from '@/components/ui/icon-tile';
 import { Input } from '@/components/ui/input';
@@ -27,6 +30,8 @@ import { Pill } from '@/components/ui/pill';
 import { apiBody, appApi } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
+import { runningAnnouncements, type Announcement } from '@/lib/announcements';
+import { updateStatusLabel, updateText, type IncidentUpdate, type ReadySentence } from '@/lib/incident-updates';
 import { formatDuration } from '@/lib/metric-format';
 import { LoadingState, ErrorState, EmptyState } from '@/components/ui/states';
 import { ongoingIncidentCount } from '@/lib/ongoing-incidents';
@@ -47,7 +52,7 @@ export function IncidentsPage() {
   const [targetMonitors, setTargetMonitors] = useState<any[]>([]);
   const [showNewIncidentModal, setShowNewIncidentModal] = useState(false);
   const [incidentTitle, setIncidentTitle] = useState('');
-  const [incidentDetail, setIncidentDetail] = useState('');
+  const [incidentWords, setIncidentWords] = useState<IncidentWords>(NO_WORDS);
   const [affectedScope, setAffectedScope] = useState<string>('all');
   const [manualIncidents, setManualIncidents] = useState<any[] | null>(null);
   const [historyLimit, setHistoryLimit] = useState(5);
@@ -57,12 +62,25 @@ export function IncidentsPage() {
   const [incidentsError, setIncidentsError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  // The expanded incident (timeline + actions) and draft note texts.
+  // What an administrator can say about an incident with one click. Nobody else gets any.
+  const [sentences, setSentences] = useState<ReadySentence[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  // The open announcement form: a new one, or the running one it changes.
+  const [announcing, setAnnouncing] = useState<Announcement | 'new' | null>(null);
+  const now = useNow();
+  // The expanded incident (timeline + actions) and the drafts written in it.
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [noteText, setNoteText] = useState('');
+  const [words, setWords] = useState<IncidentWords>(NO_WORDS);
   const [postmortemText, setPostmortemText] = useState('');
-  const [actionError, setActionError] = useState<string | null>(null);
+  // Which card it belongs to: "i5" an incident, "m7" the outage of a monitor that has none.
+  const [actionError, setActionError] = useState<{ on: string; text: string } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+
+  const actionFailed = (on: string, e: unknown) =>
+    setActionError({
+      on,
+      text: e instanceof Error ? e.message : t('incidents.action_failed', 'Akce se nezdařila.'),
+    });
 
   const incidentAction = async (id: number, op: string, extra: Record<string, string> = {}) => {
     setActionBusy(true);
@@ -79,7 +97,7 @@ export function IncidentsPage() {
       loadIncidents();
       return true;
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : t('incidents.action_failed', 'Akce se nezdařila.'));
+      actionFailed(`i${id}`, e);
       return false;
     } finally {
       setActionBusy(false);
@@ -112,6 +130,8 @@ export function IncidentsPage() {
         }
         setDbIncidents(data.incidents);
         setManualIncidents(data.manualIncidents);
+        setSentences(Array.isArray(data.sentences) ? data.sentences : []);
+        setAnnouncements(Array.isArray(data.announcements) ? data.announcements : []);
         setIncidentsError(null);
       })
       .catch((e: unknown) => {
@@ -221,18 +241,15 @@ export function IncidentsPage() {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: t('incidents.reopen_title', { name: inc.monitor_name }, `Výpadek: ${inc.monitor_name}`),
-          impact: 'major',
-          monitorId: inc.monitor_id,
-          message: t('incidents.reopen_message', 'Incident znovu otevřen, monitor je stále nedostupný.'),
-        }),
+        // The server names it and writes its first line. Sent from here, that
+        // line was somebody's own words, and the status page said "we work on it".
+        body: JSON.stringify({ monitorId: inc.monitor_id, reopen: true }),
       });
       const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       loadIncidents();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : t('incidents.action_failed', 'Akce se nezdařila.'));
+      actionFailed(`m${inc.monitor_id}`, e);
     } finally {
       setActionBusy(false);
     }
@@ -240,18 +257,39 @@ export function IncidentsPage() {
 
   const toggleIncident = (inc: any) => {
     setExpandedId(expandedId === inc.id ? null : inc.id);
-    setNoteText('');
+    setWords(NO_WORDS);
     setPostmortemText(inc.postmortem ?? '');
     setActionError(null);
   };
 
+  /** The outage lifecycle names its incidents in Czech ("Výpadek: E-shop"). */
+  const titleOf = (inc: any): string =>
+    /^Výpadek: /.test(inc.title)
+      ? t('incidents.outage_of', { name: inc.title.slice('Výpadek: '.length) }, inc.title)
+      : inc.title;
+
+  /** What went wrong with the last button, on the card that button is on. */
+  const failure = (on: string) =>
+    actionError?.on === on && <ErrorState size="inline" message={actionError.text} className="mt-2" />;
+
   const renderIncidentDetail = (inc: any) => {
     const open = inc.status !== 'resolved';
+    // A server from before this does not say. Then it is safer to say "everyone".
+    const onPage = inc.onStatusPage !== false;
+    const stillDown = inc.monitorId != null && downMonitorIds.has(inc.monitorId);
+    const text = words.text.trim();
+    const closes = sentences.find((s) => s.key === words.sentence)?.status === 'resolved';
+    const say = async (op: 'note' | 'resolve') => {
+      const said: Record<string, string> = {};
+      if (words.sentence !== null) said.sentence = words.sentence;
+      if (text !== '') said[op === 'note' ? 'message' : 'note'] = text;
+      if (await incidentAction(inc.id, op, said)) setWords(NO_WORDS);
+    };
     return (
       <div className="mt-3 space-y-3 border-t border-border pt-3">
         {/* Timeline of all steps - automatic and manual alike. */}
         <ol className="space-y-2">
-          {(inc.updates ?? []).map((u: any, i: number) => (
+          {(inc.updates ?? []).map((u: IncidentUpdate, i: number) => (
             <li key={i} className="flex items-start gap-2.5 text-xs">
               <span
                 aria-hidden="true"
@@ -260,11 +298,15 @@ export function IncidentsPage() {
                   u.status === 'resolved' ? 'bg-up' : 'bg-warning'
                 )}
               />
-              <span className="text-muted-foreground figure shrink-0 text-2xs">{u.at}</span>
-              <Pill size="sm" tone={u.status === 'resolved' ? 'up' : 'warning'}>
-                {u.status}
-              </Pill>
-              <span className="min-w-0">{u.message}</span>
+              {/* On a phone the words take a line of their own, beside the
+                  time and the state they had a third of the screen. */}
+              <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                <span className="text-muted-foreground figure shrink-0 text-2xs">{u.at}</span>
+                <Pill size="sm" tone={u.status === 'resolved' ? 'up' : 'warning'}>
+                  {updateStatusLabel(u.status, t)}
+                </Pill>
+                <span className="min-w-0 basis-full break-words sm:flex-1 sm:basis-0">{updateText(u, lang)}</span>
+              </div>
             </li>
           ))}
         </ol>
@@ -276,72 +318,75 @@ export function IncidentsPage() {
           </div>
         )}
 
-        {actionError && <ErrorState size="inline" message={actionError} />}
-
         {isAdmin && (
           <div className="space-y-2">
             {open && (
-              <div className="flex flex-wrap items-center gap-2">
-                {!inc.acknowledgedBy && (
-                  <Button
-                    size="sm"
-                    disabled={actionBusy}
-                    onClick={() => incidentAction(inc.id, 'ack')}
-                    className="bg-warning text-warning-foreground hover:bg-warning/90"
-                  >
-                    {t('incidents.ack_btn', 'Převzít incident')}
-                  </Button>
-                )}
-                <Input
-                  value={noteText}
-                  onChange={(e) => setNoteText(e.target.value)}
-                  placeholder={t('incidents.note_placeholder', 'Poznámka do timeline…')}
-                  aria-label={t('incidents.note_placeholder', 'Poznámka do timeline…')}
-                  className="h-8 min-w-40 flex-1 text-xs"
+              <div className="space-y-2">
+                <IncidentMessage
+                  sentences={sentences.filter((s) => !s.runs || !stillDown)}
+                  value={words}
+                  onChange={setWords}
+                  onStatusPage={onPage}
+                  takesOver={!inc.acknowledgedBy}
                 />
-                <Button
-                  size="sm"
-                  disabled={actionBusy || !noteText.trim()}
-                  onClick={async () => {
-                    if (await incidentAction(inc.id, 'note', { message: noteText })) setNoteText('');
-                  }}
-                >
-                  {t('incidents.note_btn', 'Přidat poznámku')}
-                </Button>
-                <Button
-                  size="sm"
-                  disabled={actionBusy}
-                  onClick={() => incidentAction(inc.id, 'resolve', { note: noteText })}
-                  className="bg-up text-up-foreground hover:bg-up/90"
-                >
-                  {t('incidents.resolve_btn', 'Uzavřít incident')}
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {!closes && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={actionBusy || text === ''}
+                      onClick={() => void say('note')}
+                    >
+                      {onPage ? t('incidents.say_publish', 'Zveřejnit') : t('incidents.say_save', 'Uložit zprávu')}
+                    </Button>
+                  )}
+                  {/* A ready sentence decides the state. "We are working on a fix"
+                      and closed at once would be a contradiction on the page. */}
+                  {(closes || words.sentence === null) && (
+                    <Button
+                      size="sm"
+                      disabled={actionBusy}
+                      onClick={() => void say('resolve')}
+                      className="bg-up text-up-foreground hover:bg-up/90"
+                    >
+                      {text === ''
+                        ? t('incidents.resolve_btn', 'Uzavřít incident')
+                        : onPage
+                          ? t('incidents.say_publish_close', 'Zveřejnit a uzavřít incident')
+                          : t('incidents.say_save_close', 'Uložit a uzavřít incident')}
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
 
-            {/* A postmortem makes sense mostly after resolution, but can be written anytime. */}
-            <div className="flex flex-col gap-1.5">
-              <textarea
-                value={postmortemText}
-                onChange={(e) => setPostmortemText(e.target.value)}
-                placeholder={t(
-                  'incidents.postmortem_placeholder',
-                  'Postmortem: co se stalo, proč, a co uděláme jinak…'
-                )}
-                aria-label={t('incidents.postmortem', 'Postmortem')}
-                rows={3}
-                className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring w-full rounded-md border px-3 py-2 text-xs max-sm:text-base"
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={actionBusy || postmortemText === (inc.postmortem ?? '')}
-                onClick={() => incidentAction(inc.id, 'postmortem', { postmortem: postmortemText })}
-                className="self-end"
-              >
-                {t('incidents.postmortem_save', 'Uložit postmortem')}
-              </Button>
-            </div>
+            {/* What happened and why is known after the end. During an outage it
+                was a second empty field under the message for the visitors. */}
+            {(!open || inc.postmortem) && (
+              <div className="flex flex-col gap-1.5">
+                <textarea
+                  value={postmortemText}
+                  onChange={(e) => setPostmortemText(e.target.value)}
+                  placeholder={t(
+                    'incidents.postmortem_placeholder',
+                    'Postmortem: co se stalo, proč, a co uděláme jinak…'
+                  )}
+                  aria-label={t('incidents.postmortem', 'Postmortem')}
+                  rows={3}
+                  className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring w-full rounded-md border px-3 py-2 text-xs max-sm:text-base"
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={actionBusy || postmortemText === (inc.postmortem ?? '')}
+                  onClick={() => incidentAction(inc.id, 'postmortem', { postmortem: postmortemText })}
+                  className="self-end"
+                >
+                  {t('incidents.postmortem_save', 'Uložit postmortem')}
+                </Button>
+              </div>
+            )}
+            {failure(`i${inc.id}`)}
           </div>
         )}
       </div>
@@ -352,12 +397,6 @@ export function IncidentsPage() {
     e.preventDefault();
     if (!isAdmin || !incidentTitle) return;
 
-    const affectedName =
-      affectedScope === 'all'
-        ? t('incidents.all_scope', 'Všechny služby (Globální incident)')
-        : targetMonitors.find((m) => String(m.id) === affectedScope)?.name ||
-          t('incidents.selected_monitor', 'Vybraný monitor');
-
     setCreating(true);
     setCreateError(null);
     try {
@@ -367,11 +406,14 @@ export function IncidentsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: incidentTitle,
-          message: `${incidentDetail || t('incidents.default_detail', 'Ručně nahlášený incident.')} [${t('incidents.scope_prefix', 'Rozsah')}: ${affectedName}]`,
+          // Only what was written. The page used to add "reported by hand" and
+          // the scope, and the visitors read it as the administrator's words.
+          message: incidentWords.text.trim(),
+          ...(incidentWords.sentence !== null && { sentence: incidentWords.sentence }),
           impact: 'minor',
-          // The incident belongs to the service picked above. Sent only as text
-          // in the message, it was global: everyone saw it, the public page
-          // included, even when the service is one they may not see.
+          // The incident belongs to the service picked above. Without its id it
+          // is global: everyone sees it, the public page included, even when
+          // the service is one they may not see.
           ...(affectedScope === 'all' ? {} : { monitorId: Number(affectedScope) }),
         }),
       });
@@ -380,7 +422,7 @@ export function IncidentsPage() {
 
       loadIncidents();
       setIncidentTitle('');
-      setIncidentDetail('');
+      setIncidentWords(NO_WORDS);
       setAffectedScope('all');
       setShowNewIncidentModal(false);
     } catch (err) {
@@ -389,6 +431,21 @@ export function IncidentsPage() {
       setCreating(false);
     }
   };
+
+  const announced = runningAnnouncements(announcements, now);
+
+  const takeOver = (id: number) => (
+    <Button
+      size="sm"
+      disabled={actionBusy}
+      onClick={() => incidentAction(id, 'ack')}
+      className="bg-warning text-warning-foreground hover:bg-warning/90"
+    >
+      {t('incidents.ack_btn', 'Převzít incident')}
+    </Button>
+  );
+
+  const detailLabel = isAdmin ? t('incidents.detail_btn', 'Zprávy a akce') : t('incidents.timeline_btn', 'Průběh');
 
   // Open items nobody took yet: what an on-call person looks for first.
   const unacknowledged =
@@ -410,9 +467,14 @@ export function IncidentsPage() {
               </Link>
             </Button>
             {isAdmin && (
-              <Button variant="primary" onClick={() => setShowNewIncidentModal(true)} className="gap-2">
-                <Plus aria-hidden="true" /> {t('incidents.create', 'Nahlásit nový incident')}
-              </Button>
+              <>
+                <Button variant="outline" onClick={() => setAnnouncing('new')} className="gap-2">
+                  <Megaphone aria-hidden="true" /> {t('announce.new', 'Nové oznámení')}
+                </Button>
+                <Button variant="primary" onClick={() => setShowNewIncidentModal(true)} className="gap-2">
+                  <Plus aria-hidden="true" /> {t('incidents.create', 'Nahlásit nový incident')}
+                </Button>
+              </>
             )}
           </div>
         }
@@ -433,17 +495,14 @@ export function IncidentsPage() {
       )}
 
       {showNewIncidentModal && isAdmin && (
-        <Panel
-          icon={Megaphone}
-          title={t('incidents.create_modal_title', 'Nahlásit nový incident nebo plánovanou údržbu')}
-        >
+        <Panel icon={Siren} title={t('incidents.create', 'Nahlásit nový incident')}>
           <form onSubmit={handleCreateIncident} className="space-y-4">
             <div className="grid gap-4 md:grid-cols-2">
               <label className="block space-y-1">
                 <span className="micro-label">{t('incidents.name_label', 'Název incidentu')}</span>
                 <Input
                   type="text"
-                  placeholder={t('incidents.name_placeholder', 'např. Neplánovaná údržba databáze')}
+                  placeholder={t('incidents.name_placeholder', 'např. Výpadek hostingu')}
                   value={incidentTitle}
                   onChange={(e) => setIncidentTitle(e.target.value)}
                   required
@@ -467,16 +526,17 @@ export function IncidentsPage() {
               </label>
             </div>
 
-            <label className="block space-y-1">
-              <span className="micro-label">{t('incidents.detail_label', 'Detailní popis')}</span>
-              <textarea
-                placeholder={t('incidents.detail_placeholder', 'Popis problému, předpokládaná doba vyřešení...')}
-                value={incidentDetail}
-                onChange={(e) => setIncidentDetail(e.target.value)}
-                rows={3}
-                className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring w-full rounded-md border px-3 py-2 text-sm max-sm:text-base"
-              />
-            </label>
+            {/* A new incident does not begin with "the service is running". */}
+            <IncidentMessage
+              sentences={sentences.filter((s) => !s.runs)}
+              value={incidentWords}
+              onChange={setIncidentWords}
+              onStatusPage={
+                affectedScope === 'all' ||
+                targetMonitors.find((m) => String(m.id) === affectedScope)?.isPublic !== false
+              }
+              takesOver
+            />
 
             {createError && <ErrorState size="inline" message={createError} />}
 
@@ -490,6 +550,29 @@ export function IncidentsPage() {
             </div>
           </form>
         </Panel>
+      )}
+
+      {announcing !== null && isAdmin && (
+        <AnnouncementForm
+          key={announcing === 'new' ? 'new' : announcing.id}
+          editing={announcing === 'new' ? null : announcing}
+          onSaved={() => {
+            setAnnouncing(null);
+            loadIncidents();
+          }}
+          onCancel={() => setAnnouncing(null)}
+        />
+      )}
+
+      {/* First, as on the status page: it is there until its end, and whoever
+          comes here should know what the visitors are being told. */}
+      {announced.length > 0 && (
+        <AnnouncementList
+          items={announced}
+          now={now}
+          onEdit={isAdmin ? setAnnouncing : undefined}
+          onEnded={loadIncidents}
+        />
       )}
 
       {!incidentsLoaded ? (
@@ -639,7 +722,7 @@ export function IncidentsPage() {
                               card says what is being done, not only that it is down. */}
                           {linked && !expanded && linked.updates?.length > 0 && (
                             <p className="text-muted-foreground truncate text-xs">
-                              {linked.updates[linked.updates.length - 1].message}
+                              {updateText(linked.updates[linked.updates.length - 1], lang)}
                             </p>
                           )}
                           {!linked && (
@@ -674,23 +757,16 @@ export function IncidentsPage() {
                               {t('incidents.ack_by', { user: inc.acknowledgedBy }, `Převzal: ${inc.acknowledgedBy}`)}
                             </span>
                           ) : (
-                            isAdmin &&
-                            inc.incidentId != null && (
-                              <Button
-                                size="sm"
-                                disabled={actionBusy}
-                                onClick={() => incidentAction(inc.incidentId, 'ack')}
-                                className="bg-warning text-warning-foreground hover:bg-warning/90"
-                              >
-                                {t('incidents.ack_btn', 'Převzít incident')}
-                              </Button>
-                            )
+                            isAdmin && inc.incidentId != null && takeOver(inc.incidentId)
                           )}
                           {linked && (
-                            <Button size="sm" onClick={() => toggleIncident(linked)} aria-expanded={expanded}>
-                              {expanded
-                                ? t('incidents.collapse', 'Sbalit')
-                                : t('incidents.detail_btn', 'Poznámky a akce')}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => toggleIncident(linked)}
+                              aria-expanded={expanded}
+                            >
+                              {expanded ? t('incidents.collapse', 'Sbalit') : detailLabel}
                             </Button>
                           )}
                           {!linked && isAdmin && (
@@ -705,7 +781,7 @@ export function IncidentsPage() {
                           )}
                         </div>
                       </div>
-                      {!linked && actionError && <ErrorState size="inline" message={actionError} />}
+                      {!expanded && failure(linked ? `i${linked.id}` : `m${inc.monitor_id}`)}
                       {expanded && linked && renderIncidentDetail(linked)}
                     </FeedRow>
                   );
@@ -723,14 +799,14 @@ export function IncidentsPage() {
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-sm font-semibold">{inc.title}</h3>
+                            <h3 className="text-sm font-semibold">{titleOf(inc)}</h3>
                             {inc.monitorId == null && (
                               <Pill size="sm" tone="warning">
                                 {t('incidents.manual_badge', 'Ručně nahlášeno')}
                               </Pill>
                             )}
                             <Pill size="sm" tone="warning">
-                              {inc.status}
+                              {updateStatusLabel(inc.status, t)}
                             </Pill>
                             {inc.acknowledgedBy && (
                               <span className="text-muted-foreground text-2xs">
@@ -740,7 +816,7 @@ export function IncidentsPage() {
                           </div>
                           {!expanded && inc.updates?.length > 0 && (
                             <p className="text-muted-foreground truncate text-xs">
-                              {inc.updates[inc.updates.length - 1].message}
+                              {updateText(inc.updates[inc.updates.length - 1], lang)}
                             </p>
                           )}
                           <p className="text-muted-foreground figure flex flex-wrap gap-x-3 gap-y-0.5 text-2xs">
@@ -762,12 +838,20 @@ export function IncidentsPage() {
                             </span>
                           </p>
                         </div>
-                        <Button size="sm" onClick={() => toggleIncident(inc)} aria-expanded={expanded}>
-                          {expanded ? t('incidents.collapse', 'Sbalit') : t('incidents.detail_btn', 'Timeline & akce')}
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-col sm:items-end">
+                          {isAdmin && !inc.acknowledgedBy && takeOver(inc.id)}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => toggleIncident(inc)}
+                            aria-expanded={expanded}
+                          >
+                            {expanded ? t('incidents.collapse', 'Sbalit') : detailLabel}
+                          </Button>
+                        </div>
                       </div>
 
-                      {expanded && renderIncidentDetail(inc)}
+                      {expanded ? renderIncidentDetail(inc) : failure(`i${inc.id}`)}
                     </FeedRow>
                   );
                 })}
@@ -790,6 +874,7 @@ export function IncidentsPage() {
               <ul>
                 {resolvedIncidents.slice(0, historyLimit).map((inc, i, shown) => {
                   const stillDown = inc.monitorId != null && downMonitorIds.has(inc.monitorId);
+                  const expanded = expandedId === inc.id;
                   return (
                     <FeedRow
                       key={inc.id}
@@ -797,39 +882,56 @@ export function IncidentsPage() {
                       tone={stillDown ? 'down' : 'up'}
                       last={i === shown.length - 1}
                     >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-sm font-semibold">{inc.title}</h3>
-                        {inc.monitorId == null && (
-                          <Pill size="sm" tone="warning">
-                            {t('incidents.manual_badge', 'Ručně nahlášeno')}
-                          </Pill>
-                        )}
-                        {stillDown && (
-                          <Pill size="sm" tone="down">
-                            {t('incidents.still_down_badge', 'Monitor je stále nedostupný')}
-                          </Pill>
+                      <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-semibold">{titleOf(inc)}</h3>
+                            {inc.monitorId == null && (
+                              <Pill size="sm" tone="warning">
+                                {t('incidents.manual_badge', 'Ručně nahlášeno')}
+                              </Pill>
+                            )}
+                            {stillDown && (
+                              <Pill size="sm" tone="down">
+                                {t('incidents.still_down_badge', 'Monitor je stále nedostupný')}
+                              </Pill>
+                            )}
+                          </div>
+                          <p className="text-muted-foreground figure mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-2xs">
+                            <span>
+                              {t('incidents.created_label', 'Vytvořeno')}: {inc.createdAt}
+                            </span>
+                            {inc.resolvedAt && (
+                              <span>
+                                {t('incidents.resolved_label', 'Vyřešeno')}: {inc.resolvedAt}
+                              </span>
+                            )}
+                            <span className="text-foreground font-semibold">
+                              {t('incidents.duration', 'Doba trvání')}:{' '}
+                              {typeof inc.durationSecs === 'number' ? formatDuration(inc.durationSecs, lang) : '—'}
+                            </span>
+                          </p>
+                          {inc.postmortem && !expanded && (
+                            <p className="text-muted-foreground mt-1 line-clamp-2 text-xs">
+                              <span className="font-semibold">{t('incidents.postmortem', 'Postmortem')}:</span>{' '}
+                              {inc.postmortem}
+                            </p>
+                          )}
+                        </div>
+                        {/* What happened is known after the end, so the summary is
+                            written here. Only an open incident could be opened. */}
+                        {(isAdmin || inc.updates?.length > 0) && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => toggleIncident(inc)}
+                            aria-expanded={expanded}
+                          >
+                            {expanded ? t('incidents.collapse', 'Sbalit') : t('incidents.timeline_btn', 'Průběh')}
+                          </Button>
                         )}
                       </div>
-                      <p className="text-muted-foreground figure mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-2xs">
-                        <span>
-                          {t('incidents.created_label', 'Vytvořeno')}: {inc.createdAt}
-                        </span>
-                        {inc.resolvedAt && (
-                          <span>
-                            {t('incidents.resolved_label', 'Vyřešeno')}: {inc.resolvedAt}
-                          </span>
-                        )}
-                        <span className="text-foreground font-semibold">
-                          {t('incidents.duration', 'Doba trvání')}:{' '}
-                          {typeof inc.durationSecs === 'number' ? formatDuration(inc.durationSecs, lang) : '—'}
-                        </span>
-                      </p>
-                      {inc.postmortem && (
-                        <p className="text-muted-foreground mt-1 line-clamp-2 text-xs">
-                          <span className="font-semibold">{t('incidents.postmortem', 'Postmortem')}:</span>{' '}
-                          {inc.postmortem}
-                        </p>
-                      )}
+                      {expanded && renderIncidentDetail(inc)}
                     </FeedRow>
                   );
                 })}

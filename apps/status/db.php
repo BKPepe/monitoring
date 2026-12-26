@@ -743,7 +743,7 @@ try {
     // bk_schema_migrations_version() there. Thanks to this, migrations run
     // only once, not on every request: the version is stored after a run
     // without a real error.
-    define('BK_SCHEMA_VERSION', '20261226r101');
+    define('BK_SCHEMA_VERSION', '20261227r202');
 
     $bk_current_schema = false;
     $bk_schema_rows = [];

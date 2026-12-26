@@ -357,8 +357,22 @@ CREATE TABLE IF NOT EXISTS `incident_updates` (
   `incident_id` INT NOT NULL,
   `status` VARCHAR(20) NOT NULL,
   `message` TEXT NOT NULL,
+  `message_en` TEXT DEFAULT NULL, -- the same in English, NULL = said in one language only
+  `automatic` TINYINT(1) DEFAULT NULL, -- 1 = the app wrote it by itself, 0 = a person, NULL = from before this column
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (`incident_id`) REFERENCES `incidents`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- What an administrator tells everybody on the status page, until ends_at.
+CREATE TABLE IF NOT EXISTS `announcements` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `message` TEXT NOT NULL,
+  `message_en` TEXT DEFAULT NULL, -- the same in English, NULL = said in one language only
+  `kind` VARCHAR(10) NOT NULL DEFAULT 'info', -- 'info', 'warning'
+  `ends_at` DATETIME NOT NULL,
+  `created_by` VARCHAR(64) DEFAULT NULL,
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_ends_at` (`ends_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `agent_actions` (

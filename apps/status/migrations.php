@@ -34,7 +34,7 @@ if (count(get_included_files()) === 1) {
  * fails every request that is due to migrate on the redeclaration.
  */
 function bk_schema_migrations_version(): string {
-    return '20261226r101';
+    return '20261227r202';
 }
 
 /**
@@ -844,6 +844,17 @@ function bk_schema_migrations(): array {
         // (20261226r101). On for the websites that are there already as well:
         // off, nobody would learn that theirs stops visitors.
         "ALTER TABLE monitors ADD COLUMN cert_check TINYINT(1) NOT NULL DEFAULT 1",
+
+        // A ready sentence is kept in both languages of the status page, and
+        // every update says whether the app wrote it by itself (20261227r201).
+        // NULL = an update from before this: one language, and who wrote it is
+        // told from its words (bk_incident_update_automatic).
+        "ALTER TABLE incident_updates ADD COLUMN message_en TEXT DEFAULT NULL",
+        "ALTER TABLE incident_updates ADD COLUMN automatic TINYINT(1) DEFAULT NULL",
+
+        // What an administrator tells everybody on the status page. It ends by
+        // itself at ends_at, so it is no incident (20261227r202).
+        "CREATE TABLE IF NOT EXISTS `announcements` (`id` INT AUTO_INCREMENT PRIMARY KEY, `message` TEXT NOT NULL, `message_en` TEXT DEFAULT NULL, `kind` VARCHAR(10) NOT NULL DEFAULT 'info', `ends_at` DATETIME NOT NULL, `created_by` VARCHAR(64) DEFAULT NULL, `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, INDEX `idx_ends_at` (`ends_at`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
         // A fresh install got monitor_logs.checked_at indexed twice and the
         // foreign key on monitors.asset_id twice (20261111r215): schema.sql
