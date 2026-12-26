@@ -8,7 +8,11 @@
  * would change the meaning.
  */
 import { AGENTS_SOURCE_URL, GITHUB_REPO_URL } from '../config';
+import { ANALYTICS_TOKEN } from '../lib/site-facts.js';
 import type { Dict } from './en';
+
+// What the site may say about third parties depends on the visit counter.
+const COUNTER = ANALYTICS_TOKEN !== '';
 
 const SKIP_KEYS = new Set(['href', 'code', 'lang', 'locale', 'ogLocale', 'icon', 'status']);
 const ONE_LETTER = /(^|[\s(„])([vkszouaiVKSZOUAI]) /g;
@@ -33,9 +37,9 @@ const raw: Dict = {
   ogLocale: 'cs_CZ',
 
   layout: {
-    defaultTitle: 'Blood Kings Monitoring | Self-hosted monitoring webů, serverů a routerů',
+    defaultTitle: 'Monitoring serverů, webů a routerů na vlastním hostingu | Blood Kings',
     defaultDescription:
-      'Open-source (MIT) self-hosted monitoring na PHP a MySQL. Agenti pro Linux, Windows, Docker a OpenWrt/Turris posílají data přes HTTPS; stavové stránky, incidenty a upozornění v ceně.',
+      'Vlastní monitoring na PHP a MySQL, i na běžném hostingu a bez Dockeru. Agenti pro Linux, Windows a OpenWrt, stavové stránky a upozornění. Otevřený kód.',
     ogImageAlt: 'Blood Kings Monitoring - self-hosted monitoring s otevřeným kódem',
     features: 'Funkce',
     routers: 'Routery',
@@ -60,17 +64,18 @@ const raw: Dict = {
     language: 'Jazyk',
     footerDesc: 'Self-hosted monitoring webů, serverů a routerů s OpenWrt. Co nikdo nezměřil, zůstane pomlčkou.',
     licence: 'Licence MIT',
-    noThirdParty: 'Žádné požadavky na třetí strany',
+    thirdParty: COUNTER ? 'Návštěvy počítá Cloudflare' : 'Žádné požadavky na třetí strany',
+    privacy: 'Soukromí',
     build: 'sestavení',
   },
 
   home: {
-    title: 'Blood Kings Monitoring | Self-hosted monitoring webů, serverů a routerů',
+    title: 'Monitoring serverů, webů a routerů na vlastním hostingu | Blood Kings',
     description:
-      'Self-hosted monitoring pod licencí MIT na PHP a MySQL. Agenti pro Linux, Windows, Docker a OpenWrt/Turris posílají data ven přes HTTPS, takže není třeba otevírat žádný port. Stavové stránky, incidenty a upozornění v ceně.',
+      'Vlastní monitoring na PHP a MySQL, i na běžném hostingu a bez Dockeru. Agenti pro Linux, Windows a OpenWrt, stavové stránky a upozornění. Otevřený kód.',
 
     hero: {
-      eyebrow: 'self-hosted · MIT · weby, servery a routery s OpenWrt',
+      eyebrow: 'vlastní monitoring · PHP a MySQL, bez Dockeru · MIT',
       titleA: 'Uvidíte, co vaše síť opravdu dělá.',
       titleB: 'Měříme, nehádáme.',
       sub: 'Weby, servery a routery s OpenWrt v jednom self-hosted přehledu. Agenti posílají data ven přes HTTPS, takže na hlídaném stroji není potřeba otevírat žádný port, a co nikdo nezměřil, zůstane pomlčkou, nikdy vymyšlenou nulou.',
@@ -110,7 +115,7 @@ const raw: Dict = {
       { label: 'Licence MIT', href: `${GITHUB_REPO_URL}/blob/main/LICENSE` },
       { label: 'Česky i anglicky', href: '/' },
       {
-        label: 'Tento web nic nenačítá od třetích stran',
+        label: COUNTER ? 'Jediný cizí skript, počítadlo návštěv' : 'Tento web nic nenačítá od třetích stran',
         href: `${GITHUB_REPO_URL}/blob/main/apps/site/astro.config.mjs`,
       },
     ],
@@ -149,7 +154,7 @@ const raw: Dict = {
         {
           icon: 'key',
           title: 'Vzdálené akce: jen na přání a podepsané',
-          body: 'Šest akcí (restart WAN, WireGuardu nebo služby, nové připojení PPPoE, obnova DHCP, restart routeru) proběhne jen tehdy, když je povolíte v konfiguraci routeru, jen s platným podpisem HMAC a nikdy dvakrát pro jeden požadavek.',
+          body: 'Šest akcí (restart WAN, WireGuardu nebo služby, nové připojení PPPoE, obnova DHCP, restart routeru) proběhne jen tehdy, když je povolíte v konfiguraci routeru, jen s platným podpisem HMAC a nikdy dvakrát pro jeden požadavek. Když to dovolíte, spadlá WAN se restartuje i bez vás, dokud router jede po záloze.',
         },
       ],
       privacyTitle: 'MAC adresy router nikdy neopustí',
@@ -181,23 +186,22 @@ const raw: Dict = {
     watches: {
       eyebrow: 'Co hlídá',
       title: 'Jeden přehled pro to, co se doma i v práci rozbíjí.',
-      lead: 'Každá karta říká, jak daleko je hotová. „Částečně“ a „V plánu“ znamená přesně to.',
+      lead: 'Každá karta říká, jak daleko je hotová, a „Částečně“ znamená přesně to.',
       available: 'Hotovo',
       partial: 'Částečně',
-      planned: 'V plánu',
       more: 'Všechny funkce',
       cards: [
         {
           icon: 'globe',
           status: 'available',
-          title: 'Weby a certifikáty',
-          body: 'Kontroly HTTP(S) s volitelným klíčovým slovem na stránce, expirace certifikátů TLS a kontroly TCP portů. Také servery Minecraft, TeamSpeak a Discord.',
+          title: 'Weby, certifikáty a domény',
+          body: 'Kontroly HTTP(S) s volitelným klíčovým slovem na stránce a kontroly TCP portů, k tomu varování, než skončí certifikát TLS nebo registrace domény. Také servery Minecraft, TeamSpeak a Discord.',
         },
         {
           icon: 'server',
           status: 'available',
           title: 'Servery',
-          body: 'Agenti pro Linux (Bash nebo Python), Windows (PowerShell) a Docker: CPU, paměť, disky a síť, na Linuxu i SMART.',
+          body: 'Agenti pro Linux (Bash nebo Python), Windows (PowerShell) a Docker: CPU, paměť, disky a síť, na Linuxu i SMART a čekající aktualizace systému.',
         },
         {
           icon: 'router',
@@ -221,7 +225,7 @@ const raw: Dict = {
           icon: 'bell',
           status: 'available',
           title: 'Upozornění a integrace',
-          body: 'E-mail, SMS (Twilio), WhatsApp (CallMeBot), Discord, Slack, Telegram, Pushover a PagerDuty a k tomu exportér pro Prometheus.',
+          body: 'E-mail, SMS (Twilio), WhatsApp (CallMeBot), Discord, Slack, Telegram, Pushover a PagerDuty a k tomu exportér pro Prometheus. Výpadky zjištěné najednou přijdou v jedné zprávě a tiché hodiny zdrží to, co počká.',
         },
         {
           icon: 'lock',
@@ -236,10 +240,10 @@ const raw: Dict = {
           body: 'Kontroly běží z vašeho serveru. Pro ověření odjinud přidejte vlastní měřicí uzly (PHP skript na jiném hostingu nebo Cloudflare Worker pro weby).',
         },
         {
-          icon: 'phone',
-          status: 'planned',
-          title: 'Mobilní aplikace',
-          body: 'Nativní aplikace zatím není. Přehled na /app funguje v prohlížeči telefonu.',
+          icon: 'wrench',
+          status: 'available',
+          title: 'Drobné opravy',
+          body: 'Když to povolíte, monitoring restartuje zastavenou službu nebo spadlou WAN a zapne pronajatý server (SolusVM). Zkusí to nejvýš třikrát za den, a když to vzdá, napíše vám.',
         },
       ],
     },
@@ -289,7 +293,7 @@ const raw: Dict = {
         'Žádný ICMP ping ani kontroly UDP. Kontrola „portu“ je TCP spojení.',
         'Žádná sdílená síť měřicích bodů. Kontroly běží z vašeho serveru, pokud nepřidáte vlastní měřicí uzly.',
         'Žádné SNMP. Zařízení bez agenta se hlídá jen zvenku (HTTP, TCP).',
-        'Nativní mobilní aplikace zatím není, je v roadmapě.',
+        'Nativní mobilní aplikace zatím není, je v roadmapě. Přehled na /app funguje v prohlížeči telefonu.',
         'Jen dvě role: admin a uživatel.',
         'Agent pro routery potřebuje cron a ubus, takže běží na OpenWrt a Turris OS, ne na firmwaru výrobce.',
       ],
@@ -313,12 +317,16 @@ const raw: Dict = {
           a: 'Ne. Agenti jen odesílají požadavky HTTPS ven na váš server. Vzdálené akce, pokud je zapnete, přijdou v odpovědi na agentův vlastní požadavek.',
         },
         {
+          q: 'Umí něco opravit sám?',
+          a: 'Tři věci, a každou až když ji povolíte. Restartuje službu, kterou na linuxovém serveru vyjmenujete, restartuje spadlou WAN, dokud router jede po záloze, a přes panel SolusVM zapne pronajatý server (nikdy ho nevypne). Zkusí to nejvýš třikrát za den a nikdy během plánované údržby.',
+        },
+        {
           q: 'Jak moc zatěžuje agent router?',
           a: 'Cron ho spustí jednou za minutu a agent skončí, nic nezůstává v paměti. V testech projektu s busyboxem udělá agent 0.1.9 asi 182 forků na teplý běh. Na vašem routeru hlásí čas CPU předchozího běhu, takže uvidíte skutečnou cenu.',
         },
         {
           q: 'Kam putují moje data?',
-          a: 'Jen na server, na který agenty nasměrujete. MAC adresy, názvy a IP adresy zařízení zůstávají na routeru, posílají se jen počty na port, pokud si nezapnete seznam pojmenovaných zařízení. Tento web nic nenačítá od třetích stran.',
+          a: `Jen na server, na který agenty nasměrujete. MAC adresy, názvy a IP adresy zařízení zůstávají na routeru, posílají se jen počty na port, pokud si nezapnete seznam pojmenovaných zařízení. ${COUNTER ? 'Tento web načítá odjinud jediný skript, počítadlo návštěv od Cloudflare.' : 'Tento web nic nenačítá od třetích stran.'}`,
         },
         {
           q: 'Proč jsou některé hodnoty pomlčkou?',
@@ -388,11 +396,12 @@ const raw: Dict = {
       title: 'Stáhněte a nahrajte',
       button: 'Stáhnout bloodkings-monitoring.zip',
       line: 'Poslední vydání:',
+      asOf: 'zjištěno',
       lineNone:
         'Zatím nevyšlo žádné vydání, takže tlačítko nemá co stáhnout. Do prvního vydání sestavte obě složky ze zdrojů podle postupu níže.',
       lineError: 'Poslední verzi se nepodařilo načíst. Tlačítko přesto stáhne poslední vydání, pokud nějaké je.',
       text: 'Rozbalte ho a nahrajte status/ do public_html/status/ a app/ do public_html/app/. Soubor app/.htaccess nevynechávejte: bez něj skončí obnovení stránky uvnitř aplikace chybou 404. Stažený soubor ověříte proti zveřejněnému kontrolnímu součtu tak, že SHA256SUMS uložíte vedle ZIPu a spustíte:',
-      sourceTitle: 'Ještě žádné vydání? Sestavte obě složky ze zdrojů',
+      sourceTitle: 'Chcete raději sestavit vlastní? Stejné dvě složky ze zdrojů',
       sourceText: 'S gitem a Node.js 22 na svém počítači:',
       sourceAfter:
         'Pak nahrajte apps/status/ (bez složky tests/) jako status/ a apps/monitor/dist/ (i s jeho .htaccess) jako app/. Agenti patří vedle agent_api.php: odtud se stahují a odtud se i sami aktualizují.',

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -9,6 +9,12 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 vi.mock('@/components/charts/metric-chart', () => ({
   MetricChart: () => <div data-testid="chart" />,
 }));
+
+const role = vi.hoisted(() => ({ isAdmin: false }));
+vi.mock('@/api/use-session', async (original) => {
+  const real = await original<typeof import('@/api/use-session')>();
+  return { ...real, useSession: () => ({ ...real.useSession(), isAdmin: role.isAdmin }) };
+});
 
 import { AssetDetailPage } from './asset-detail';
 
@@ -261,6 +267,18 @@ describe('Každý fakt jednou (W2-2, clutter-03/17, honest-21)', () => {
     expect(await screen.findByText('Souhrn stavu se nepodařilo načíst.', undefined, SLOW)).toBeTruthy();
   });
 
+  it.each([true, false])(
+    'upravit monitor nabídne jen správci (%s), ostatním ani prázdné menu na telefonu',
+    async (isAdmin) => {
+      role.isAdmin = isAdmin;
+      renderDetail();
+      await screen.findByText('Souhrn stavu', {}, SLOW);
+      expect(screen.queryByRole('button', { name: 'Upravit monitor' }) !== null).toBe(isAdmin);
+      expect(screen.queryByRole('button', { name: 'Akce zařízení' }) !== null).toBe(isAdmin);
+      role.isAdmin = false;
+    }
+  );
+
   it('záložky mají krátké názvy, které se nezalomí', async () => {
     renderDetail();
     const tablist = await screen.findByRole('tablist', undefined, SLOW);
@@ -270,5 +288,150 @@ describe('Každý fakt jednou (W2-2, clutter-03/17, honest-21)', () => {
       .map((tab) => tab.textContent);
     expect(names[0]).toBe('Přehled');
     expect(names).toContain('Úložiště');
+  });
+});
+
+describe('Aktualizace systému: každý fakt jednou', () => {
+  const server = (details: Record<string, unknown>) => ({
+    ...router,
+    name: 'Server',
+    type: 'vps',
+    os: 'Debian GNU/Linux 13',
+    details: { kernel: '6.12', ...details },
+  });
+  const finding = (kind: string, title: string) => ({
+    ...FINDINGS.findings[0],
+    key: `update:6:${kind}`,
+    source: 'update',
+    kind,
+    severity: 'info',
+    title,
+  });
+  const show = (monitor: unknown, findings: unknown[]) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('action=monitors')) return Promise.resolve(json({ monitors: [monitor] }));
+        if (url.includes('action=findings')) return Promise.resolve(json({ ...FINDINGS, findings }));
+        return Promise.resolve(api(url));
+      })
+    );
+    renderDetail();
+  };
+
+  it('server čekající na restart to má v nálezech, ne ještě ve štítku', async () => {
+    show(server({ reboot_required: true }), [finding('reboot_pending', 'Server čeká na restart')]);
+    expect(await screen.findByText('Server čeká na restart', undefined, SLOW)).toBeTruthy();
+    expect(screen.queryAllByText(/restart/)).toHaveLength(1);
+  });
+
+  it.each([
+    ['samy, s počtem', { auto: true, pending: 4 }, 'instalují se samy, čeká 4'],
+    ['samy, nic nečeká', { auto: true, pending: 0 }, 'instalují se samy, čeká 0'],
+    ['samy, počet neznámý', { auto: true, pending: null }, 'instalují se samy'],
+    ['ručně: počet je v nálezu', { auto: false, pending: 12 }, 'ručně'],
+    ['neví se jak, počet ano', { auto: null, pending: 7 }, 'čeká 7'],
+  ])('řádek v parametrech: %s', async (_name, updates, text) => {
+    show(server({ updates }), []);
+    const params = await screen.findByRole('region', { name: 'Parametry' }, SLOW);
+    expect(within(params).getByText('Aktualizace systému')).toBeTruthy();
+    expect(within(params).getByText(text)).toBeTruthy();
+  });
+
+  it.each([
+    ['agent blok neposílá', {}],
+    ['neví se nic', { updates: { auto: null, pending: null } }],
+  ])('bez údaje řádek není: %s', async (_name, details) => {
+    show(server(details), []);
+    const params = await screen.findByRole('region', { name: 'Parametry' }, SLOW);
+    expect(within(params).getByText('6.12')).toBeTruthy();
+    expect(within(params).queryByText('Aktualizace systému')).toBeNull();
+  });
+});
+
+describe('Server, který nejde', () => {
+  const server = { ...router, id: 6, name: 'Donald', type: 'teamspeak', assetId: 31, details: {} };
+  const link = {
+    panel: 'https://panel.example.org',
+    state: 'offline',
+    error: null,
+    detail: null,
+    checkedAt: new Date().toISOString(),
+    autoStart: false,
+    people: [],
+    starts: [],
+  };
+  const services = {
+    agent: { monitorId: 6, name: 'Donald', seenAt: new Date().toISOString() },
+    services: [{ name: 'teamspeak', state: 'failed' }],
+    rule: null,
+    restarts: [],
+  };
+  const power = { state: null, error: null, checkedAt: null, next: 'start', nextAt: null, starts: [] as object[] };
+  let powerNow = power;
+  /** Opens the page and returns whose services and links it asked for. */
+  const open = async (isAdmin: boolean, status: string, more: object = {}) => {
+    role.isAdmin = isAdmin;
+    const asked: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (/action=(hosting_link|service_restart|server_power)/.test(url)) asked.push(url.replace(/.*action=/, ''));
+        if (url.includes('action=monitors')) {
+          return Promise.resolve(json({ monitors: [{ ...server, status, ...more }] }));
+        }
+        if (url.includes('action=service_restart')) return Promise.resolve(json(services));
+        if (url.includes('action=server_power')) return Promise.resolve(json({ link: powerNow }));
+        return Promise.resolve(url.includes('action=hosting_link') ? json({ link }) : api(url));
+      })
+    );
+    renderDetail();
+    await screen.findByText('Router je v pořádku.', undefined, SLOW);
+    return asked;
+  };
+  afterEach(() => {
+    role.isAdmin = false;
+    powerNow = power;
+    vi.useRealTimers();
+  });
+
+  it('správci ve výpadku nabídne restart služby i zapnutí serveru', async () => {
+    const asked = await open(true, 'down');
+    expect(await screen.findByRole('button', { name: 'Zapnout server' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Restartovat službu teamspeak' })).toBeTruthy();
+    expect(asked.sort()).toEqual(['hosting_link&asset_id=31', 'service_restart&monitor_id=6']);
+  });
+
+  it.each([
+    [true, 'up'],
+    [false, 'down'],
+  ])('správce %s, stav %s: na panel ani na služby se stránka neptá', async (isAdmin, status) => {
+    expect(await open(isAdmin, status)).toEqual([]);
+    expect(screen.queryByRole('button', { name: /Zapnout server|Restartovat službu/ })).toBeNull();
+  });
+
+  // The trouble may be on another monitor of the same server, so this one's state does not matter.
+  it.each(['down', 'up'])('uživatel s povolením má tlačítko i ve stavu %s, restart služby ne', async (status) => {
+    const asked = await open(false, status, { canStartServer: true });
+    expect(await screen.findByRole('button', { name: 'Zapnout server' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Restartovat službu/ })).toBeNull();
+    expect(asked).toEqual(['server_power&asset_id=31']);
+  });
+
+  it('až se server ozve, načte se znovu stav, souhrn i události, ne jen rámeček', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await open(false, 'down', { canStartServer: true });
+    await screen.findByRole('button', { name: 'Zapnout server' });
+    const loaded = () =>
+      ['action=monitors', 'action=monitor_insights', 'action=events'].map(
+        (action) => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(action)).length
+      );
+    expect(loaded()).toEqual([1, 1, 1]);
+    powerNow = { ...power, next: 'fine' };
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(await screen.findByText(/žádnou potíž nevidí/)).toBeTruthy();
+    await waitFor(() => expect(loaded()).toEqual([2, 2, 2]));
   });
 });

@@ -1,4 +1,6 @@
 import type { ApiMonitor } from '@/api/app-api';
+import { certificateProblem } from '@/lib/certificate';
+import { maintenanceState } from '@/lib/maintenance';
 import { monitorStatusKey } from '@/lib/status';
 
 export interface AttentionItem {
@@ -15,6 +17,15 @@ export interface AttentionItem {
   text: string;
 }
 
+/**
+ * The item says what the monitor's own state is (down, warning, a silent
+ * agent) and not a finding beside it. Only such an item has a start the server
+ * measured: a full disk or an expiring certificate gets no invented "since".
+ */
+export function isStateItem(item: Pick<AttentionItem, 'key'>): boolean {
+  return /^(down|warn|silent)-/.test(item.key);
+}
+
 /** Message translation - the dashboard passes t(), tests a simple stand-in. */
 export interface AttentionLabels {
   down: string;
@@ -24,6 +35,8 @@ export interface AttentionLabels {
   unreachable: string;
   sslExpired: string;
   sslExpiring: (days: number) => string;
+  /** The certificate does not pass, whatever its days say. */
+  sslInvalid: string;
   agentUpdate: (version: string) => string;
   metricHigh: (metric: string, value: number) => string;
 }
@@ -76,6 +89,8 @@ export interface AttentionOptions {
    * dashboard still called fine (CR-5).
    */
   sslAlertDays?: number | null;
+  /** The time maintenance windows are judged by, for tests. */
+  now?: number;
 }
 
 const SEVERITY_RANK: Record<AttentionItem['severity'], number> = { down: 0, warning: 1, info: 2 };
@@ -100,6 +115,11 @@ export function buildNeedsAttention(
     typeof options.sslAlertDays === 'number' && options.sslAlertDays > 0 ? options.sslAlertDays : SSL_ATTENTION_DAYS;
 
   for (const m of monitors) {
+    // Quiet on purpose: whoever switched it off knows, and the server's daily
+    // report leaves it out too. The flag counts from the click, the state
+    // follows with the next run of the checks.
+    if (m.status === 'paused' || maintenanceState(m, options.now ?? Date.now()) === 'active') continue;
+
     if (m.status === 'down') {
       items.push({
         key: `down-${m.id}`,
@@ -129,6 +149,20 @@ export function buildNeedsAttention(
       });
     }
 
+    // A service checked from outside stays online while the agent on its
+    // machine is silent, and nothing the agent measures is judged then. Of a
+    // server or a router the state above says it already.
+    const isAgent = m.type === 'vps' || m.type === 'openwrt';
+    if (m.agentSilent === true && !(isAgent && (m.status === 'down' || m.status === 'unknown'))) {
+      items.push({
+        key: `agent-silent-${m.id}`,
+        monitorId: m.id,
+        name: m.name,
+        severity: 'warning',
+        text: labels.silent,
+      });
+    }
+
     if (m.unreachableTarget) {
       items.push({
         key: `unreach-${m.id}`,
@@ -147,6 +181,18 @@ export function buildNeedsAttention(
         name: m.name,
         severity: sslDays <= 0 ? 'down' : 'warning',
         text: sslDays <= 0 ? labels.sslExpired : labels.sslExpiring(sslDays),
+      });
+    }
+    // The expired one is said just above (bk_attention_reasons).
+    const certState = m.details?.cert_state;
+    const certExpired = certState === 'expired' && typeof sslDays === 'number' && sslDays <= 0;
+    if (!certExpired && certificateProblem(certState, null, (_key, words) => words) !== null) {
+      items.push({
+        key: `cert-${m.id}`,
+        monitorId: m.id,
+        name: m.name,
+        severity: 'warning',
+        text: labels.sslInvalid,
       });
     }
 

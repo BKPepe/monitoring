@@ -25,6 +25,9 @@ const groups = [
     links: [
       { href: '#heartbeat', label: 'Heartbeat Monitors' },
       { href: '#watchdog', label: 'Watchdog' },
+      { href: '#alerts', label: 'Alerts & Quiet Hours' },
+      { href: '#domains', label: 'Certificates & Domains' },
+      { href: '#repairs', label: 'Small Repairs' },
     ],
   },
   {
@@ -38,7 +41,7 @@ const groups = [
 ];
 ---
 
-<Layout title="Documentation | Blood Kings Monitoring" description="Official documentation for installing, configuring, and managing Blood Kings Monitoring server and remote probing agents.">
+<Layout title="Documentation: server, agents, status pages | Blood Kings Monitoring" description="How to install and run Blood Kings Monitoring: requirements, keys, public status pages, heartbeat monitors for backups and cron jobs, the watchdog and the agents.">
   <div class="docs-layout-container container">
     <DocsNav groups={groups} label="On this page" />
 
@@ -124,7 +127,7 @@ const groups = [
         <h2>Keys & Tokens</h2>
         <p>Three optional keys. Each is read as a constant in <code>config.php</code> (in capitals), then as an environment variable, then from the app's <strong>Settings</strong>; the first one found wins.</p>
         <ul>
-          <li><code>CRON_KEY</code>: the key <code>cron.php</code> asks for when it is called over HTTP (<code>?key=...</code>). While it is empty, anyone who knows the address can start a collection run; the command-line cron needs no key. The installer gives every new install its own.</li>
+          <li><code>CRON_KEY</code>: the key <code>cron.php</code> asks for when it is called over HTTP (<code>?key=...</code>). While it is empty, anyone who knows the address can start a collection run, at most one every 45 seconds, and <code>health.php</code> reports it. The command-line cron needs no key. The installer gives every new install its own.</li>
           <li><code>AGENT_REGISTRATION_TOKEN</code>: lets the Bash and OpenWrt agents register themselves (<code>--register</code>). While it is empty, the server accepts <code>CRON_KEY</code> in its place.</li>
           <li><code>METRICS_TOKEN</code>: the bearer token for the Prometheus endpoint <code>metrics.php</code>. While it is empty, the endpoint is off.</li>
         </ul>
@@ -181,6 +184,34 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://your-server/status/api.p
         </div>
       </section>
 
+      <section id="alerts" class="docs-section">
+        <hr class="docs-divider" />
+        <h2>Alerts & Quiet Hours</h2>
+        <p>Channels and rules are in the app under <strong>Settings → Notifications</strong>. When several monitors go down in the same round of checks, one message comes about all of them, and one when they return. Everybody finds in it only the monitors they are to hear about. PagerDuty gets each monitor on its own.</p>
+        <p>Quiet hours are off until you switch them on. During them warnings, the end of one and planned maintenance wait and come in one message at their end. An outage and a return, a silent agent, a lost connection or LTE backup, a failing disk, a router without its firewall, a failed service, power from a battery and escalation still come at once. The hours are in the server's time and apply to every recipient. <strong>Outgoing messages</strong> show what is waiting.</p>
+      </section>
+
+      <section id="domains" class="docs-section">
+        <hr class="docs-divider" />
+        <h2>Certificates & Domains</h2>
+        <p>A website monitor with HTTPS also watches the end of its TLS certificate. A warning comes 14 days ahead, you can change the number under <strong>Settings → General</strong>.</p>
+        <p>A certificate that was issued for another name, has expired or was signed by the server itself stops visitors, although the page behind it works. That is a warning too, not an outage. For a website that has such a certificate on purpose, switch <strong>Check the certificate</strong> off in the monitor.</p>
+        <p>The end of the domain's registration is watched too. Once a day the server asks the registry of the domain over RDAP or WHOIS, so it does not matter which registrar you bought it from. Administrators get a message 30, 14, 7 and 1 day before the end and once after it. The first number is in the settings as well, and 0 switches the warnings off. Only the name of the domain is sent, and only the date and the state of the registration are kept.</p>
+        <p>Some registries do not publish the date. Type it in on the page <strong>Websites & HTTP</strong>. For <code>.eu</code> once is enough: when the day passes and the domain is still in DNS, the date moves by a year. For <code>.de</code>, <code>.at</code>, <code>.ch</code> and others enter the new one after each renewal. In the same place you can stop watching a domain.</p>
+      </section>
+
+      <section id="repairs" class="docs-section">
+        <hr class="docs-divider" />
+        <h2>Small Repairs</h2>
+        <p>The monitoring can repair three things by itself. Each is off until you allow it. It tries at most three times in 24 hours, 15 minutes apart, and never while maintenance is on. Every try is in the history, and you get a message when it gives up.</p>
+        <ul>
+          <li><strong>A service on a Linux server.</strong> List it in <code>agent.cfg</code> (see <a href="#agent-config">Remote Actions</a>), then choose it in the settings of the monitor that watches it. It is restarted once that monitor has been down for 2 minutes and the agent says the service does not run.</li>
+          <li><strong>The WAN of a router.</strong> Allow remote actions on the router and tick the WAN restart in the settings of its monitor. The WAN is restarted after 5 minutes without a connection while the router runs on its backup.</li>
+          <li><strong>A rented server.</strong> In the settings of its monitor open <strong>Hosting panel</strong> and enter the address, the API key and the API hash of its SolusVM panel, then allow the automatic start. When the panel says for 5 minutes that the server is off and nothing is heard from it, the monitoring switches it on.</li>
+        </ul>
+        <p>The key of the panel could also switch the server off or restart it. The monitoring never does that, it only asks for the state and switches the server on. The key and the hash stay in the database of your server and the app never shows them again, so guard a backup of that database like a password. You can also choose which users may switch the server on from the app. Turn maintenance on before you switch a server off on purpose, or the monitoring will switch it on again.</p>
+      </section>
+
       <section id="agent-install" class="docs-section">
         <hr class="docs-divider" />
         <h2>Agent Registration & Setup</h2>
@@ -195,7 +226,13 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://your-server/status/api.p
       <section id="agent-config" class="docs-section">
         <hr class="docs-divider" />
         <h2>Agent Intervals & Remote Actions</h2>
-        <p>Agents run from cron: every 5 minutes on servers, every minute on OpenWrt routers. For OpenWrt routers, opt-in HMAC-signed Remote Actions can be enabled by setting <code>REMOTE_ACTIONS_ENABLED=1</code> in <code>agent_openwrt.cfg</code> next to the script.</p>
+        <p>Agents run from cron: every 5 minutes on servers, every minute on OpenWrt routers. For OpenWrt routers, opt-in HMAC-signed Remote Actions can be enabled by setting <code>REMOTE_ACTIONS_ENABLED=1</code> in <code>agent_openwrt.cfg</code> next to the script. Allow the WAN restart in the monitor's settings and the dashboard can also restart a lost WAN by itself while the router runs on its backup.</p>
+        <p>On a Linux server the dashboard can restart the services you name in <code>agent.cfg</code>, and no others. It can also do it by itself when their monitor goes down: choose the service in the monitor's settings.</p>
+        <div class="docs-code-wrapper">
+          <pre tabindex="0"><code>REMOTE_ACTIONS_ENABLED="1"
+ALLOWED_ACTIONS="restart_service"
+RESTART_SERVICES="teamspeak, nginx"</code></pre>
+        </div>
       </section>
 
       <section id="agent-trouble" class="docs-section">
@@ -282,6 +319,13 @@ tail -n 50 /opt/bk-agent/agent.log</code></pre>
   .docs-section li {
     margin-bottom: 0.5rem;
     color: var(--text-mid);
+  }
+
+  /* A link inside a sentence is underlined, colour alone does not show it. */
+  .docs-section :is(p, li) a {
+    color: var(--brand-500);
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
   .docs-divider {

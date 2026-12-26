@@ -168,7 +168,8 @@ export function DayStrip({
    * card), where a floating card would cover the rows and touch has no hover.
    */
   detail?: 'popover' | 'caption';
-  size?: 'sm' | 'md';
+  /** 'fluid' is 'sm' for a phone: the cells share the width, whatever it is. */
+  size?: 'sm' | 'md' | 'fluid';
   /** Where the popover opens; the top rows of a table open downwards. */
   popoverSide?: 'top' | 'bottom';
   /**
@@ -208,7 +209,7 @@ export function DayStrip({
       'block shrink-0 transition-transform',
       size === 'md'
         ? 'h-8 min-w-3.5 flex-1 rounded-[4px] hover:scale-110'
-        : 'h-6 w-[7px] rounded-[2px] hover:scale-y-110',
+        : cn('h-6 rounded-[2px] hover:scale-y-110', size === 'sm' ? 'w-[7px]' : 'w-full'),
       CELL[dayCellStatus(day.status)]
     );
 
@@ -224,7 +225,7 @@ export function DayStrip({
         onKeyDown={walkable ? onKeyDown : undefined}
         className={cn(
           'flex items-end rounded-[4px]',
-          size === 'md' ? 'gap-1' : 'gap-[3px]',
+          size === 'md' ? 'gap-1' : size === 'sm' ? 'gap-[3px]' : 'gap-[2px]',
           walkable &&
             'focus-visible:ring-ring focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none'
         )}
@@ -266,7 +267,7 @@ export function DayStrip({
               />
             );
           return (
-            <div key={day.day ?? `${day.date}-${i}`} className={cn('relative', size === 'md' && 'flex-1')}>
+            <div key={day.day ?? `${day.date}-${i}`} className={cn('relative', size !== 'sm' && 'min-w-0 flex-1')}>
               {cell}
               {detail === 'popover' && picked === i && (
                 // The same card as every chart tooltip (charts/chart-style.ts).
@@ -287,8 +288,13 @@ export function DayStrip({
       </div>
       {detail === 'caption' && (
         // Keeps its height while empty so the row does not jump on the first hover.
+        // Nor does its text ever ask for width: a long day would widen the column
+        // or the card, and the strip would slide away from under the finger.
         // aria-live: the arrow keys change it, and a screen reader hears the day.
-        <p aria-live="polite" className="text-muted-foreground mt-0.5 h-4 truncate text-right text-3xs tabular-nums">
+        <p
+          aria-live="polite"
+          className="text-muted-foreground mt-0.5 h-4 w-0 min-w-full truncate text-right text-3xs tabular-nums"
+        >
           {picked != null && days[picked]
             ? `${cellName(days[picked], t, lang)}${days[picked].detail ? ` · ${days[picked].detail}` : ''}`
             : ' '}

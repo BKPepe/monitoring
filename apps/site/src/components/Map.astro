@@ -23,6 +23,8 @@ const t =
         offline: 'mimo provoz',
         maintenance: 'údržba',
         unknown: 'neznámý stav',
+        nodesOne: 'uzel',
+        nodesFew: 'uzly',
         nodesLabel: 'uzlů',
       }
     : {
@@ -36,6 +38,8 @@ const t =
         offline: 'down',
         maintenance: 'maintenance',
         unknown: 'unknown',
+        nodesOne: 'node',
+        nodesFew: 'nodes',
         nodesLabel: 'nodes',
       };
 ---
@@ -59,6 +63,9 @@ const t =
     data-offline={t.offline}
     data-maintenance={t.maintenance}
     data-unknown={t.unknown}
+    data-lang={lang}
+    data-nodes-one={t.nodesOne}
+    data-nodes-few={t.nodesFew}
     data-nodes-label={t.nodesLabel}
   >
     <li class="agents-note">{t.loading}</li>
@@ -68,6 +75,7 @@ const t =
 <script>
   import { escapeHtml } from '../lib/github';
   import { nodeForList, onLiveStatus, type NodeState } from '../lib/live-status';
+  import { counted } from '../lib/plural';
 
   const list = document.getElementById('agent-nodes-grid');
   const countBadge = document.getElementById('agent-map-count');
@@ -97,7 +105,10 @@ const t =
     }
 
     const nodes = result.data.nodes;
-    if (countBadge) countBadge.textContent = `${nodes.length} ${words.nodesLabel ?? ''}`;
+    if (countBadge) {
+      const forms = [words.nodesOne ?? '', words.nodesFew ?? '', words.nodesLabel ?? ''] as const;
+      countBadge.textContent = counted(words.lang === 'cs' ? 'cs' : 'en', nodes.length, forms);
+    }
     if (nodes.length === 0) {
       render(`<li class="agents-note">${escapeHtml(words.empty)}</li>`);
       return;

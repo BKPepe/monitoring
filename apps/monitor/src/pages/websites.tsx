@@ -3,9 +3,10 @@ import { Link } from 'react-router';
 import { PageHeader } from '@/components/layout/page-header';
 import { usePageChrome } from '@/components/layout/shell-context';
 import { Globe, Plus, ExternalLink, ShieldCheck, Activity, Clock, Lock, Server, CircleX } from 'lucide-react';
-import { appApi } from '@/api/app-api';
+import { apiBody, appApi } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
+import { certificateProblem } from '@/lib/certificate';
 import { pluralForm } from '@/lib/plural';
 import { formatNumber } from '@/lib/metric-format';
 import { LoadingState, ErrorState } from '@/components/ui/states';
@@ -15,6 +16,7 @@ import { NoValue } from '@/components/ui/key-value';
 import { Panel } from '@/components/ui/panel';
 import { Pill } from '@/components/ui/pill';
 import { StatBlock } from '@/components/stat-block';
+import { DomainsFailed, useDomains, WebsiteDomain } from '@/components/website-domain';
 import { monitorStatusKey, statusLabel, statusMeta, type StatusKey } from '@/lib/status';
 import { cn, formatPercent, formatPercentValue } from '@/lib/utils';
 
@@ -73,6 +75,8 @@ export function WebsitesPage() {
   // The overview carries SLA and the HTTP codes. Its failure used to leave
   // both blank without a word, which read as "no history".
   const [overviewError, setOverviewError] = useState<string | null>(null);
+  const domains = useDomains(isAuthenticated);
+  const loadDomains = domains.load;
 
   // SLA windows come from the light cached endpoint - sla_report with full
   // outage details takes up to 3.7 s and does not belong here.
@@ -144,7 +148,12 @@ export function WebsitesPage() {
   useEffect(() => {
     loadWebsites();
   }, [loadWebsites]);
-  usePageChrome({ onRefresh: loadWebsites });
+  // A website just added brings its domain, so both are read again.
+  const reload = React.useCallback(() => {
+    loadWebsites();
+    loadDomains();
+  }, [loadWebsites, loadDomains]);
+  usePageChrome({ onRefresh: reload });
 
   const handleAddWebsite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -160,12 +169,12 @@ export function WebsitesPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: 0, name: newName, type: 'web', target: formattedUrl }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       setNewName('');
       setNewUrl('');
       setShowAddModal(false);
-      loadWebsites();
+      reload();
     } catch {
       setLoadError(t('websites.save_error', 'Web se nepodařilo uložit.'));
     } finally {
@@ -190,7 +199,7 @@ export function WebsitesPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={t('websites.page_title', 'Weby & HTTP')}
+        title={t('websites.page_title', 'Weby a HTTP')}
         // cPanel statistics appear only where a cPanel token is set, so the
         // subtitle no longer promises them on every install (W2-10).
         subtitle={t(
@@ -263,7 +272,7 @@ export function WebsitesPage() {
         {(() => {
           // A summary from real data - it used to be a hardcoded "100 % OK".
           const withSsl = websites.filter((w) => typeof w.details?.ssl_days_remaining === 'number');
-          const label = t('websites.ssl_valid', 'SSL Certifikáty');
+          const label = t('websites.ssl_valid', 'SSL certifikáty');
           if (listFailed) {
             return <StatBlock variant="card" icon={Lock} label={label} value={null} />;
           }
@@ -312,6 +321,21 @@ export function WebsitesPage() {
               />
             );
           }
+          const refused = withSsl.filter(
+            (w) => certificateProblem(w.details?.cert_state, w.details?.cert_host, t) !== null
+          );
+          if (refused.length > 0) {
+            return (
+              <StatBlock
+                variant="card"
+                icon={Lock}
+                label={label}
+                value={`${refused.length}/${withSsl.length}`}
+                tone="warning"
+                hint={t('websites.ssl_refused', 'Certifikáty, které neprošly ověřením')}
+              />
+            );
+          }
           return (
             <StatBlock
               variant="card"
@@ -345,6 +369,7 @@ export function WebsitesPage() {
           )}
         />
       )}
+      {!listFailed && <DomainsFailed domains={domains} />}
       {loadError && <ErrorState message={loadError} />}
 
       {/* New website form */}
@@ -356,7 +381,7 @@ export function WebsitesPage() {
                 <span className="micro-label">{t('websites.name_label', 'Název webu / služby')}</span>
                 <Input
                   type="text"
-                  placeholder={t('websites.name_placeholder', 'např. Moje Doména')}
+                  placeholder={t('websites.name_placeholder', 'např. Moje doména')}
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   required
@@ -457,11 +482,12 @@ export function WebsitesPage() {
                       </div>
                     );
                   }
+                  const problem = certificateProblem(web.details?.cert_state, web.details?.cert_host, t);
                   // Colour only near the alert limit; a valid certificate is plain text.
                   const cls =
                     days <= 0
                       ? 'text-down'
-                      : sslAlertDays !== null && days <= sslAlertDays
+                      : problem !== null || (sslAlertDays !== null && days <= sslAlertDays)
                         ? 'text-warning'
                         : 'text-foreground';
                   return (
@@ -470,7 +496,10 @@ export function WebsitesPage() {
                       <p className={cn('mt-0.5 text-xs font-semibold', cls)}>
                         {days <= 0
                           ? t('websites.ssl_state_expired', 'Vypršel!')
-                          : t('websites.ssl_state_valid', { days }, `Platný — vyprší za ${days} dní`)}
+                          : (problem ??
+                            (web.details?.cert_state === 'off'
+                              ? t('websites.ssl_state_unchecked', { days }, `Neověřuje se — vyprší za ${days} dní`)
+                              : t('websites.ssl_state_valid', { days }, `Platný — vyprší za ${days} dní`)))}
                         {validTo ? (
                           <span className="text-muted-foreground font-normal">
                             {' '}
@@ -482,6 +511,8 @@ export function WebsitesPage() {
                     </div>
                   );
                 })()}
+
+                <WebsiteDomain monitorId={web.id} domains={domains} isAdmin={isAdmin} />
 
                 {sla &&
                   (() => {

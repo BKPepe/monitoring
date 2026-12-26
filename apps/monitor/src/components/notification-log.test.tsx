@@ -67,6 +67,24 @@ describe('NotificationLog', () => {
     expect(screen.getByText('1 nepotvrzeno')).toBeTruthy();
   });
 
+  it('u společné zprávy řekne, o kolika monitorech byla', async () => {
+    const web = (id: number) => ({ id, name: `Web ${id}` });
+    serve([
+      entry({ id: 3, monitors: [web(2), web(3), web(4)] }),
+      // The other one was deleted since.
+      entry({ id: 2, monitors: [web(2)] }),
+      entry({ id: 1, monitors: [] }),
+    ]);
+    render(
+      <LanguageProvider>
+        <NotificationLog monitorId={2} />
+      </LanguageProvider>
+    );
+
+    expect(await screen.findByText('společná zpráva o 3 monitorech')).toBeTruthy();
+    expect(screen.getAllByText(/společná zpráva/)).toHaveLength(1);
+  });
+
   it('řádek ze staršího serveru bez výsledku se nebarví jako odeslaný', async () => {
     serve([
       {

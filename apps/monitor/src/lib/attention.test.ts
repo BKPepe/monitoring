@@ -16,6 +16,7 @@ const labels: AttentionLabels = {
   unreachable: 'UNREACHABLE',
   sslExpired: 'SSL_EXPIRED',
   sslExpiring: (d) => `SSL_${d}`,
+  sslInvalid: 'SSL_INVALID',
   agentUpdate: (v) => `AGENT_${v}`,
   metricHigh: (m, v) => `${m}_${v}`,
 };
@@ -46,6 +47,21 @@ describe('buildNeedsAttention', () => {
         text: 'SILENT',
       },
     ]);
+  });
+
+  it('names a silent agent beside a service that is online, once, and not where the state says it', () => {
+    const keys = (over: Partial<ApiMonitor>) =>
+      buildNeedsAttention([mon({ id: 5, agentSilent: true, ...over })], labels).map((i) => [i.key, i.text]);
+    const silent = [['agent-silent-5', 'SILENT']];
+    expect(keys({ type: 'teamspeak' })).toEqual(silent);
+    expect(keys({ type: 'teamspeak', status: 'down' })).toEqual([['down-5', 'DOWN'], ...silent]);
+    // Its reports are refused, but the router is there.
+    expect(keys({ type: 'openwrt' })).toEqual(silent);
+    expect(keys({ type: 'vps', status: 'down' })).toEqual([['down-5', 'DOWN']]);
+    expect(keys({ type: 'vps', status: 'unknown', statusKey: 'unknown_stale' })).toEqual([['silent-5', 'SILENT']]);
+    expect(keys({ type: 'teamspeak', status: 'paused' })).toEqual([]);
+    expect(keys({ type: 'teamspeak', agentSilent: false })).toEqual([]);
+    expect(keys({ type: 'teamspeak', agentSilent: null })).toEqual([]);
   });
 
   it('nezměřené metriky (null) nikdy nezakládají upozornění', () => {
@@ -85,6 +101,17 @@ describe('buildNeedsAttention', () => {
 
   it('certifikát platný déle než 14 dní se nehlásí', () => {
     expect(buildNeedsAttention([mon({ details: { ssl_days_remaining: 15 } })], labels)).toEqual([]);
+  });
+
+  it('certifikát, který neprošel ověřením, je varování, ať platí jakkoli dlouho', () => {
+    const items = (details: Record<string, unknown>) =>
+      buildNeedsAttention([mon({ details })], labels).map((i) => `${i.severity} ${i.text}`);
+    expect(items({ cert_state: 'name', ssl_days_remaining: 60 })).toEqual(['warning SSL_INVALID']);
+    expect(items({ cert_state: 'self_signed' })).toEqual(['warning SSL_INVALID']);
+    expect(items({ cert_state: 'name', ssl_days_remaining: 5 })).toEqual(['warning SSL_5', 'warning SSL_INVALID']);
+    // Vypršelý je jeden problém, ne dva.
+    expect(items({ cert_state: 'expired', ssl_days_remaining: 0 })).toEqual(['down SSL_EXPIRED']);
+    for (const state of ['ok', 'off', null, 'neco nového']) expect(items({ cert_state: state })).toEqual([]);
   });
 
   it('mez certifikátu bere ze serverového ssl_alert_days, ne pevných 14 dní (CR-5)', () => {

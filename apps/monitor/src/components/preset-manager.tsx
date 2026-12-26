@@ -6,6 +6,8 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Layers, Plus, Pencil, Trash2 } from 'lucide-react';
 import { useLanguage } from '@/context/language-context';
 import { LoadingState, ErrorState } from '@/components/ui/states';
+import { apiBody } from '@/api/app-api';
+import { confirmed } from '@/lib/ask';
 
 export interface MetricPreset {
   id: number;
@@ -57,12 +59,12 @@ export function PresetManager() {
   }, [load]);
 
   const remove = async (preset: MetricPreset) => {
-    const question = t(
+    const text = t(
       'presets.delete_confirm',
       { name: preset.name, count: preset.usedBy },
-      `Smazat preset „${preset.name}"? Používá ho ${preset.usedBy} monitorů — ty se vrátí ke svému vlastnímu nastavení.`
+      `Smazat preset „${preset.name}“? Monitorů, které ho používají: ${preset.usedBy}.`
     );
-    if (!window.confirm(question)) return;
+    if (!(await confirmed({ text, action: t('common.delete', 'Smazat'), danger: true }))) return;
     try {
       const res = await fetch('/status/api.php?action=delete_preset', {
         method: 'POST',
@@ -70,7 +72,7 @@ export function PresetManager() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: preset.id }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       setNotice(t('presets.deleted', 'Preset smazán.'));
       load();
@@ -219,7 +221,7 @@ function PresetDialog({
           hddThreshold: hdd,
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       onSaved();
     } catch (e) {

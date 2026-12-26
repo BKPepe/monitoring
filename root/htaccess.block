@@ -16,7 +16,22 @@ ErrorDocument 503 /errors/503.html
     <Files "security.txt">
         Header set Content-Type "text/plain; charset=utf-8"
     </Files>
+    # The portal's lines above set this header for a filter that browsers no
+    # longer have. The unset has to come after them, and here it does.
+    Header unset X-XSS-Protection
 </IfModule>
+# The portal's deploy keeps a list of every file it uploaded, with its hash.
+# It reads the list over FTP, and nobody has to read it over HTTP. The same
+# lines already close it in /status/.htaccess.
+<Files ".ftp-deploy-sync-state.json">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</Files>
 # The deploy creates /errors/ and /.well-known/, and this host lists any
 # directory without an index file ("Index of", with the server's name in the
 # footer). Only the bare directories answer 404 (the branded page): the files

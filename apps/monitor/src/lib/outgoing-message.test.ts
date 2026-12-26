@@ -23,8 +23,9 @@ describe('kindLabel', () => {
     }
   });
 
-  it('údržba není varování, i když má tón varování', () => {
+  it('údržba ani zpráva po tichých hodinách není varování, i když má tón varování', () => {
     expect(kindLabel('alert', key, 'warn', 'maintenance')).toBe('outgoing.kind_alert_maintenance');
+    expect(kindLabel('alert', key, 'warn', 'quiet_hours')).toBe('outgoing.kind_alert_quiet');
   });
 
   it('bez tónu řekne jen to, co je jisté', () => {

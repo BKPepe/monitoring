@@ -124,7 +124,7 @@ export function ApiAgentsPage() {
       icon: Router,
       desc: t(
         'api_agents.desc_openwrt',
-        'Lehký shell agent přímo pro routery OpenWrt/LEDE. Využívá ubus, iwinfo, /proc a podporuje bezpečné Remote Actions (potvrzovací pingy).'
+        'Lehký shell agent přímo pro routery OpenWrt/LEDE. Využívá ubus, iwinfo, /proc a podporuje bezpečné vzdálené akce (potvrzovací pingy).'
       ),
       steps: ['openwrt'],
     },
@@ -154,7 +154,7 @@ export function ApiAgentsPage() {
         'wget -O cpanel_stats.php https://raw.githubusercontent.com/BKPepe/monitoring/main/apps/status/cpanel_stats.php',
       extraNote: t(
         'api_agents.note_cpanel',
-        'URL k souboru s vaším tajným klíčem následně zadejte v detailu monitoru v záložce Nastavení Webu.'
+        'URL k souboru s vaším tajným klíčem pak zadejte v nastavení monitoru, v části Nastavení webu a cPanelu.'
       ),
     },
     {
@@ -184,15 +184,6 @@ export function ApiAgentsPage() {
   // the agent's - with a string '<' on top.
   const hasOutdatedAgent = agents.some((a) => Boolean(a.agentUpdateAvailable));
 
-  // The disabled-updates warning only makes sense for monitors that really
-  // have an agent reporting its auto-update state. It used to say
-  // "disabled" even for an agentless cPanel site (user report).
-  const hasDisabledAutoUpdate = agents.some((a) => {
-    if (!a.details?.agent_version) return false;
-    const au = a.details?.auto_update;
-    return au === 0 || au === '0' || au === false;
-  });
-
   // "All current" only when every agent said its version: an agent that never
   // reported one is not known to be current (it may not run at all).
   const unreported = agents.filter((a) => !a.details?.agent_version).length;
@@ -200,11 +191,8 @@ export function ApiAgentsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={t('api_agents.title', 'API & Agenti')}
-        subtitle={t(
-          'api_agents.subtitle',
-          'Verze agentů, kontrola bezpečnostních aktualizací, HMAC klíče a instalace.'
-        )}
+        title={t('api_agents.title', 'API a agenti')}
+        subtitle={t('api_agents.subtitle', 'Verze agentů, jejich klíče a postup instalace.')}
       />
 
       {/* Quick agent installation by platform */}
@@ -300,21 +288,16 @@ export function ApiAgentsPage() {
         )}
         chip={
           !loading && agents.length > 0 ? (
-            <Pill
-              tone={hasOutdatedAgent ? 'down' : hasDisabledAutoUpdate ? 'warning' : unreported > 0 ? 'neutral' : 'up'}
-              dot
-            >
+            <Pill tone={hasOutdatedAgent ? 'down' : unreported > 0 ? 'neutral' : 'up'} dot>
               {hasOutdatedAgent
                 ? t('api_agents.status_outdated', 'Zjištěna neaktuální verze agenta')
-                : hasDisabledAutoUpdate
-                  ? t('api_agents.status_auto_update_off', 'U některých agentů vypnuty auto-updates')
-                  : unreported > 0
-                    ? t(
-                        'api_agents.status_unreported',
-                        { n: unreported, total: agents.length },
-                        `Verze nehlášena: ${unreported} z ${agents.length}`
-                      )
-                    : t('api_agents.status_all_ok', 'Všichni agenti aktuální, auto-updates OK')}
+                : unreported > 0
+                  ? t(
+                      'api_agents.status_unreported',
+                      { n: unreported, total: agents.length },
+                      `Verze nehlášena: ${unreported} z ${agents.length}`
+                    )
+                  : t('api_agents.status_all_ok', 'Všichni agenti aktuální')}
             </Pill>
           ) : undefined
         }
@@ -324,13 +307,13 @@ export function ApiAgentsPage() {
           agent version is detected", with a badge reading "email alerts on 📧".
           Nothing about it worked: it saved in a shape save_settings rejects with
           400 (the `settings` wrapper was missing), the response was swallowed by
-          an empty .catch(), and no code sends an email about an outdated agent
+          an empty .catch(), and no code sent an email about an outdated agent
           anyway. So the badge claimed the alerts were running, and the toggle
           jumped back on the next page load.
 
-          The system does detect an outdated version and reports it with the badge
-          above - that is what we truly know about agents, and nothing more should
-          be promised here.
+          The system does detect an outdated version. It says so with the badge
+          above, in the findings and in the weekly digest, and nothing more
+          should be promised here.
         */}
 
         <div className="space-y-3">
@@ -359,11 +342,7 @@ export function ApiAgentsPage() {
                   key={a.id}
                   className={cn(
                     'bg-inset space-y-2 rounded-lg border border-l-2 border-border p-3.5 text-xs',
-                    isOutdated
-                      ? 'border-l-down'
-                      : autoUpdateKnown && !autoUpdateEnabled
-                        ? 'border-l-warning'
-                        : 'border-l-transparent'
+                    isOutdated ? 'border-l-down' : 'border-l-transparent'
                   )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -416,15 +395,15 @@ export function ApiAgentsPage() {
                         </span>
                       )}
 
-                      {/* Auto-update status indicator */}
+                      {/* Whether the agent updates itself. Off is a choice, not a
+                          fault: it takes the files from the server unsigned. */}
                       {autoUpdateEnabled ? (
                         <span className="figure text-up border-up/30 bg-card inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-2xs font-semibold">
                           <RefreshCw className="size-3" /> {t('api_agents.auto_update_on', 'Auto-updates: Zapnuto')}
                         </span>
                       ) : autoUpdateKnown ? (
-                        <span className="figure text-warning border-warning/40 bg-card inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-2xs font-semibold">
-                          <AlertTriangle className="size-3" />{' '}
-                          {t('api_agents.auto_update_off', 'Auto-updates: VYPNUTO')}
+                        <span className="figure text-muted-foreground bg-card inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-2xs">
+                          {t('api_agents.auto_update_off', 'Auto-updates: Vypnuto')}
                         </span>
                       ) : null}
                     </div>
@@ -435,7 +414,6 @@ export function ApiAgentsPage() {
                     {t('common.target', 'Cíl')}: <span className="text-foreground">{a.target}</span>
                   </p>
 
-                  {/* Warning message for outdated version or disabled auto-updates */}
                   {isOutdated && (
                     <div className="p-2.5 rounded-lg bg-down/10 border border-down/40 text-down text-xs flex items-center gap-2">
                       <AlertTriangle className="size-4 text-down shrink-0" />
@@ -444,28 +422,14 @@ export function ApiAgentsPage() {
                         {t(
                           'api_agents.outdated_warning_desc',
                           { version, latest: latestVersion ?? '' },
-                          `Používá verzi v${version}, na serveru je připravená v${latestVersion}. Agent se aktualizuje sám, pokud má AUTO_UPDATE="1"; jinak stáhněte novou verzi ručně.`
-                        )}
-                      </span>
-                    </div>
-                  )}
-
-                  {autoUpdateKnown && !autoUpdateEnabled && (
-                    <div className="p-2.5 rounded-lg bg-warning/10 border border-warning/30 text-warning text-2xs flex items-center gap-2">
-                      <AlertTriangle className="size-3.5 text-warning shrink-0" />
-                      <span>
-                        <strong>
-                          {t('api_agents.auto_update_disabled_title', 'Automatické aktualizace jsou vypnuty:')}
-                        </strong>{' '}
-                        {t(
-                          'api_agents.auto_update_disabled_desc',
-                          'Doporučujeme v konfiguraci agenta (`agent.cfg` nebo `agent_openwrt.cfg`) nastavit'
+                          `Běží verze v${version}, na serveru je připravená v${latestVersion}.`
                         )}{' '}
-                        <code>AUTO_UPDATE="1"</code>
-                        {t(
-                          'api_agents.auto_update_disabled_desc_suffix',
-                          ', aby se bezpečnostní záplaty a opravy instalovaly automaticky bez nutnosti ručního zásahu.'
-                        )}
+                        {autoUpdateEnabled
+                          ? t(
+                              'api_agents.outdated_updates_itself',
+                              'Agent se má aktualizovat sám. Když tu stará verze zůstane do druhého dne, stáhněte novou ručně.'
+                            )
+                          : t('api_agents.outdated_download', 'Novou verzi stáhněte ručně.')}
                       </span>
                     </div>
                   )}
@@ -499,7 +463,7 @@ export function ApiAgentsPage() {
           <p className="text-muted-foreground text-xs leading-relaxed">
             {t(
               'api_agents.auth_desc',
-              'Každé hlášení agenta ověřuje jeho klíč a vzdálené akce se podepisují HMAC-SHA256. Zastaralou verzi agenta ukazuje tato stránka u jeho verze; incident, e-mail ani SMS se kvůli ní ani kvůli neúspěšné vzdálené akci neposílají.'
+              'Každé hlášení agenta ověřuje jeho klíč a vzdálené akce se podepisují HMAC-SHA256. Zastaralou verzi agenta ukazuje tato stránka a týdenní souhrn. Incident, SMS ani samostatný e-mail kvůli ní nevznikne, stejně jako kvůli neúspěšné akci, kterou poslal správce. Když nepomůže restart, který monitoring spustil sám, správci zprávu dostanou.'
             )}
           </p>
         </Panel>

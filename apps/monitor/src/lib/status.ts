@@ -8,6 +8,7 @@ import {
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
+import type { ApiMonitor } from '@/api/app-api';
 
 /**
  * The one status vocabulary (C-11), twin of PHP `bk_status_label()`.
@@ -109,3 +110,19 @@ export function statusLabel(key: StatusKey, t: TranslateFn): string {
 export function statusFilterParam(key: StatusKey): string {
   return key.startsWith('unknown_') ? 'unknown' : key;
 }
+
+/**
+ * Order the fleet is read in: what is broken first, what is fine last. The
+ * table used to be in API order, so a dead service could sit below thirty
+ * green rows and only the Offline tab brought it up - which then hid the
+ * warnings. Children of an agent are placed by nestUnderAgents afterwards,
+ * so this only moves the parents.
+ */
+export const STATUS_RANK: Record<ApiMonitor['status'], number> = {
+  down: 0,
+  unknown: 1,
+  warning: 2,
+  maintenance: 3,
+  paused: 4,
+  up: 5,
+};

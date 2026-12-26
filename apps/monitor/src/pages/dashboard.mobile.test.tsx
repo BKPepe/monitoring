@@ -62,6 +62,7 @@ beforeAll(async () => {
     import('@/components/findings-list'),
     import('@/components/uptime-heatmap'),
     import('./dashboard-traffic'),
+    import('./dashboard-panels'),
   ]);
 }, 30_000);
 
@@ -101,7 +102,7 @@ afterEach(() => {
 function renderWithShell(node: ReactNode) {
   return render(
     <LanguageProvider>
-      <MemoryRouter>{node}</MemoryRouter>
+      <MemoryRouter initialEntries={['/?view=panels']}>{node}</MemoryRouter>
     </LanguageProvider>
   );
 }
@@ -142,8 +143,8 @@ describe('Dashboard na telefonu (W1-D3)', () => {
 });
 
 describe('Navigace na telefonu (W1-D3)', () => {
-  it('postranní menu má položku Odchozí zprávy', () => {
-    renderWithShell(<Sidebar collapsed={false} onToggle={() => {}} />);
+  it('postranní menu správce má položku Odchozí zprávy', () => {
+    renderWithShell(<Sidebar collapsed={false} onToggle={() => {}} isAdmin />);
     const link = screen.getByRole('link', { name: /Odchozí zprávy/ });
     expect(link.getAttribute('href')).toBe('/outgoing-messages');
   });

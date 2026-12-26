@@ -6,14 +6,15 @@ import { useLanguage } from '@/context/language-context';
 import { useTheme } from '@/lib/use-theme';
 import { cn } from '@/lib/utils';
 import { applyAccent } from '@/lib/accent-color';
+import { BRAND_ICON } from '@/lib/brand';
 import { ADMIN_NAV, PRIMARY_NAV, type NavItem } from './nav-config';
 import { attentionCount, type FindingCounts } from './use-shell-counts';
 
 /**
  * The NetPulse sidebar: the brand block, the pages with lucide icons and
- * their counts, the administration group, the owner's own links, and at the
- * foot the server status card, the theme and language switches and the
- * collapse arrow.
+ * their counts, the administration group for those who can open it, the
+ * owner's own links, and at the foot the server status card, the theme and
+ * language switches and the collapse arrow.
  *
  * Collapsed it is a 64 px rail of icons: every item keeps its name as a
  * tooltip and as its accessible name, and a count shrinks to a dot on the
@@ -22,6 +23,7 @@ import { attentionCount, type FindingCounts } from './use-shell-counts';
 export function Sidebar({
   collapsed,
   onToggle,
+  isAdmin,
   incidentCount = null,
   findings = null,
   statusCard,
@@ -30,6 +32,8 @@ export function Sidebar({
 }: {
   collapsed: boolean;
   onToggle: () => void;
+  /** Anybody else would only read on those pages that they are not for them. */
+  isAdmin: boolean;
   /** Open incident records; null = not known yet (no badge). */
   incidentCount?: number | null;
   /** The findings summary; the Upozornění badge counts critical + warning. */
@@ -144,10 +148,7 @@ export function Sidebar({
       )}
     >
       <div className={cn('flex h-16 shrink-0 items-center gap-2.5', collapsed ? 'justify-center px-2' : 'px-4')}>
-        {/* The real Blood Kings mark (crown with a sword) instead of a generic crown. */}
-        <span className="bg-inset grid size-9 shrink-0 place-items-center rounded-xl border border-border">
-          <img src="/status/assets/bk-mark.svg" alt="" aria-hidden="true" className="size-6 object-contain" />
-        </span>
+        <img src={BRAND_ICON} alt="" aria-hidden="true" className="size-9 shrink-0" />
         {!collapsed && (
           <div className="min-w-0 leading-tight">
             <p className="truncate text-sm font-semibold">Blood Kings</p>
@@ -160,10 +161,15 @@ export function Sidebar({
         className={cn('flex-1 overflow-y-auto py-2', collapsed ? 'px-2' : 'px-3')}
         aria-label={t('sidebar.main_nav_aria', 'Hlavní navigace')}
       >
+        {!collapsed && <p className="micro-label px-3 pb-1.5">{t('sidebar.main_group', 'Monitoring')}</p>}
         {renderGroup(PRIMARY_NAV)}
-        <div className="my-3 border-t border-sidebar-border" />
-        {!collapsed && <p className="micro-label px-3 pb-1.5">{t('sidebar.admin_group', 'Správa')}</p>}
-        {renderGroup(ADMIN_NAV)}
+        {isAdmin && (
+          <>
+            <div className="my-3 border-t border-sidebar-border" />
+            {!collapsed && <p className="micro-label px-3 pb-1.5">{t('sidebar.admin_group', 'Správa')}</p>}
+            {renderGroup(ADMIN_NAV)}
+          </>
+        )}
         {customLinks.length > 0 && (
           <>
             <div className="my-3 border-t border-sidebar-border" />

@@ -75,13 +75,30 @@ describe('kontrola sestaveného webu proti CSP', () => {
     expect(pageCspProblems(withHash)).toEqual([]);
   });
 
-  it('skript se src a datový blok JSON hash nepotřebují, script-src chybí = platí default-src', () => {
-    const html = PAGE(
-      "default-src 'none'",
-      '<script type="module" src="/_astro/a.js"></script><script type="application/ld+json">{"a":1}</script>'
-    );
+  it('datový blok JSON hash nepotřebuje, script-src chybí = platí default-src', () => {
+    const html = PAGE("default-src 'none'", '<script type="application/ld+json">{"a":1}</script>');
     expect(pageCspProblems(html)).toEqual([]);
     expect(pageCspProblems(PAGE("default-src 'none'", '<script>x()</script>'))).toHaveLength(1);
+  });
+
+  // A refused file leaves the page looking fine, only the console says so.
+  it('soubor se skriptem musí CSP pustit: vlastní přes self, cizí jménem', () => {
+    const own = '<script type="module" src="/_astro/a.js"></script>';
+    const outside = '<script type="module" src="https://static.example.com/beacon.js"></script>';
+    const refused = (sources: string, body: string) =>
+      pageCspProblems(PAGE(`default-src 'none'; script-src ${sources}`, body));
+    expect(refused("'self'", own)).toEqual([]);
+    expect(refused("'self'", outside)).toEqual([
+      '<script src="https://static.example.com/beacon.js"> is not allowed by the CSP',
+    ]);
+    expect(refused('https://static.example.com/beacon.js', outside)).toEqual([]);
+    expect(refused('https://static.example.com', outside)).toEqual([]);
+    expect(refused('https://static.example.com/other.js', outside)).toHaveLength(1);
+    // Astro drops its own 'self' as soon as the config names a source.
+    expect(refused('https://static.example.com/beacon.js', own)).toEqual([
+      '<script src="/_astro/a.js"> is not allowed by the CSP',
+    ]);
+    expect(pageCspProblems(PAGE("default-src 'none'", own))).toHaveLength(1);
   });
 
   it('inline <style> bez hashe ve style-src je chyba', () => {

@@ -71,3 +71,34 @@ describe('Datová vrstva: jedno schéma URL bez záloh na Go', () => {
     expect(urls()).toEqual(['/jinde/api.php?action=session', '/jinde/api.php?action=logout']);
   });
 });
+
+describe('Veřejný odběr', () => {
+  it.each(['public_subscribe', 'public_subscribe_confirm', 'public_unsubscribe'] as const)(
+    'odmítne HTML místo potvrzení akce %s',
+    async (action) => {
+      stubFetch(new Response('<p>Maintenance</p>', { status: 200 }));
+      await expect(
+        appApi.publicSubscription(
+          action,
+          action === 'public_subscribe' ? { email: 'test@example.invalid', lang: 'cs' } : { token: 'test' }
+        )
+      ).rejects.toThrow();
+    }
+  );
+
+  it.each([null, {}, { success: false }, { success: 'true' }, { success: true, error: 'failed' }])(
+    'vyžaduje výslovný úspěch bez chyby (%j)',
+    async (body) => {
+      stubFetch(json(body));
+      await expect(appApi.publicSubscription('public_unsubscribe', { token: 'test' })).rejects.toThrow();
+    }
+  );
+
+  it('respektuje cestu API a přijme potvrzený odběr', async () => {
+    vi.stubEnv('VITE_STATUS_API', '/jinde');
+    const { appApi: api } = await import('./app-api');
+    const urls = stubFetch(json({ success: true }));
+    await api.publicSubscription('public_subscribe', { email: 'test@example.invalid', lang: 'cs' });
+    expect(urls()).toEqual(['/jinde/api.php?action=public_subscribe']);
+  });
+});

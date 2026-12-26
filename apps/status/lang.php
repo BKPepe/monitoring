@@ -10,8 +10,17 @@ $bk_lang = 'cs';
 
 if (isset($_GET['lang']) && in_array($_GET['lang'], $bk_supported_langs, true)) {
     $bk_lang = $_GET['lang'];
-    if (!headers_sent()) {
-        setcookie('bk_lang', $bk_lang, time() + 60 * 60 * 24 * 365, '/');
+    // The app names its language in most calls, so this cookie went to every
+    // visitor. Czech is the default and needs none. It is set for another
+    // language, or to change one saved before.
+    $bk_lang_saved = $_COOKIE['bk_lang'] ?? null;
+    if (!headers_sent() && $bk_lang_saved !== $bk_lang && ($bk_lang_saved !== null || $bk_lang !== 'cs')) {
+        setcookie('bk_lang', $bk_lang, [
+            'expires' => time() + 60 * 60 * 24 * 365,
+            'path' => '/',
+            'secure' => (bool)ini_get('session.cookie_secure'),
+            'samesite' => 'Lax',
+        ]);
     }
     if (session_status() === PHP_SESSION_ACTIVE) {
         $_SESSION['bk_lang'] = $bk_lang;

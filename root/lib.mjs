@@ -192,6 +192,13 @@ export function publicStatusPageUrls(answer) {
   return urls;
 }
 
+/**
+ * The pages of the portal at the root. They are files of its own repository
+ * (BKPepe/bloodkings), so a new one there has to be added here to get into the
+ * sitemap. /snimky/ stays out, it asks search engines not to list it.
+ */
+export const PORTAL_PAGES = ['/', '/branding/', '/soukromi/'];
+
 /** @param {string} s */
 function xmlEscape(s) {
   return s

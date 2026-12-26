@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import type { ApiMonitor } from '@/api/app-api';
+import { setCsrfToken, type ApiMonitor } from '@/api/app-api';
 import { LanguageProvider } from '@/context/language-context';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { AskDialog } from '@/components/ask-dialog';
 import { MonitorEditDialog, type MonitorEditTab } from './monitor-edit-dialog';
 
 /**
@@ -60,7 +61,12 @@ function stubApi(newId = 7) {
   return saves;
 }
 
-function renderDialog(props: { monitor: ApiMonitor | null; monitors?: ApiMonitor[]; tab?: MonitorEditTab }) {
+function renderDialog(props: {
+  monitor: ApiMonitor | null;
+  monitors?: ApiMonitor[];
+  tab?: MonitorEditTab;
+  isAdmin?: boolean;
+}) {
   const calls = { close: vi.fn(), changed: vi.fn(), archived: vi.fn(), tab: vi.fn() };
   function Harness() {
     // The page holds the tab; the harness does the same.
@@ -70,7 +76,7 @@ function renderDialog(props: { monitor: ApiMonitor | null; monitors?: ApiMonitor
         monitor={props.monitor}
         monitors={props.monitors ?? (props.monitor ? [props.monitor] : [])}
         presets={[{ id: 3, name: 'Hlasové servery', serviceType: null }]}
-        isAdmin
+        isAdmin={props.isAdmin ?? true}
         tab={tab}
         onTabChange={(next) => {
           calls.tab(next);
@@ -87,6 +93,7 @@ function renderDialog(props: { monitor: ApiMonitor | null; monitors?: ApiMonitor
       <TooltipProvider>
         <MemoryRouter>
           <Harness />
+          <AskDialog />
         </MemoryRouter>
       </TooltipProvider>
     </LanguageProvider>
@@ -117,8 +124,6 @@ afterEach(() => {
 describe('Editor monitoru: okno údržby (R218)', () => {
   it('obrácené okno neuloží a řekne proč', async () => {
     const saves = stubApi();
-    const alertMock = vi.fn();
-    vi.stubGlobal('alert', alertMock);
     renderDialog({
       monitor: monitor({
         maintenance: true,
@@ -127,7 +132,7 @@ describe('Editor monitoru: okno údržby (R218)', () => {
       }),
     });
     save();
-    await waitFor(() => expect(alertMock).toHaveBeenCalledWith('Konec údržby musí být později než začátek.'));
+    expect(await screen.findByRole('alertdialog', { name: 'Konec údržby musí být později než začátek.' })).toBeTruthy();
     expect(saves).toEqual([]);
   });
 });
@@ -206,7 +211,7 @@ describe('Editor monitoru: úprava', () => {
     const saves = stubApi();
     renderDialog({ monitor: monitor({ enabledMetrics: ['health_score'] }), tab: 'metrics' });
     fireEvent.click(screen.getByRole('checkbox', { name: /Licence a verze serveru/ }));
-    fireEvent.click(screen.getByRole('checkbox', { name: /Health Score/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Skóre zdraví/ }));
 
     save();
     await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
@@ -285,14 +290,11 @@ describe('Editor monitoru: nový monitor', () => {
 
   it('bez názvu nic neodešle', async () => {
     const saves = stubApi();
-    const alerts: string[] = [];
-    vi.stubGlobal('alert', (message: string) => alerts.push(message));
     renderDialog({ monitor: monitor({ name: '' }) });
 
     // The submit event itself: the browser's `required` check would stop a click first.
     fireEvent.submit(document.getElementById('monitor-settings-form') as HTMLFormElement);
-    await waitFor(() => expect(alerts).toHaveLength(1), SAVE_WAIT);
-    expect(alerts[0]).toBe('Zadejte název a cílovou adresu monitoru.');
+    await screen.findByRole('alertdialog', { name: 'Zadejte název a cílovou adresu monitoru.' }, SAVE_WAIT);
     expect(saves).toHaveLength(0);
   });
 
@@ -302,5 +304,270 @@ describe('Editor monitoru: nový monitor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Zrušit' }));
     expect(calls.close).toHaveBeenCalledTimes(1);
     expect(saves).toHaveLength(0);
+  });
+});
+
+describe('Editor monitoru: co nejde vrátit, na to se zeptá', () => {
+  beforeEach(() => setCsrfToken('token'));
+  afterEach(() => setCsrfToken(null));
+
+  const posts = () => {
+    const sent: [string, unknown][] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const action = /action=(\w+)/.exec(String(input))?.[1] ?? '';
+        if (init?.method === 'POST') sent.push([action, JSON.parse(String(init.body))]);
+        return Promise.resolve(json({ success: true, incidentsClosed: 0 }));
+      })
+    );
+    return sent;
+  };
+  const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  const asked = (name: string) => screen.findByRole('alertdialog', { name }, SAVE_WAIT);
+
+  it('smaže monitor až po potvrzení, a Zrušit nechá úpravu otevřenou', async () => {
+    const sent = posts();
+    const calls = renderDialog({ monitor: monitor({}) });
+    press('Smazat monitor');
+    await asked('Opravdu smazat tento monitor včetně celé jeho historie měření?');
+    press('Zrušit');
+    await screen.findByText('Úprava monitoru #6');
+    expect(sent).toEqual([]);
+    expect(calls.close).not.toHaveBeenCalled();
+    press('Smazat monitor');
+    await asked('Opravdu smazat tento monitor včetně celé jeho historie měření?');
+    press('Smazat monitor');
+    await waitFor(() => expect(calls.close).toHaveBeenCalledTimes(1), SAVE_WAIT);
+    expect(sent).toEqual([['delete_monitor', { id: 6 }]]);
+  });
+
+  it('historii smaže, až když je opsané jméno, a řekne, že je pryč', async () => {
+    const sent = posts();
+    const calls = renderDialog({ monitor: monitor({}) });
+    press('Smazat historii měření');
+    await asked('Smazat historii měření');
+    expect((screen.getByRole('button', { name: 'Smazat historii měření' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Přesný název monitoru'), { target: { value: 'TS' } });
+    press('Smazat historii měření');
+    await asked('Historie smazána.');
+    expect(sent).toEqual([['clear_monitor_history', { monitor_id: 6, confirm_name: 'TS' }]]);
+    expect(calls.changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('archivuje po potvrzení', async () => {
+    const sent = posts();
+    const calls = renderDialog({ monitor: monitor({}) });
+    press('Archivovat');
+    await asked('Archivovat tento monitor?');
+    press('Archivovat');
+    await waitFor(() => expect(calls.archived).toHaveBeenCalledTimes(1), SAVE_WAIT);
+    expect(sent).toEqual([['archive_monitor', { id: 6 }]]);
+  });
+});
+
+describe('Editor monitoru: každé pole má jméno', () => {
+  // The labels stood above their fields and belonged to none of them: a click
+  // did nothing and a screen reader announced only the placeholder.
+  const nameless = () => ({
+    labels: [...document.querySelectorAll('label')].filter((l) => !l.control).map((l) => l.textContent),
+    fields: [...document.querySelectorAll<HTMLInputElement>('input, select, textarea')]
+      .filter((f) => f.type !== 'hidden' && !f.labels?.length && !f.getAttribute('aria-label'))
+      .map((f) => f.outerHTML.slice(0, 120)),
+  });
+
+  it.each(['web', 'port', 'minecraft', 'teamspeak', 'openwrt', 'vps', 'discord', 'heartbeat'])('typ %s', (type) => {
+    stubApi();
+    const tabs: MonitorEditTab[] = ['general', 'metrics', 'alerts', 'advanced'];
+    let fields = 0;
+    for (const tab of tabs) {
+      renderDialog({ monitor: monitor({ type, maintenance: true, category: 'Nová' }), tab });
+      expect({ tab, ...nameless() }).toEqual({ tab, labels: [], fields: [] });
+      fields += document.querySelectorAll('input, select, textarea').length;
+      cleanup();
+    }
+    expect(fields).toBeGreaterThan(10);
+  });
+
+  it('vybraný typ je poznat i bez barvy', () => {
+    stubApi();
+    renderDialog({ monitor: monitor({ type: 'web' }) });
+    const types = within(screen.getByRole('group', { name: 'Typ monitoringu / služby' }));
+    const pressed = types.getAllByRole('button', { pressed: true });
+    expect(pressed.map((b) => b.textContent)).toEqual([expect.stringContaining('Web (HTTP/S)')]);
+  });
+});
+
+const askedFor = (action: string) =>
+  vi
+    .mocked(fetch)
+    .mock.calls.map(([url]) => String(url))
+    .filter((url) => url.includes(action));
+
+describe('Editor monitoru: služby na serveru', () => {
+  const heading = () => screen.queryByRole('heading', { name: 'Služby na serveru' });
+
+  it.each([
+    ['server', { type: 'vps' }, true],
+    ['TeamSpeak s vlastním agentem', { type: 'teamspeak', agentLastSeen: 1_780_000_000 }, true],
+    // Its device may have an agent. The section shows once that agent offers something.
+    ['web bez agenta', { type: 'web', agentLastSeen: null }, false],
+  ])('%s se zeptá na služby svého serveru', (_label, extra, shown) => {
+    stubApi();
+    const edited = monitor(extra);
+    renderDialog({ monitor: edited, tab: 'advanced' });
+    expect(askedFor('service_restart')).toEqual([
+      expect.stringMatching(`action=service_restart&monitor_id=${edited.id}$`),
+    ]);
+    expect(heading() !== null).toBe(shown);
+  });
+
+  it.each([
+    ['router', { monitor: monitor({ type: 'openwrt' }) }],
+    ['nový monitor', { monitor: null }],
+    ['účet bez role administrátora', { monitor: monitor({ type: 'vps' }), isAdmin: false }],
+  ])('%s je nenabízí', (_label, props) => {
+    stubApi();
+    renderDialog({ ...props, tab: 'advanced' });
+    expect([heading(), askedFor('service_restart')]).toEqual([null, []]);
+  });
+});
+
+describe('Editor monitoru: upozornění na zpomalení', () => {
+  const limit = () => screen.queryByRole('group', { name: 'Upozornit na zpomalení' });
+
+  it.each(['web', 'port', 'dns', 'teamspeak', 'minecraft', 'discord', 'openwrt'])('%s ho nabízí', (type) => {
+    stubApi();
+    renderDialog({ monitor: monitor({ type }), tab: 'alerts' });
+    // Whose response it is goes without saying everywhere but at a router.
+    expect(limit()?.textContent?.includes('U routeru jde o odezvu jeho připojení (WAN)')).toBe(type === 'openwrt');
+  });
+
+  it.each(['agent_service', 'heartbeat'])('%s odezvu neměří, tak ho nenabízí', (type) => {
+    stubApi();
+    renderDialog({ monitor: monitor({ type }), tab: 'alerts' });
+    expect(limit()).toBeNull();
+  });
+
+  it('server ho nenabízí a dřív uložený limit uložením zmizí', async () => {
+    const saves = stubApi();
+    renderDialog({ monitor: monitor({ type: 'vps', latencyThresholdMs: 250 }), tab: 'alerts' });
+    expect(limit()).toBeNull();
+
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    expect(saves[0]).toMatchObject({ type: 'vps', latency_threshold_ms: null });
+  });
+});
+
+describe('Editor monitoru: sledované procesy', () => {
+  // Only a server's own report decides its state. TeamSpeak is checked from
+  // outside, and a process missing there is a finding, never an outage.
+  it.each([
+    ['vps', 'monitor bude označen jako DOWN'],
+    ['teamspeak', 'monitor kvůli tomu DOWN nebude a zpráva nepřijde'],
+  ])('%s řekne, co se stane, když proces nepoběží', (type, says) => {
+    stubApi();
+    renderDialog({ monitor: monitor({ type }), tab: 'advanced' });
+    const field = screen.getByLabelText('Sledované procesy (čárkou oddělené)');
+    expect(field.parentElement?.textContent).toContain(says);
+  });
+});
+
+describe('Editor monitoru: automatický restart WAN', () => {
+  const box = () => screen.queryByRole<HTMLInputElement>('checkbox', { name: /restartovat ji automaticky/ });
+  const router = (extra: Partial<ApiMonitor>) =>
+    monitor({ type: 'openwrt', target: '', remoteActionsEnabled: true, allowedActions: ['restart_wan'], ...extra });
+
+  it('nabízí se jen s povolenou akcí Restartovat WAN', () => {
+    stubApi();
+    renderDialog({ monitor: router({ allowedActions: ['renew_dhcp'] }), tab: 'advanced' });
+    expect(box()).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Restartovat WAN/ }));
+    expect(box()?.checked).toBe(false);
+    fireEvent.click(screen.getByRole('checkbox', { name: /vzdálené akce/ }));
+    expect(box()).toBeNull();
+  });
+
+  it.each([
+    ['vypnutý se zapne', false, 1],
+    ['zapnutý se vypne', true, 0],
+  ])('%s', async (_label, stored, sent) => {
+    const saves = stubApi();
+    renderDialog({ monitor: router({ restartWan: stored }), tab: 'advanced' });
+    expect(box()?.checked).toBe(stored);
+    fireEvent.click(box() as HTMLInputElement);
+
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    expect(saves[0]).toMatchObject({ allowed_actions: ['restart_wan'], restart_wan: sent });
+  });
+
+  it('starší server, který ho nezná, ho ani nedostane', async () => {
+    const saves = stubApi();
+    renderDialog({ monitor: router({}), tab: 'advanced' });
+    expect(box()?.checked).toBe(false);
+
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    expect('restart_wan' in saves[0]).toBe(false);
+  });
+});
+
+describe('Editor monitoru: ověřování certifikátu', () => {
+  const box = () => screen.queryByRole<HTMLInputElement>('checkbox', { name: 'Ověřovat certifikát' });
+
+  it('je jen u webu', () => {
+    stubApi();
+    renderDialog({ monitor: monitor({ type: 'port' }), tab: 'advanced' });
+    expect(box()).toBeNull();
+  });
+
+  it.each([
+    ['zapnuté se vypne', true, 0],
+    ['vypnuté se zapne', false, 1],
+  ])('%s', async (_label, stored, sent) => {
+    const saves = stubApi();
+    renderDialog({ monitor: monitor({ type: 'web', certCheck: stored }), tab: 'advanced' });
+    expect(box()?.checked).toBe(stored);
+    fireEvent.click(box() as HTMLInputElement);
+
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    expect(saves[0]).toMatchObject({ type: 'web', cert_check: sent });
+  });
+
+  it('dokud na něj nikdo neklikne, neznámá hodnota se neposílá', async () => {
+    const saves = stubApi();
+    renderDialog({ monitor: monitor({ type: 'web' }), tab: 'advanced' });
+    expect(box()?.checked).toBe(true);
+
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    expect('cert_check' in saves[0]).toBe(false);
+  });
+});
+
+describe('Editor monitoru: panel hostingu', () => {
+  const asked = () => askedFor('hosting_link');
+
+  it.each(['vps', 'teamspeak', 'minecraft', 'port'])('typ %s se zeptá na panel svého zařízení', (type) => {
+    stubApi();
+    renderDialog({ monitor: monitor({ type }), tab: 'advanced' });
+    expect(screen.getByRole('heading', { name: 'Panel hostingu' })).toBeTruthy();
+    expect(asked()).toEqual([expect.stringMatching(/action=hosting_link&asset_id=42$/)]);
+  });
+
+  it.each([
+    ['router', { monitor: monitor({ type: 'openwrt' }) }],
+    ['web', { monitor: monitor({ type: 'web' }) }],
+    ['nový monitor, který ještě zařízení nemá', { monitor: null }],
+    ['monitor bez zařízení', { monitor: monitor({ type: 'vps', assetId: null }) }],
+    ['účet bez role administrátora', { monitor: monitor({ type: 'vps' }), isAdmin: false }],
+  ])('%s ho nenabízí', (_label, props) => {
+    stubApi();
+    renderDialog({ ...props, tab: 'advanced' });
+    expect(screen.queryByRole('heading', { name: 'Panel hostingu' })).toBeNull();
+    expect(asked()).toEqual([]);
   });
 });

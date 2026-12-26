@@ -45,14 +45,23 @@ if ($action === 'get_monitors') {
         $monitors = $stmt->fetchAll(PDO::FETCH_ASSOC);
         echo json_encode(['monitors' => $monitors]);
     } catch (PDOException $e) {
+        // The database's own words name its tables and its account. They go to
+        // the log, not to a node.
+        error_log('[node_api] get_monitors: ' . $e->getMessage());
         http_response_code(500);
-        echo json_encode(['error' => 'Chyba databáze při načítání monitorů: ' . $e->getMessage()]);
+        echo json_encode(['error' => 'Chyba databáze při načítání monitorů.']);
     }
     exit;
 }
 
 // --- ACTION: store measurement results from a node ---
 if ($action === 'post_results') {
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        http_response_code(405);
+        header('Allow: POST');
+        echo json_encode(['error' => 'Výsledky přijímá jen metoda POST.']);
+        exit;
+    }
     $input = file_get_contents('php://input');
     $data = json_decode($input, true);
     
@@ -81,7 +90,6 @@ if ($action === 'post_results') {
             curl_setopt($ch, CURLOPT_TIMEOUT, 2);
             curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0');
             $res = curl_exec($ch);
-            curl_close($ch);
             
             if ($res) {
                 $geo = json_decode($res, true);

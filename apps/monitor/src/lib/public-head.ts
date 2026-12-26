@@ -2,34 +2,50 @@
  * The head of the public status page, the one page of the app meant for search
  * engines (owner decision 2026-09-22, W1-G4).
  *
- * public.html ships the static head (title, description, canonical, og:url),
- * which is what a crawler without JavaScript sees. The page then refines two
- * things a static file cannot know: a custom status page (?page=slug) is its
- * own canonical URL, and a running outage leads the tab title.
+ * public.html ships the static head, which is what a crawler without
+ * JavaScript sees. A build for one known address (scripts/public-head.ts) puts
+ * its name and canonical URL there. The published package cannot know the
+ * address it will run on, so there the page fills them in from where it is
+ * open and from the settings. Naming bloodkings.eu in every copy sent search
+ * engines from other people's status pages to ours.
  */
 
-/** The address search engines should list; ?lang= and other params fold into it. */
-export const PUBLIC_CANONICAL_URL = 'https://bloodkings.eu/app/public';
+/** The path every installation serves the public page under. */
+const PUBLIC_PATH = '/app/public';
 
 /**
- * The canonical URL of the page being shown. A custom status page keeps its
- * slug, since it lists other monitors than the main page (the root sitemap
- * lists it under exactly this URL, see root/lib.mjs). Anything else - ?lang=en,
- * tracking params - folds into the main address.
+ * Points the canonical link and og:url at the page shown.
+ *
+ * A custom status page keeps its slug, since it lists other monitors than the
+ * main page (the root sitemap lists it under exactly this URL, see
+ * root/lib.mjs). Anything else - ?lang=en, tracking params - folds into the
+ * main address.
+ *
+ * React would add a second <link rel="canonical"> next to a static one, and two
+ * canonicals that disagree make search engines ignore both - so the existing
+ * tags are updated in place. Opened from inside the app (index.html, noindex)
+ * the page needs no canonical, and none is added.
  */
-export function publicCanonicalUrl(slug: string | null): string {
-  return slug ? `${PUBLIC_CANONICAL_URL}?page=${encodeURIComponent(slug)}` : PUBLIC_CANONICAL_URL;
+export function syncPublicCanonical(doc: Document, slug: string | null): void {
+  let link = doc.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+  if (!link) {
+    if (doc.querySelector('meta[name="robots"]')) return;
+    link = doc.createElement('link');
+    link.rel = 'canonical';
+    link.href = doc.location.origin + PUBLIC_PATH;
+    doc.head.append(link);
+  }
+  const url = new URL(link.href);
+  url.search = slug ? `page=${encodeURIComponent(slug)}` : '';
+  link.href = url.href;
+  doc.querySelector('meta[property="og:url"]')?.setAttribute('content', url.href);
 }
 
 /**
- * Points the static canonical and og:url of public.html at the page shown.
- * React would add a second <link rel="canonical"> next to the static one, and
- * two canonicals that disagree make search engines ignore both - so the
- * existing tags are updated in place. Served from index.html (the page opened
- * from inside the app) there is no canonical to update, and none is added.
+ * The tab title: the page, then whose it is. The static head names the site
+ * when the build knew it, otherwise it is the title from the settings.
  */
-export function syncPublicCanonical(doc: Pick<Document, 'querySelector'>, slug: string | null): void {
-  const url = publicCanonicalUrl(slug);
-  doc.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.setAttribute('href', url);
-  doc.querySelector<HTMLMetaElement>('meta[property="og:url"]')?.setAttribute('content', url);
+export function publicDocTitle(doc: Document, page: string, siteTitle: string | undefined): string {
+  const site = doc.querySelector<HTMLMetaElement>('meta[property="og:site_name"]')?.content || siteTitle;
+  return site ? `${page} | ${site}` : page;
 }

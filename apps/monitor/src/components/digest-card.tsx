@@ -5,6 +5,7 @@ import { IconTile } from '@/components/ui/icon-tile';
 import { Panel } from '@/components/ui/panel';
 import { useLanguage } from '@/context/language-context';
 import { cn } from '@/lib/utils';
+import { apiBody } from '@/api/app-api';
 
 type Period = 'weekly' | 'monthly';
 
@@ -30,7 +31,7 @@ export function DigestCard() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ period }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       setResult({
         ok: res.ok && !!data.success,
         msg: data.message || data.error || t('settings.digest_unknown_result', 'Neznámý výsledek.'),
@@ -56,20 +57,20 @@ export function DigestCard() {
       title: t('settings.weekly_digest_title', 'Týdenní souhrn'),
       desc: t(
         'settings.weekly_digest_desc',
-        'Souhrnný e-mail se statistikami SLA, incidenty a průměrnou latencí za posledních 7 dnů.'
+        'Souhrnný e-mail se statistikami SLA, incidenty a průměrnou latencí za posledních 7 dnů, s aktualizacemi, které na zařízeních čekají, a s opravami, které monitoring udělal sám.'
       ),
-      send: t('settings.send_weekly_digest', 'Odeslat Týdenní Digest'),
+      send: t('settings.send_weekly_digest', 'Odeslat týdenní souhrn'),
       preview: '/status/api.php?action=digest_preview&period=weekly',
     },
     {
       period: 'monthly',
       icon: BarChart3,
-      title: t('settings.monthly_digest_title', 'Měsíční Souhrn (Monthly Digest)'),
+      title: t('settings.monthly_digest_title', 'Měsíční souhrn'),
       desc: t(
         'settings.monthly_digest_desc',
         'Kompletní měsíční auditní zpráva pro vedení se všemi výpadky, MTTR a plněním SLA.'
       ),
-      send: t('settings.send_monthly_digest', 'Odeslat Měsíční Digest'),
+      send: t('settings.send_monthly_digest', 'Odeslat měsíční souhrn'),
       preview: '/status/api.php?action=digest_preview&period=monthly',
     },
   ];
@@ -80,7 +81,7 @@ export function DigestCard() {
       title={t('settings.digest_title', 'Týdenní a měsíční souhrn')}
       hint={t(
         'settings.digest_desc',
-        'Digest se odesílá automaticky cronem (vždy v pondělí / 1. den v měsíci). Zde můžete odeslat ruční e-mailový digest všem administrátorům.'
+        'Souhrn posílá cron sám, týdenní vždy v pondělí a měsíční 1. den v měsíci. Tady ho můžete poslat ručně všem administrátorům.'
       )}
       className="print:hidden"
       bodyClassName="space-y-4"

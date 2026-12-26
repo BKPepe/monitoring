@@ -9,6 +9,10 @@
  * and stay a dash until a real answer arrives.
  */
 import { AGENTS_SOURCE_URL, GITHUB_REPO_URL } from '../config';
+import { ANALYTICS_TOKEN } from '../lib/site-facts.js';
+
+// What the site may say about third parties depends on the visit counter.
+const COUNTER = ANALYTICS_TOKEN !== '';
 
 export const en = {
   lang: 'en',
@@ -16,9 +20,9 @@ export const en = {
   ogLocale: 'en_US',
 
   layout: {
-    defaultTitle: 'Blood Kings Monitoring | Self-hosted monitoring for websites, servers and routers',
+    defaultTitle: 'Self-hosted uptime monitoring: servers, websites, OpenWrt | Blood Kings',
     defaultDescription:
-      'Open-source (MIT) self-hosted monitoring on PHP and MySQL. Agents for Linux, Windows, Docker and OpenWrt/Turris push over HTTPS; status pages, incidents and alerts included.',
+      'Self-hosted uptime monitoring on PHP and MySQL hosting, no Docker needed. Agents for Linux, Windows and OpenWrt, status pages and alerts. Open source, MIT.',
     ogImageAlt: 'Blood Kings Monitoring - open-source self-hosted monitoring',
     features: 'Features',
     routers: 'Routers',
@@ -44,17 +48,18 @@ export const en = {
     footerDesc:
       'Self-hosted monitoring for websites, servers and OpenWrt routers. A value nobody measured stays a dash.',
     licence: 'MIT licence',
-    noThirdParty: 'No third-party requests',
+    thirdParty: COUNTER ? 'Visits counted by Cloudflare' : 'No third-party requests',
+    privacy: 'Privacy',
     build: 'build',
   },
 
   home: {
-    title: 'Blood Kings Monitoring | Self-hosted monitoring for websites, servers and routers',
+    title: 'Self-hosted uptime monitoring: servers, websites, OpenWrt | Blood Kings',
     description:
-      'Self-hosted, MIT-licensed monitoring on PHP and MySQL. Agents for Linux, Windows, Docker and OpenWrt/Turris push over HTTPS, so nothing needs an open port. Status pages, incidents and alerts included.',
+      'Self-hosted uptime monitoring on PHP and MySQL hosting, no Docker needed. Agents for Linux, Windows and OpenWrt, status pages and alerts. Open source, MIT.',
 
     hero: {
-      eyebrow: 'self-hosted · MIT · websites, servers and OpenWrt routers',
+      eyebrow: 'self-hosted uptime monitoring · PHP and MySQL, no Docker · MIT',
       titleA: 'See what your network is really doing.',
       titleB: 'Measured, never guessed.',
       sub: 'Websites, servers and OpenWrt routers in one self-hosted dashboard. Agents report out over HTTPS, so no monitored machine needs an open port, and a value nobody measured stays a dash, never a made-up zero.',
@@ -95,7 +100,7 @@ export const en = {
       { label: 'MIT licence', href: `${GITHUB_REPO_URL}/blob/main/LICENSE` },
       { label: 'English & Czech', href: '/cs/' },
       {
-        label: 'This site makes no third-party requests',
+        label: COUNTER ? 'One outside script, the visit counter' : 'This site makes no third-party requests',
         href: `${GITHUB_REPO_URL}/blob/main/apps/site/astro.config.mjs`,
       },
     ],
@@ -134,7 +139,7 @@ export const en = {
         {
           icon: 'key',
           title: 'Remote actions: opt-in and signed',
-          body: 'Six actions (restart WAN, WireGuard or a service, reconnect PPPoE, renew DHCP, reboot) run only when enabled in the router’s own config, only with a valid HMAC signature, and never twice for one request.',
+          body: 'Six actions (restart WAN, WireGuard or a service, reconnect PPPoE, renew DHCP, reboot) run only when enabled in the router’s own config, only with a valid HMAC signature, and never twice for one request. Allow it, and a lost WAN is restarted without you while the router runs on its backup.',
         },
       ],
       privacyTitle: 'MAC addresses never leave the router',
@@ -166,23 +171,22 @@ export const en = {
     watches: {
       eyebrow: 'What it watches',
       title: 'One dashboard for the things that break at home and at work.',
-      lead: 'Each card says how far it is built. “Partial” and “Planned” mean exactly that.',
+      lead: 'Each card says how far it is built, and “Partial” means exactly that.',
       available: 'Available',
       partial: 'Partial',
-      planned: 'Planned',
       more: 'All features',
       cards: [
         {
           icon: 'globe',
           status: 'available',
-          title: 'Websites & certificates',
-          body: 'HTTP(S) checks with an optional keyword in the page, TLS certificate expiry and TCP port checks. Minecraft, TeamSpeak and Discord servers too.',
+          title: 'Websites, certificates & domains',
+          body: 'HTTP(S) checks with an optional keyword in the page and TCP port checks, with a warning before a TLS certificate or the registration of a domain ends. Minecraft, TeamSpeak and Discord servers too.',
         },
         {
           icon: 'server',
           status: 'available',
           title: 'Servers',
-          body: 'Agents for Linux (Bash or Python), Windows (PowerShell) and Docker: CPU, memory, disks and network, plus SMART on Linux.',
+          body: 'Agents for Linux (Bash or Python), Windows (PowerShell) and Docker: CPU, memory, disks and network, plus SMART and waiting system updates on Linux.',
         },
         {
           icon: 'router',
@@ -206,7 +210,7 @@ export const en = {
           icon: 'bell',
           status: 'available',
           title: 'Alerts & integrations',
-          body: 'E-mail, SMS (Twilio), WhatsApp (CallMeBot), Discord, Slack, Telegram, Pushover and PagerDuty, and a Prometheus exporter.',
+          body: 'E-mail, SMS (Twilio), WhatsApp (CallMeBot), Discord, Slack, Telegram, Pushover and PagerDuty, and a Prometheus exporter. Outages found together come as one message, and quiet hours hold back what can wait.',
         },
         {
           icon: 'lock',
@@ -221,10 +225,10 @@ export const en = {
           body: 'Checks run from your server. Add your own probe nodes (a PHP script for another host, or a Cloudflare Worker for websites) to confirm from elsewhere.',
         },
         {
-          icon: 'phone',
-          status: 'planned',
-          title: 'Mobile app',
-          body: 'No native app yet. The dashboard at /app works in a phone browser.',
+          icon: 'wrench',
+          status: 'available',
+          title: 'Small repairs',
+          body: 'Once you allow it, the monitoring restarts a stopped service or a lost WAN, or switches a rented server on (SolusVM). At most three tries a day, and it tells you when it gives up.',
         },
       ],
     },
@@ -276,7 +280,7 @@ export const en = {
         'No ICMP ping and no UDP checks. The “port” check is a TCP connect.',
         'No shared probe network. Checks run from your server unless you add your own probe nodes.',
         'No SNMP. A device without an agent is watched from outside only (HTTP, TCP).',
-        'No native mobile app yet; it is on the roadmap.',
+        'No native mobile app yet, it is on the roadmap. The dashboard at /app works in a phone browser.',
         'Two roles only: admin and user.',
         'The router agent needs cron and ubus, so it runs on OpenWrt and Turris OS, not on vendor firmware.',
       ],
@@ -300,12 +304,16 @@ export const en = {
           a: 'No. Agents only make outbound HTTPS requests to your server. Remote actions, if you enable them, arrive in the answer to the agent’s own request.',
         },
         {
+          q: 'Can it repair something by itself?',
+          a: 'Three things, and each only after you allow it. It restarts a service you named on a Linux server, restarts a lost WAN while the router runs on its backup, and switches a rented server on through its SolusVM panel (never off). It tries at most three times a day and never during planned maintenance.',
+        },
+        {
           q: 'How heavy is the OpenWrt agent?',
           a: 'It is started by cron once a minute and exits; nothing stays resident. In the project’s busybox test harness agent 0.1.9 makes about 182 forks per warm run. On your router it reports the CPU time of its previous run, so you see the real cost.',
         },
         {
           q: 'Where does my data go?',
-          a: 'Only to the server you point the agents at. MAC addresses, hostnames and device IPs stay on the router; per-port counts are sent instead, unless you opt in to a named device list. This website loads nothing from third parties.',
+          a: `Only to the server you point the agents at. MAC addresses, hostnames and device IPs stay on the router. Per-port counts are sent instead, unless you opt in to a named device list. ${COUNTER ? 'This website loads one script from elsewhere, the visit counter of Cloudflare.' : 'This website loads nothing from third parties.'}`,
         },
         {
           q: 'Why do some values show a dash?',
@@ -377,12 +385,13 @@ export const en = {
       title: 'Download and upload',
       button: 'Download bloodkings-monitoring.zip',
       line: 'Latest release:',
+      asOf: 'as of',
       lineNone:
         'No release has been published yet, so the button has nothing to download. Until the first one, build the two folders from the source as shown below.',
       lineError:
         'The latest version could not be loaded. The button still downloads the latest release, if there is one.',
       text: 'Unzip it and upload status/ into public_html/status/ and app/ into public_html/app/. Keep app/.htaccess: without it, reloading a page inside the app answers 404. To check the download against the published checksum, save SHA256SUMS next to the ZIP and run:',
-      sourceTitle: 'No release yet? Build the same two folders from the source',
+      sourceTitle: 'Rather build it yourself? The same two folders from the source',
       sourceText: 'With git and Node.js 22 on your computer:',
       sourceAfter:
         'Then upload apps/status/ (without its tests/ folder) as status/ and apps/monitor/dist/ (with its .htaccess) as app/. The agents belong next to agent_api.php: that is where they download from and update themselves from.',

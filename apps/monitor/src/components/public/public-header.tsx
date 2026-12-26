@@ -1,5 +1,6 @@
 import { Moon, Sun } from 'lucide-react';
 import { useLanguage } from '@/context/language-context';
+import { BRAND_ICON } from '@/lib/brand';
 import { useTheme } from '@/lib/use-theme';
 import { cn } from '@/lib/utils';
 
@@ -29,14 +30,13 @@ export function PublicHeader({
 
   const brand = (
     <>
-      <span className="bg-inset grid size-9 shrink-0 place-items-center rounded-xl border border-border">
-        <img
-          src={logoUrl || '/status/assets/bk-mark.svg'}
-          alt=""
-          aria-hidden="true"
-          className="size-6 object-contain"
-        />
-      </span>
+      {logoUrl ? (
+        <span className="bg-inset grid size-9 shrink-0 place-items-center rounded-xl border border-border">
+          <img src={logoUrl} alt="" aria-hidden="true" className="size-6 object-contain" />
+        </span>
+      ) : (
+        <img src={BRAND_ICON} alt="" aria-hidden="true" className="size-9 shrink-0" />
+      )}
       <span className="min-w-0 leading-tight">
         <span className="block truncate text-sm font-semibold">{siteTitle}</span>
         <span className="micro-label block truncate">{t('public.title', 'Stav služeb')}</span>

@@ -1,15 +1,19 @@
 import * as React from 'react';
+import { Link } from 'react-router';
 import { KeyRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { GithubIcon, GoogleIcon } from '@/components/ui/brand-icons';
 import { useLanguage } from '@/context/language-context';
 import { OAUTH_LABELS, oauthLabel, oauthProblemText, oauthStartUrl, readOauthOutcome } from '@/lib/oauth';
 import { SetupField, SetupNotice } from './setup-ui';
+import { apiBody } from '@/api/app-api';
 
 interface LoginSession {
   providers: string[];
   /** A sign-in passed its first step (password or OAuth) and waits for the 2FA code. */
   pending2fa: boolean;
+  /** There is a privacy page to link. */
+  privacy: boolean;
 }
 
 /**
@@ -20,19 +24,20 @@ interface LoginSession {
  * says a sign-in waits for its code - an OAuth sign-in lands here for it.
  */
 function useLoginSession(): LoginSession {
-  const [session, setSession] = React.useState<LoginSession>({ providers: [], pending2fa: false });
+  const [session, setSession] = React.useState<LoginSession>({ providers: [], pending2fa: false, privacy: false });
   React.useEffect(() => {
     let active = true;
     fetch('/status/api.php?action=session', { credentials: 'include' })
-      .then((res) => res.json().catch(() => ({})))
+      .then((res) => apiBody(res))
       .then((data) => {
         if (!active) return;
-        const { oauthProviders: list, pending2fa } = data as { oauthProviders?: unknown; pending2fa?: unknown };
+        const { oauthProviders: list, pending2fa, privacy } = data as Record<string, unknown>;
         setSession({
           providers: Array.isArray(list)
             ? list.filter((p): p is string => typeof p === 'string' && oauthLabel(p) !== null)
             : ['github'],
           pending2fa: pending2fa === true,
+          privacy: privacy === true,
         });
       })
       // No answer, no promise of a working provider.
@@ -62,7 +67,7 @@ export function LoginForm() {
   const [success, setSuccess] = React.useState('');
   const [showForgot, setShowForgot] = React.useState(false);
   const [otherWay, setOtherWay] = React.useState(false);
-  const { providers, pending2fa } = useLoginSession();
+  const { providers, pending2fa, privacy } = useLoginSession();
   const codeOnly = pending2fa && !otherWay;
 
   const signedIn = () => {
@@ -84,13 +89,13 @@ export function LoginForm() {
         credentials: 'include',
         body: JSON.stringify({ username, password, totp_code: totpCode || '' }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (res.ok && data.requires2fa) {
         setRequire2FA(true);
         setError(
           t(
             'setup.totp_required_error',
-            'Účet má aktivní 2FA. Zadejte 6-místný kód z autentikační aplikace (Google/Microsoft Authenticator) a klikněte na Přihlásit znovu.'
+            'Účet má aktivní 2FA. Zadejte šestimístný kód z autentikační aplikace (Google/Microsoft Authenticator) a klikněte na Přihlásit znovu.'
           )
         );
         return;
@@ -125,7 +130,7 @@ export function LoginForm() {
         credentials: 'include',
         body: JSON.stringify({ totp_code: totpCode }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || !data.success) {
         throw new Error(
           data.message || t('setup.login_failed', 'Přihlášení selhalo. Zkontrolujte své přihlašovací údaje.')
@@ -257,6 +262,17 @@ export function LoginForm() {
       )}
 
       {showForgot && <ForgotPassword />}
+
+      {privacy && (
+        <p className="text-center text-xs">
+          <Link
+            to="/privacy"
+            className="text-muted-foreground hover:text-foreground inline-flex items-center transition-colors max-sm:min-h-11"
+          >
+            {t('privacy.title', 'Ochrana soukromí')}
+          </Link>
+        </p>
+      )}
     </div>
   );
 }

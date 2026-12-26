@@ -362,7 +362,8 @@ export function healthcheckSignal(state: {
  */
 export async function pingHealthcheck(deps: WatchdogDeps, signal: HealthcheckSignal): Promise<boolean | null> {
   // Once, for both forms: a pasted URL may carry a space or a trailing slash.
-  const url = deps.env.WATCHDOG_HEALTHCHECK_URL?.trim().replace(/\/+$/, '');
+  let url = deps.env.WATCHDOG_HEALTHCHECK_URL?.trim() ?? '';
+  while (url.endsWith('/')) url = url.slice(0, -1);
   if (!url) return null;
   try {
     const res = await deps.fetch(signal.ok ? url : `${url}/fail`, {

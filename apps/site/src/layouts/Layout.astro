@@ -4,6 +4,7 @@ import ThemeScript from '../components/ThemeScript.astro';
 import { demoUrl, GITHUB_REPO_URL } from '../config';
 import { alternates, dicts, langFromPath, withSlash } from '../i18n';
 import { BUILD } from '../lib/build-info';
+import { ANALYTICS_TOKEN, BEACON_SCRIPT, HAS_PRIVACY_PAGE } from '../lib/site-facts.js';
 import '../styles/global.css';
 
 interface Props {
@@ -231,6 +232,7 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
             <h2>{L.project}</h2>
             <a href={`${prefix}/about/`}>{L.about}</a>
             <a href={LIVE_STATUS_URL} rel="noopener">{L.liveStatus}</a>
+            {HAS_PRIVACY_PAGE && <a href={`${prefix}/privacy/`}>{L.privacy}</a>}
           </div>
         </nav>
       </div>
@@ -240,7 +242,7 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
           <p>
             &copy; {new Date().getFullYear()} Blood Kings{' · '}
             <a href={`${GITHUB_REPO_URL}/blob/main/LICENSE`} rel="noopener">{L.licence}</a>{' · '}
-            {L.noThirdParty}
+            {L.thirdParty}
           </p>
           <p class="mono">
             {
@@ -315,6 +317,20 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
         });
       }
     </script>
+
+    {
+      /* The visit counter (site-facts.js). data-cfasync keeps Rocket Loader
+         from rewriting the tag, as with the theme script. */
+      ANALYTICS_TOKEN && (
+        <script
+          is:inline
+          type="module"
+          data-cfasync="false"
+          src={BEACON_SCRIPT}
+          data-cf-beacon={JSON.stringify({ token: ANALYTICS_TOKEN })}
+        />
+      )
+    }
   </body>
 </html>
 
@@ -595,9 +611,47 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
     }
   }
 
+  @media (max-width: 360px) {
+    .header-row .brand-name {
+      display: none;
+    }
+    .header-row .header-actions {
+      margin-left: auto;
+    }
+  }
+
   @media (max-width: 420px) {
     .footer-cols {
       grid-template-columns: 1fr 1fr;
+    }
+  }
+
+  /* On a touch screen every link and button here is a finger high. The
+     language switch keeps its size and takes the touch around it. */
+  @media (pointer: coarse) {
+    .brand {
+      min-height: 44px;
+    }
+    .icon-btn {
+      width: 44px;
+      height: 44px;
+    }
+    .lang-switch a {
+      position: relative;
+    }
+    .lang-switch a::after {
+      content: '';
+      position: absolute;
+      inset: -0.45rem 0;
+    }
+    .footer-cols div {
+      gap: 0;
+    }
+    .footer-cols a,
+    .footer-bottom a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
     }
   }
 </style>

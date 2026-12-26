@@ -13,6 +13,13 @@ npm run build:monitor
 npm run typecheck -w apps/monitor
 ```
 
+Veřejná stránka (`/app/public`) má v balíčku hlavičku bez adresy a jména. Pro
+jednu známou adresu se při sestavení vymění za vlastní soubor:
+
+```bash
+PUBLIC_HEAD=heads/bloodkings.html npm run build:monitor
+```
+
 ## Stack
 
 | Vrstva | Volba |

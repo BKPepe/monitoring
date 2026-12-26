@@ -1,4 +1,5 @@
 import type { ChartData } from '@/api/types';
+import { extentOf } from './extent';
 
 /**
  * The device's other metrics by subsystem (C-13).
@@ -55,15 +56,15 @@ function values(chart: ChartData): number[] {
 /** Did not move at all in the window. One sample cannot say, so it is not "unchanged". */
 export function isUnchanged(chart: ChartData): boolean {
   const v = values(chart);
-  return v.length >= 2 && Math.max(...v) === Math.min(...v);
+  const range = extentOf(v);
+  return v.length >= 2 && range !== null && range.max === range.min;
 }
 
 /** How far a metric moved relative to its size - the group's most notable member moved most. */
 function movement(chart: ChartData): number {
-  const v = values(chart);
-  if (v.length < 2) return 0;
-  const max = Math.max(...v);
-  const min = Math.min(...v);
+  const range = extentOf(values(chart));
+  if (range === null) return 0;
+  const { min, max } = range;
   const scale = Math.max(Math.abs(max), Math.abs(min));
   return scale === 0 ? 0 : (max - min) / scale;
 }

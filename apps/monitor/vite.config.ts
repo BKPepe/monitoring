@@ -5,6 +5,7 @@ import { fileURLToPath, URL } from 'node:url';
 import { execSync } from 'node:child_process';
 import pkg from './package.json';
 import { i18nSplit } from './scripts/i18n-split';
+import { publicHead } from './scripts/public-head';
 
 /**
  * Skutečná identita buildu pro patičku: verze z package.json + krátký git
@@ -33,12 +34,12 @@ export default defineConfig({
   // chunk loaded before the first render. A Czech visitor downloads one
   // language; an English visitor downloads both (the Czech texts are the
   // fallback of every t() call), plus one more request.
-  plugins: [i18nSplit(), react(), tailwindcss()],
+  plugins: [i18nSplit(), publicHead(process.env.PUBLIC_HEAD), react(), tailwindcss()],
   build: {
     rolldownOptions: {
       // Two pages over the same app: public.html carries the indexable head of
-      // the public status page (title, description, canonical, no noindex),
-      // index.html the noindex for everything behind the login (W1-G4).
+      // the public status page (title, description, no noindex), index.html
+      // the noindex for everything behind the login (W1-G4).
       // .htaccess serves public.html for /app/public only.
       input: {
         main: fileURLToPath(new URL('./index.html', import.meta.url)),

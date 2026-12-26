@@ -31,6 +31,12 @@ export function breachTone(severity: 'up' | 'warning' | 'down' | null | undefine
   return severity === 'down' || severity === 'warning' ? severity : null;
 }
 
+/** Availability as a tile tone: 99.9 % and up is plain, below 99 % is red. Unmeasured has no colour. */
+export function uptimeTone(pct: number | null | undefined): StatTone | null {
+  if (pct == null || pct >= 99.9) return null;
+  return pct >= 99 ? 'warning' : 'down';
+}
+
 export function StatBlock({
   icon: Icon,
   label,
@@ -40,6 +46,7 @@ export function StatBlock({
   tone,
   delta,
   sparkline,
+  aside,
   loading = false,
   variant = 'inset',
   size = 'md',
@@ -68,6 +75,8 @@ export function StatBlock({
     unit?: string;
     window?: { from: number; to: number } | null;
   };
+  /** Decoration right of the value, e.g. a ring or a trace. The text must stand without it. */
+  aside?: React.ReactNode;
   /**
    * The value is on its way: a placeholder bar instead of a number. A 0 drawn
    * before the first answer read as "no outages" on every page load (W1-A4).
@@ -89,7 +98,9 @@ export function StatBlock({
       data-slot="stat-block"
       aria-busy={loading || undefined}
       className={cn(
-        'flex min-w-0 flex-col',
+        'min-w-0',
+        // Beside an aside the lines keep to the first column.
+        aside ? 'grid grid-cols-[minmax(0,1fr)_auto] content-start gap-x-3' : 'flex flex-col',
         variant === 'card' && 'bg-card text-card-foreground shadow-card rounded-xl border border-border p-4',
         variant === 'inset' && 'bg-inset rounded-lg border border-border p-3',
         className
@@ -134,6 +145,7 @@ export function StatBlock({
         </div>
       )}
       {children}
+      {aside && <div className="col-start-2 row-span-3 row-start-1 self-center">{aside}</div>}
     </div>
   );
 }

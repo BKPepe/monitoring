@@ -1,6 +1,7 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { AGENT_SOURCE_REPO, AgentVersionsIncomplete, NO_AGENT_VERSIONS, readAgentVersions } from './agent-versions';
+import { RateLimit } from './rate-limit';
 import {
   WATCHDOG_TEST_TEXT,
   probeWebhook,
@@ -45,49 +46,91 @@ const ALLOWED_ORIGIN_PATTERNS = [
   /^http:\/\/127\.0\.0\.1:\d+$/,
 ];
 
+/** Set only on an older answer that stands in for GitHub: when it was read. */
+const READ_AT_HEADER = 'X-Read-At';
+
 app.use(
   '*',
   cors({
     origin: (origin) => (ALLOWED_ORIGIN_PATTERNS.some((pattern) => pattern.test(origin)) ? origin : null),
     allowMethods: ['GET', 'OPTIONS'],
+    exposeHeaders: [READ_AT_HEADER],
     maxAge: 86400,
   })
 );
+
+// The Cache API is missing in local development and can fail. Then nothing is
+// cached and the next request asks again.
+const cacheUrl = (key: string) => new URL(`https://cache.local/${key}`);
+
+async function readCache(key: string): Promise<any> {
+  try {
+    return await (await caches.default.match(cacheUrl(key)))?.json();
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeCache(key: string, data: unknown, maxAge: number): Promise<void> {
+  try {
+    await caches.default.put(
+      cacheUrl(key),
+      new Response(JSON.stringify(data), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${maxAge}` },
+      })
+    );
+  } catch {
+    // A cache that refuses the write costs only the next request.
+  }
+}
 
 // Helper for caching GET responses with Cloudflare Cache API. The fetcher
 // runs once: a failing upstream used to be asked a second time from the
 // catch, doubling the requests and the wait before the error.
 export async function withCache(cacheKey: string, ttlSeconds: number, fetcher: () => Promise<any>): Promise<any> {
-  const cacheUrl = new URL(`https://cache.local/${cacheKey}`);
-  let cache: Cache | null;
-  try {
-    // The Cache API is missing in local development and can fail; then the
-    // answer is simply not cached.
-    cache = caches.default;
-    const cachedResponse = await cache.match(cacheUrl);
-    if (cachedResponse) {
-      return await cachedResponse.json();
-    }
-  } catch {
-    cache = null;
-  }
-
+  const cached = await readCache(cacheKey);
+  if (cached !== undefined) return cached;
   const data = await fetcher();
-
-  if (cache) {
-    try {
-      const response = new Response(JSON.stringify(data), {
-        headers: {
-          'Content-Type': 'application/json',
-          'Cache-Control': `public, max-age=${ttlSeconds}`,
-        },
-      });
-      await cache.put(cacheUrl, response.clone());
-    } catch {
-      // A cache that refuses the write costs only the next request.
-    }
-  }
+  await writeCache(cacheKey, data, ttlSeconds);
   return data;
+}
+
+/** How long the last good answer may stand in for GitHub, in seconds. */
+const KEEP_LAST_SECONDS = 7 * 24 * 3600;
+
+/**
+ * withCache for what the site shows from GitHub. Without a token GitHub often
+ * refuses the Worker, because other Workers behind the same address used up
+ * the hourly limit. The last good answer then stands in for up to a week, with
+ * the time it was read. A failure is never stored, and without an older answer
+ * it stays a failure.
+ *
+ * The cache is local to one Cloudflare data centre, so this helps and promises
+ * nothing. The cure is the GITHUB_TOKEN secret.
+ */
+export async function withLastGood(
+  cacheKey: string,
+  ttlSeconds: number,
+  fetcher: () => Promise<any>
+): Promise<{ data: any; readAt: string | null }> {
+  try {
+    const data = await withCache(cacheKey, ttlSeconds, async () => {
+      const fresh = await fetcher();
+      await writeCache(`last/${cacheKey}`, { data: fresh, readAt: new Date().toISOString() }, KEEP_LAST_SECONDS);
+      return fresh;
+    });
+    return { data, readAt: null };
+  } catch (err) {
+    const last = await readCache(`last/${cacheKey}`);
+    if (last === undefined) throw err;
+    return last;
+  }
+}
+
+/** Sends the answer, and says when it was read if it is an older one. */
+function sendLastGood(c: Context, { data, readAt }: { data: any; readAt: string | null }) {
+  if (readAt !== null) c.header(READ_AT_HEADER, readAt);
+  return c.json(data);
 }
 
 /** Like fetchGitHub, but a 404 is an answer (null: "there is none"), not an error. */
@@ -109,6 +152,9 @@ class GitHubError extends Error {
   }
 }
 
+/** Nobody waits longer for a page, and a server that never answers would hold the request open. */
+const UPSTREAM_TIMEOUT_MS = 10_000;
+
 // GitHub API Fetcher wrapper with headers and authentication
 async function fetchGitHub(path: string, token?: string): Promise<any> {
   const headers: HeadersInit = {
@@ -119,7 +165,10 @@ async function fetchGitHub(path: string, token?: string): Promise<any> {
     headers['Authorization'] = `token ${token}`;
   }
 
-  const res = await fetch(`https://api.github.com${path}`, { headers });
+  const res = await fetch(`https://api.github.com${path}`, {
+    headers,
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  });
   if (!res.ok) {
     throw new GitHubError(res.status, res.statusText);
   }
@@ -173,12 +222,12 @@ app.get('/api/stats', async (c) => {
 // release used to count too; it has no ZIP, so it no longer does.
 //   200 { monitoring: "v0.3.0-alpha", latestReleaseDate: "2026-09-24" }
 //   200 { monitoring: null, latestReleaseDate: null }  - no release published yet
-//   503 { error }                                        - GitHub did not answer
+//   503 { error }                                        - GitHub did not answer and no older answer is at hand
 app.get('/api/versions', async (c) => {
   const token = c.env?.GITHUB_TOKEN;
 
   try {
-    const versions = await withCache('github-versions-v2', 1800, async () => {
+    const versions = await withLastGood('github-versions-v2', 1800, async () => {
       const latest = await fetchGitHubOrNull('/repos/BKPepe/monitoring/releases/latest', token);
       if (!latest) return { monitoring: null, latestReleaseDate: null };
       // No agents map here: the agents are versioned on their own (0.1.x in
@@ -189,7 +238,7 @@ app.get('/api/versions', async (c) => {
       };
     });
 
-    return c.json(versions);
+    return sendLastGood(c, versions);
   } catch (err: any) {
     // No invented version numbers: the caller shows a dash and says the
     // version could not be read.
@@ -202,7 +251,7 @@ app.get('/api/changelog', async (c) => {
   const token = c.env?.GITHUB_TOKEN;
 
   try {
-    const changelog = await withCache('github-changelog', 1800, async () => {
+    const changelog = await withLastGood('github-changelog', 1800, async () => {
       const releases = await fetchGitHub('/repos/BKPepe/monitoring/releases', token);
       if (!Array.isArray(releases)) return [];
 
@@ -222,7 +271,7 @@ app.get('/api/changelog', async (c) => {
       }));
     });
 
-    return c.json(changelog);
+    return sendLastGood(c, changelog);
   } catch (err: any) {
     // The changelog page says the list could not be loaded and links GitHub;
     // serving a fabricated release list from here would just hide the outage.
@@ -238,6 +287,7 @@ app.get('/api/status', async (c) => {
     const data = await withCache('system-status', 300, async () => {
       const statusRes = await fetch('https://bloodkings.eu/status/api.php?action=public_status', {
         headers: { 'User-Agent': 'BloodKings-Monitoring-Website-Worker' },
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
       if (!statusRes.ok) {
         throw new Error(`Upstream status API returned ${statusRes.status}`);
@@ -299,27 +349,6 @@ function isBlockedTarget(url: URL): string | null {
   return null;
 }
 
-/**
- * Jednoduchý rate limit v paměti izolátu. Není to distribuovaná ochrana
- * (každý izolát má vlastní mapu), ale zastaví triviální smyčku z jedné IP.
- * Na tvrdší limit je potřeba Durable Object nebo Cloudflare Rate Limiting.
- */
-const testRateLimit = new Map<string, { count: number; resetAt: number }>();
-const TEST_LIMIT_PER_MINUTE = 12;
-
-function exceedsTestRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const entry = testRateLimit.get(ip);
-
-  if (!entry || now > entry.resetAt) {
-    testRateLimit.set(ip, { count: 1, resetAt: now + 60_000 });
-    return false;
-  }
-
-  entry.count += 1;
-  return entry.count > TEST_LIMIT_PER_MINUTE;
-}
-
 // 4b. GET /api/contributors - Contributor list for the About page.
 // Existuje proto, aby stránka nevolala api.github.com přímo z prohlížeče
 // návštěvníka (limit 60 req/h na IP + únik IP třetí straně).
@@ -327,7 +356,7 @@ app.get('/api/contributors', async (c) => {
   const token = c.env?.GITHUB_TOKEN;
 
   try {
-    const contributors = await withCache('github-contributors', 3600, async () => {
+    const contributors = await withLastGood('github-contributors', 3600, async () => {
       const list = await fetchGitHub('/repos/BKPepe/monitoring/contributors?per_page=100', token);
       if (!Array.isArray(list)) return [];
 
@@ -339,7 +368,7 @@ app.get('/api/contributors', async (c) => {
       }));
     });
 
-    return c.json(contributors);
+    return sendLastGood(c, contributors);
   } catch (err: any) {
     // About page shows its own "couldn't load" state; a hardcoded one-person
     // list would misrepresent who actually contributed.
@@ -348,9 +377,11 @@ app.get('/api/contributors', async (c) => {
 });
 
 // 5. GET /api/test - Real-time ping testing tool (Live Playground backend)
+const testRequests = new RateLimit(12);
+
 app.get('/api/test', async (c) => {
   const clientIp = c.req.header('CF-Connecting-IP') ?? 'unknown';
-  if (exceedsTestRateLimit(clientIp)) {
+  if (testRequests.exceeded(clientIp)) {
     return c.json({ error: 'Too many test requests. Try again in a minute.' }, 429);
   }
 
@@ -457,7 +488,10 @@ app.get('/api/agents', async (c) => {
     // New cache key: the old one may still hold the "unknown" answers from
     // the dead apps/status paths for up to an hour after a deploy.
     const agents = await withCache('agent-versions', 3600, async () => {
-      const { versions, missing } = await readAgentVersions((input, init) => fetch(input, init), token);
+      const { versions, missing } = await readAgentVersions(
+        (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) }),
+        token
+      );
       // Throwing keeps an incomplete answer out of the cache: one failed
       // fetch must not blank a version for the next hour.
       if (missing.length > 0) {
@@ -490,9 +524,14 @@ function watchdogDeps(env: Bindings | undefined): WatchdogDeps {
 
 // 7. GET /api/watchdog - stav hlídače na vyžádání.
 // Existuje proto, aby šlo ověřit, že hlídač funguje, bez čekání na výpadek.
+// Every call used to ask the hosting and Discord again, and anyone may call
+// it. One answer now serves a minute, its checkedAt says how old it is. The
+// scheduled check does not come through here.
 app.get('/api/watchdog', async (c) => {
   const deps = watchdogDeps(c.env);
-  const [result, probe] = await Promise.all([runWatchdogCheck(deps), probeWebhook(deps)]);
+  const [result, probe] = await withCache('watchdog', 60, () =>
+    Promise.all([runWatchdogCheck(deps), probeWebhook(deps)])
+  );
   return c.json(
     {
       ...result,

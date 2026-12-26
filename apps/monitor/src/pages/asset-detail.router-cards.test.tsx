@@ -169,6 +169,14 @@ describe('Router: karty nahlášené vlastníkem', () => {
     expect(screen.queryByTestId('lte-advice')).toBeNull();
   });
 
+  it('LTE: řádek Buňka ukazuje jen PCI, číslo buňky ani ze starých dat ne', async () => {
+    details = { ...baseDetails, lte_up: true, lte_pci: 123, lte_cell_id: '1234567' };
+    const { container } = renderDetail();
+    await openTab('Síť');
+    await screen.findByText('PCI 123');
+    expect(container.textContent).not.toContain('1234567');
+  });
+
   it('LTE: RSRP -101 dBm čte řádek Síť slovem „špatný“ a úložiště ho nevypisuje (W1-C1, W2-3)', async () => {
     details = { ...baseDetails, lte_rsrp: -101, lte_rsrq: -9, lte_sinr: 15 };
     renderDetail();

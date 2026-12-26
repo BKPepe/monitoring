@@ -38,18 +38,18 @@ export interface NavItem {
 export const PRIMARY_NAV: readonly NavItem[] = [
   { to: '/', labelKey: 'nav.dashboard', fallback: 'Přehled', icon: LayoutDashboard, tab: true },
   { to: '/infrastructure', labelKey: 'nav.infrastructure', fallback: 'Infrastruktura', icon: Cpu, tab: true },
-  { to: '/websites', labelKey: 'nav.websites', fallback: 'Weby & HTTP', icon: Globe },
+  { to: '/websites', labelKey: 'nav.websites', fallback: 'Weby a HTTP', icon: Globe },
   // The findings feed is the alerts page of the NetPulse shell: the bell, this
   // badge and the phone tab all count and open the same list.
   { to: '/insights', labelKey: 'nav.insights', fallback: 'Upozornění', icon: Bell, badge: 'findings', tab: true },
   { to: '/incidents', labelKey: 'nav.incidents', fallback: 'Incidenty', icon: ShieldAlert, badge: 'incidents' },
-  { to: '/reports', labelKey: 'nav.reports', fallback: 'SLA Výkazy', icon: BarChart3 },
-  { to: '/status-pages', labelKey: 'nav.status-pages', fallback: 'Status Stránky', icon: Activity },
+  { to: '/reports', labelKey: 'nav.reports', fallback: 'Výkazy SLA', icon: BarChart3 },
+  { to: '/status-pages', labelKey: 'nav.status-pages', fallback: 'Stavové stránky', icon: Activity },
 ];
 
 export const ADMIN_NAV: readonly NavItem[] = [
   { to: '/users', labelKey: 'nav.users', fallback: 'Uživatelé', icon: Users },
-  { to: '/api-agents', labelKey: 'nav.api-agents', fallback: 'API & Agenti', icon: KeyRound },
+  { to: '/api-agents', labelKey: 'nav.api-agents', fallback: 'API a agenti', icon: KeyRound },
   // "Did that alert go out?" The log was reachable only through the unlabelled
   // envelope icon in the user menu; it gets a named entry like every page (W1-D3).
   { to: '/outgoing-messages', labelKey: 'nav.outgoing-messages', fallback: 'Odchozí zprávy', icon: Mail },

@@ -52,7 +52,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('API & Agenti: ?platform= (W1-5 conv-12)', () => {
+describe('API a agenti: ?platform= (W1-5 conv-12)', () => {
   it('?platform=openwrt otevře kartu OpenWrt', async () => {
     renderAt('/api-agents?platform=openwrt');
     await screen.findAllByText('OpenWrt Router');
@@ -67,7 +67,7 @@ describe('API & Agenti: ?platform= (W1-5 conv-12)', () => {
   });
 });
 
-describe('API & Agenti: souhrn verzí jen z nahlášených verzí', () => {
+describe('API a agenti: souhrn verzí jen z nahlášených verzí', () => {
   it('agent bez nahlášené verze není „aktuální“ - souhrn to řekne počtem', async () => {
     renderAt('/api-agents', [
       { id: 1, name: 'Router A', type: 'openwrt', status: 'up', target: '', details: { agent_version: '0.1.10' } },

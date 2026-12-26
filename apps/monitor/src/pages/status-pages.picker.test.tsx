@@ -55,7 +55,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('Editor status stránky nabízí jen to, co veřejná stránka ukáže (R4)', () => {
+describe('Editor stavové stránky nabízí jen to, co veřejná stránka ukáže (R4)', () => {
   it('neveřejný monitor nejde vybrat a je označený; už vybraný jde odškrtnout; nápověda říká „veřejné“', async () => {
     render(
       <LanguageProvider>

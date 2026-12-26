@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -22,7 +23,17 @@ function statusApiBase(): string {
   }
 }
 
-export function Footer({ version }: { version: string }) {
+export function Footer({
+  version,
+  isAdmin = false,
+  privacy = false,
+}: {
+  version: string;
+  /** Only an administrator can open the page the documentation leads to. */
+  isAdmin?: boolean;
+  /** There is a privacy page to link (session.privacy). */
+  privacy?: boolean;
+}) {
   const { t } = useLanguage();
   const statusBase = statusApiBase();
   const [showDocsModal, setShowDocsModal] = useState(false);
@@ -61,8 +72,17 @@ export function Footer({ version }: { version: string }) {
             onClick={() => setShowSupportModal(true)}
             className="hover:text-foreground transition-colors cursor-pointer bg-transparent border-0 p-0 text-xs text-muted-foreground underline max-sm:min-h-10"
           >
-            {t('footer.support', 'Podpora & Kontakt')}
+            {t('footer.support', 'Podpora a kontakt')}
           </button>
+
+          {privacy && (
+            <Link
+              to="/privacy"
+              className="hover:text-foreground inline-flex items-center underline transition-colors max-sm:min-h-10"
+            >
+              {t('privacy.title', 'Ochrana soukromí')}
+            </Link>
+          )}
         </div>
       </footer>
 
@@ -74,7 +94,7 @@ export function Footer({ version }: { version: string }) {
           <DialogHeader className="flex-row items-center gap-3 border-b border-border">
             <FileText aria-hidden="true" className="size-6 shrink-0 text-primary" />
             <div>
-              <DialogTitle>{t('footer.docs_title', 'Dokumentace & Nápověda')}</DialogTitle>
+              <DialogTitle>{t('footer.docs_title', 'Dokumentace a nápověda')}</DialogTitle>
               <DialogDescription className="text-xs">
                 {t('footer.docs_subtitle', 'Příručka k monitorování, API a instalačním agentům.')}
               </DialogDescription>
@@ -84,7 +104,7 @@ export function Footer({ version }: { version: string }) {
           <div className="text-muted-foreground space-y-4 px-5 py-4 text-xs">
             <section className="space-y-1.5">
               <h4 className="text-foreground text-sm font-semibold">
-                {t('footer.docs_section1_title', '1. Monitoring HTTP & SSL Webů')}
+                {t('footer.docs_section1_title', '1. Monitoring HTTP a SSL webů')}
               </h4>
               <p className="leading-relaxed">
                 {t(
@@ -96,23 +116,27 @@ export function Footer({ version }: { version: string }) {
 
             <section className="space-y-1.5">
               <h4 className="text-foreground text-sm font-semibold">
-                {t('footer.docs_section2_title', '2. Instalace Systémového Agenta')}
+                {t('footer.docs_section2_title', '2. Instalace systémového agenta')}
               </h4>
               <p className="leading-relaxed">
                 {t(
                   'footer.docs_section2_desc_prefix',
                   'Pro měření CPU, RAM a zaplnění diskových oddílů na Linux/OpenWrt serverech použijte jednorázový instalační skript v sekci'
                 )}{' '}
-                <a href="/app/api-agents" className="text-link underline">
-                  {t('nav.api-agents', 'API & Agenti')}
-                </a>
+                {isAdmin ? (
+                  <a href="/app/api-agents" className="text-link underline">
+                    {t('nav.api-agents', 'API a agenti')}
+                  </a>
+                ) : (
+                  `${t('nav.api-agents', 'API a agenti')} (${t('footer.docs_admins', 'jen pro správce')})`
+                )}
                 .
               </p>
             </section>
 
             <section className="space-y-1.5">
               <h4 className="text-foreground text-sm font-semibold">
-                {t('footer.docs_section3_title', '3. Veřejné API & Prometheus Exportér')}
+                {t('footer.docs_section3_title', '3. Veřejné API a exportér pro Prometheus')}
               </h4>
               {/* This install's own address: the author's domain was written
                   here, so a self-hoster read the API of somebody else's server. */}
@@ -137,7 +161,7 @@ export function Footer({ version }: { version: string }) {
           <DialogHeader className="flex-row items-center gap-3 border-b border-border">
             <HelpCircle aria-hidden="true" className="size-6 shrink-0 text-primary" />
             <div>
-              <DialogTitle>{t('footer.support', 'Podpora & Kontakt')}</DialogTitle>
+              <DialogTitle>{t('footer.support', 'Podpora a kontakt')}</DialogTitle>
               <DialogDescription className="text-xs">
                 {t('footer.support_subtitle', 'Podpora pro monitorovací systém Blood Kings.')}
               </DialogDescription>
@@ -156,7 +180,7 @@ export function Footer({ version }: { version: string }) {
             <div className="bg-muted flex items-center gap-3 rounded-lg border border-border p-3">
               <MessageSquare aria-hidden="true" className="size-5 shrink-0 text-primary" />
               <div>
-                <p className="font-semibold">{t('footer.discord_community', 'Discord Komunita & Bot')}</p>
+                <p className="font-semibold">{t('footer.discord_community', 'Komunita a bot na Discordu')}</p>
                 <a
                   href="https://discord.gg/2bcsnte"
                   target="_blank"

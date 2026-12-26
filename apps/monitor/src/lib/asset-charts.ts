@@ -1,4 +1,5 @@
 import type { ChartData } from '@/api/types';
+import { extentOf } from '@/lib/extent';
 import { normalizeMonitorType } from '@/lib/monitor-type';
 
 /**
@@ -60,9 +61,9 @@ function values(chart: ChartData): number[] {
  */
 export function isFlat(chart: ChartData): boolean {
   const v = values(chart);
-  if (v.length < 2) return false;
-  const min = Math.min(...v);
-  const max = Math.max(...v);
+  const range = extentOf(v);
+  if (v.length < 2 || range === null) return false;
+  const { min, max } = range;
   const spread = max - min;
   if (spread === 0) return true;
   if (chart.series[0]?.unit === '%') return spread <= 1;
@@ -75,16 +76,13 @@ export function isFlat(chart: ChartData): boolean {
  * folded into "97 %, beze změny" lost the red band that says it is full.
  */
 export function inBand(chart: ChartData): boolean {
-  const v = values(chart);
-  if (v.length === 0) return false;
-  const max = Math.max(...v);
-  return (chart.bands ?? []).some((b) => max >= b.from);
+  const range = valueRange(chart);
+  return range !== null && (chart.bands ?? []).some((b) => range.max >= b.from);
 }
 
 /** The lowest and highest measured value, for the one-line row. */
 export function valueRange(chart: ChartData): { min: number; max: number } | null {
-  const v = values(chart);
-  return v.length === 0 ? null : { min: Math.min(...v), max: Math.max(...v) };
+  return extentOf(values(chart));
 }
 
 export interface OverviewPlan {

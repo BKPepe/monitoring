@@ -3,6 +3,7 @@ import { Check, Copy, ExternalLink, Key, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ErrorState } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
+import { apiBody } from '@/api/app-api';
 
 /**
  * Turning the Prometheus exporter on, or giving it a new token (W2-7: moved
@@ -36,7 +37,7 @@ export function MetricsTokenActions({
         method: 'POST',
         credentials: 'include',
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error || typeof data.metricsToken !== 'string') {
         throw new Error(data.error || `HTTP ${res.status}`);
       }

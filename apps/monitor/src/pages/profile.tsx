@@ -13,6 +13,7 @@ import { useLanguage } from '@/context/language-context';
 import { resolveUrl } from '@/api/http-source';
 import { OAUTH_LABELS, oauthLabel, oauthLinkUrl, oauthProblemText, readOauthOutcome } from '@/lib/oauth';
 import { LoadingState, ErrorState } from '@/components/ui/states';
+import { apiBody } from '@/api/app-api';
 
 interface MyProfile {
   username: string;
@@ -169,7 +170,7 @@ function ProfileForm({ profile, onSaved }: { profile: MyProfile; onSaved: (passw
           oldPassword,
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       const passwordChanged = newPassword !== '';
       setWhatsappApikey('');
@@ -367,7 +368,7 @@ function OauthCard({ profile, onChanged }: { profile: MyProfile; onChanged: () =
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       setUnlinking(false);
       setPassword('');

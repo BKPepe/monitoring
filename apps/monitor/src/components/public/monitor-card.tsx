@@ -539,12 +539,10 @@ function buildRows(
       add(t('public.f_version', 'Verze'), d.version);
       break;
     case 'discord':
-      // members je seznam online lidi (jmeno + stav), ne cislo.
-      if (Array.isArray(d.members)) {
-        add(t('public.f_members_online', 'Online členů'), d.members.length);
-      }
-      if (Array.isArray(d.voice_channels) && d.voice_channels.length > 0) {
-        add(t('public.f_voice_channels', 'Hlasových kanálů'), d.voice_channels.length);
+      // Numbers only, the server keeps the names. How many are online is in
+      // the badge of the header.
+      if (typeof d.voice_channels_used === 'number' && d.voice_channels_used > 0) {
+        add(t('public.f_voice_channels', 'Obsazené hlasové kanály'), d.voice_channels_used);
       }
       break;
     case 'openwrt':

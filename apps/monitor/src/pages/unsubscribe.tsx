@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { appApi } from '@/api/app-api';
 import { Link, useSearchParams } from 'react-router';
 import { BellOff, CheckCircle2 } from 'lucide-react';
 import { Panel } from '@/components/ui/panel';
@@ -24,13 +25,7 @@ export function UnsubscribePage() {
     setState('busy');
     setError(null);
     try {
-      const res = await fetch('/status/api.php?action=public_unsubscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await appApi.publicSubscription('public_unsubscribe', { token });
       setState('done');
     } catch (err) {
       setState('error');

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { LanguageProvider } from '@/context/language-context';
+import { AskDialog } from './ask-dialog';
 import { HeartbeatCard } from './heartbeat-card';
 
 /**
@@ -44,10 +45,14 @@ async function renderCard() {
   render(
     <LanguageProvider>
       <HeartbeatCard monitorId={6} />
+      <AskDialog />
     </LanguageProvider>
   );
   return screen.findByRole('button', { name: 'Nový token' });
 }
+
+const answer = async (name: string) =>
+  fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name }));
 
 beforeEach(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
@@ -60,12 +65,12 @@ afterEach(() => {
 
 describe('HeartbeatCard: nový token', () => {
   it('jde přes POST a ukáže novou adresu', async () => {
-    vi.stubGlobal('confirm', () => true);
     const calls = stubFetch(() => Promise.resolve(json(info('novy'))));
     const button = await renderCard();
     expect(calls).toEqual([{ url: '/status/api.php?action=heartbeat_info&monitor_id=6', method: 'GET' }]);
 
     fireEvent.click(button);
+    await answer('Nový token');
     await screen.findAllByText(/token=novy/);
     expect(calls[1]).toEqual({
       url: '/status/api.php?action=heartbeat_info&monitor_id=6&regenerate=1',
@@ -75,20 +80,21 @@ describe('HeartbeatCard: nový token', () => {
   });
 
   it('bez potvrzení se nic neodešle', async () => {
-    vi.stubGlobal('confirm', () => false);
     const calls = stubFetch(() => Promise.resolve(json(info('novy'))));
     fireEvent.click(await renderCard());
-    await waitFor(() => expect(calls).toHaveLength(1));
+    await answer('Zrušit');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls).toHaveLength(1);
     expect(screen.getAllByText(/token=stary/).length).toBeGreaterThan(0);
   });
 
   it.each([
     ['server odmítne', () => Promise.resolve(json({ error: 'Vyžadován POST.' }, 403))],
     ['síť selže', () => Promise.reject(new Error('offline'))],
-  ])('když %s, stará adresa zůstane a řekne se to', async (_name, answer) => {
-    vi.stubGlobal('confirm', () => true);
-    stubFetch(answer);
+  ])('když %s, stará adresa zůstane a řekne se to', async (_name, refusal) => {
+    stubFetch(refusal);
     fireEvent.click(await renderCard());
+    await answer('Nový token');
     await screen.findByText(/Nový token se nepodařilo vytvořit/);
     expect(screen.getAllByText(/token=stary/).length).toBeGreaterThan(0);
     expect((screen.getByRole('button', { name: 'Nový token' }) as HTMLButtonElement).disabled).toBe(false);

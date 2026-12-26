@@ -208,7 +208,7 @@ foreach (['schema.sql', 'migrations.php'] as $file) {
 //    site_url and the Pushover user out of the backup. cron_key is shown in
 //    full too, but export_config subtracts it by name: it authorises
 //    node_api.php, cron.php?key= and agent registration.
-$shown_in_full = ['site_url', 'custom_logo_url', 'portal_url', 'pushover_user_key', 'cron_key'];
+$shown_in_full = ['site_url', 'custom_logo_url', 'portal_url', 'privacy_policy_url', 'pushover_user_key', 'cron_key'];
 foreach ($known as $key) {
     if (preg_match('/(pass|secret|token|key|hash|credential|webhook|_url$|dsn)/i', $key)
         && !in_array($key, $secrets, true) && !in_array($key, $shown_in_full, true)) {

@@ -71,6 +71,7 @@ beforeAll(async () => {
     import('@/components/dashboard-layout-editor'),
     // The traffic card's chunk brings the chart library.
     import('./dashboard-traffic'),
+    import('./dashboard-panels'),
   ]);
 }, 30_000);
 
@@ -108,7 +109,7 @@ describe('Dashboard: pilulka čerstvosti (živě jen z časů měření)', () =>
   it('čerstvý seznam „Živě“ podle nejnovější kontroly; selhané obnovení = varování a seznam zůstane', async () => {
     const { container } = render(
       <LanguageProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={['/?view=panels']}>
           <ShellProvider>
             <Header />
             <DashboardPage />

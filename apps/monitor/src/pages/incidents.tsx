@@ -24,7 +24,7 @@ import { Input } from '@/components/ui/input';
 import { KeyValueList } from '@/components/ui/key-value';
 import { Panel } from '@/components/ui/panel';
 import { Pill } from '@/components/ui/pill';
-import { appApi } from '@/api/app-api';
+import { apiBody, appApi } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { formatDuration } from '@/lib/metric-format';
@@ -74,7 +74,7 @@ export function IncidentsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, op, ...extra }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       loadIncidents();
       return true;
@@ -228,7 +228,7 @@ export function IncidentsPage() {
           message: t('incidents.reopen_message', 'Incident znovu otevřen, monitor je stále nedostupný.'),
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       loadIncidents();
     } catch (e) {
@@ -375,7 +375,7 @@ export function IncidentsPage() {
           ...(affectedScope === 'all' ? {} : { monitorId: Number(affectedScope) }),
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
 
       loadIncidents();
@@ -433,7 +433,10 @@ export function IncidentsPage() {
       )}
 
       {showNewIncidentModal && isAdmin && (
-        <Panel icon={Megaphone} title={t('incidents.create_modal_title', 'Nahlásit nový incident / Plánovanou údržbu')}>
+        <Panel
+          icon={Megaphone}
+          title={t('incidents.create_modal_title', 'Nahlásit nový incident nebo plánovanou údržbu')}
+        >
           <form onSubmit={handleCreateIncident} className="space-y-4">
             <div className="grid gap-4 md:grid-cols-2">
               <label className="block space-y-1">
@@ -448,7 +451,7 @@ export function IncidentsPage() {
               </label>
 
               <label className="block space-y-1">
-                <span className="micro-label">{t('incidents.scope_label', 'Zasažená služba / Rozsah')}</span>
+                <span className="micro-label">{t('incidents.scope_label', 'Zasažená služba / rozsah')}</span>
                 <select
                   value={affectedScope}
                   onChange={(e) => setAffectedScope(e.target.value)}

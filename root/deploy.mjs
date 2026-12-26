@@ -21,6 +21,7 @@ import {
   MARK_BEGIN,
   MARK_END,
   notProxiedProblems,
+  PORTAL_PAGES,
   publicStatusPageUrls,
   redirectProblems,
   ROOT_DIRS,
@@ -71,14 +72,15 @@ function bust(url, tag) {
 }
 
 /**
- * The portal's home page, the public status page and every public custom
+ * The pages of the portal, the public status page and every public custom
  * status page, read as an anonymous visitor: exactly what a crawler may open.
  * A failed answer throws (publicStatusPageUrls too), so no sitemap is guessed.
  */
 async function sitemapUrls() {
   const r = await get(`${ORIGIN}/status/api.php?action=status_pages`);
   if (r.status !== 200) throw new Error(`status_pages answered HTTP ${r.status}, sitemap not built`);
-  return [`${PUBLIC}/`, `${PUBLIC}/app/public`, ...publicStatusPageUrls(JSON.parse(r.body))];
+  const portal = PORTAL_PAGES.map((p) => PUBLIC + p);
+  return [...portal, `${PUBLIC}/app/public`, ...publicStatusPageUrls(JSON.parse(r.body))];
 }
 
 async function build(out) {
@@ -145,13 +147,15 @@ async function checkRoot(tag) {
     }
   }
   for (const loc of locs) {
-    const s = (await get(loc)).status;
+    const s = (await get(loc.replace(PUBLIC, ORIGIN))).status;
     if (s !== 200) problems.push(`sitemap URL ${loc} answered HTTP ${s}`);
   }
 
   const cases = [
     { path: `/bk-root-check-${Date.now().toString(36)}-missing`, code: '404' },
     { path: '/.env', code: '403' },
+    // The portal's list of deployed files, closed by root/htaccess.block.
+    { path: '/.ftp-deploy-sync-state.json', code: '403' },
     // The bare directories the deploy creates must not list their files.
     ...ROOT_DIRS.map((dir) => ({ path: `/${dir}/`, code: '404' })),
   ];

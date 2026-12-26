@@ -180,6 +180,33 @@ describe('Upozornění jako feed (NetPulse): dlaždice, filtry, čas', () => {
     expect(urls()).toHaveLength(1);
   });
 
+  it('čekající aktualizace mají svůj zdroj a mezi problémy se nepočítají', async () => {
+    stubApi({
+      ...FEED,
+      findings: [
+        FEED.findings[0],
+        finding('update:4:reboot_pending', 4, 'Server', {
+          source: 'update',
+          kind: 'reboot_pending',
+          severity: 'info',
+          title: 'Server čeká na restart',
+        }),
+      ],
+      total: 2,
+      counts: { critical: 1, warning: 0, info: 1 },
+      devices: [device(2, 'E-shop', 'critical', 1), device(4, 'Server', 'info', 1)],
+    });
+    renderPage();
+    expect(await screen.findByText('Server čeká na restart')).toBeTruthy();
+    // The filter by source speaks Czech, not the server's word for it.
+    fireEvent.click(screen.getByRole('button', { name: /Aktualizace/ }));
+    expect(screen.queryByText('Web je mimo provoz')).toBeNull();
+    expect(screen.getByText('Server čeká na restart')).toBeTruthy();
+    expect(screen.queryByText('update')).toBeNull();
+    // One tile of the three is empty: the restart is not a warning.
+    expect(screen.getAllByText('nic takového teď není')).toHaveLength(1);
+  });
+
   it('položka s časem říká, jak dlouho trvá; přesný čas je v titulku', async () => {
     stubApi();
     renderPage();

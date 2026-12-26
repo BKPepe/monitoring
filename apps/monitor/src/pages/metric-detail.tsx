@@ -46,6 +46,7 @@ import { useLanguage } from '@/context/language-context';
 import { convertRate, formatRate, isRateMetric, suggestRateUnit, RATE_UNITS, type RateUnit } from '@/lib/rate-units';
 import { insertGaps, medianStep } from '@/lib/series-gaps';
 import { chartCoverageStart, formatCoverageDay } from '@/lib/window-coverage';
+import { extentOf } from '@/lib/extent';
 import { percentile } from '@/lib/percentiles';
 import { metricHelp } from '@/lib/metric-help';
 import { betterDirection } from '@/lib/metric-direction';
@@ -580,6 +581,11 @@ export function MetricDetailPage() {
                 'dns_resolver_failed',
                 'public_ipv4_lost',
                 'wan_ipv6_lost',
+                // What a server says of itself (agent_alerts.php).
+                'oom_kill',
+                'ups_on_battery',
+                'service_failed',
+                'disk_smart_failed',
               ].includes(e.type)
                 ? ('alert' as const)
                 : ('info' as const),
@@ -1538,7 +1544,8 @@ function computeStats(points: { t: number; v: number | null }[]): {
   p5: number | null;
 } {
   const values = points.map((p) => p.v).filter((v): v is number => v != null);
-  if (values.length === 0) {
+  const range = extentOf(values);
+  if (range === null) {
     return { current: null, avg: null, min: null, max: null, p50: null, p95: null, p99: null, p5: null };
   }
   const round = (n: number) => Math.round(n * 100) / 100;
@@ -1549,8 +1556,8 @@ function computeStats(points: { t: number; v: number | null }[]): {
   return {
     current: round(values[values.length - 1]),
     avg: round(values.reduce((s, v) => s + v, 0) / values.length),
-    min: round(Math.min(...values)),
-    max: round(Math.max(...values)),
+    min: round(range.min),
+    max: round(range.max),
     // Percentiles from the SAME array as the tiles above, so a chart and its
     // numbers can never disagree. Average plus peak was the least informative
     // pair available for latency: one timeout owns the peak, the average hides

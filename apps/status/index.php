@@ -15,10 +15,6 @@
  *   (bk_legacy_monitor_hidden).
  */
 require_once __DIR__ . '/bootstrap.php';
-// After bootstrap.php: db.php sets the session cookie's flags first.
-if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
-    @session_start();
-}
 
 $bk_legacy_metric_view = ($_GET['view'] ?? '') === 'metric';
 if ($bk_legacy_metric_view || isset($_GET['expand'])) {

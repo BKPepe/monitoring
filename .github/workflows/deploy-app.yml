@@ -28,6 +28,10 @@ jobs:
       # deploy.yml and quality.yml builds every workspace, so building it here
       # only let a broken site hold back an /app deploy.
       - name: Build React Monitor SPA
+        env:
+          # The head of /app/public with our name and canonical URL. The
+          # published package (release.yml) is built without it.
+          PUBLIC_HEAD: heads/bloodkings.html
         run: |
           npm ci
           npm run build --workspace=apps/monitor

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { LanguageProvider } from '@/context/language-context';
 import { Footer } from './footer';
 
@@ -33,5 +33,17 @@ describe('Patička: dokumentace API', () => {
     expect(dialog.textContent).toContain(`GET ${window.location.origin}/status/metrics.php`);
     expect(dialog.textContent).not.toContain('bloodkings.eu');
     expect(dialog.textContent).not.toContain('/api/v1/');
+  });
+
+  it.each([true, false])('na stránku s agenty vede jen správce (%s)', async (isAdmin) => {
+    render(
+      <LanguageProvider>
+        <Footer version="0.0.1+abc1234" isAdmin={isAdmin} />
+      </LanguageProvider>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Dokumentace' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByRole('link', { name: 'API a agenti' }) !== null).toBe(isAdmin);
+    expect(dialog.textContent?.includes('API a agenti (jen pro správce).')).toBe(!isAdmin);
   });
 });

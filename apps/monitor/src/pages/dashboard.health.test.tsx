@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { DashboardPage } from './dashboard';
+// The page loads the panels on demand. Imported here, they are ready when it asks.
+import './dashboard-panels';
 
 /**
  * The network's health ring reads the shared appApi.getHealth(): the
@@ -12,6 +14,10 @@ import { DashboardPage } from './dashboard';
  */
 const json = (body: unknown, status = 200) =>
   ({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) }) as Response;
+
+/** The first look at the whole page takes longer than the default second on a busy computer. */
+const FIRST_RENDER = { timeout: 5000 };
+const RING = 'Zdraví sítě: 80 ze 100, Ucházející';
 
 const MONITORS = [
   { id: 1, name: 'E-shop', type: 'web', status: 'up', target: 'https://example.test', category: 'Weby' },
@@ -72,7 +78,7 @@ afterEach(() => {
 function renderPage() {
   return render(
     <LanguageProvider>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/?view=panels']}>
         <DashboardPage />
       </MemoryRouter>
     </LanguageProvider>
@@ -84,7 +90,7 @@ describe('Dashboard: zdraví sítě ze sdíleného appApi.getHealth()', () => {
     const healthUrls = stubApi(() => json(HEALTH));
     renderPage();
 
-    expect(await screen.findByRole('img', { name: 'Zdraví sítě: 80 ze 100, Ucházející' })).toBeTruthy();
+    expect(await screen.findByRole('img', { name: RING }, FIRST_RENDER)).toBeTruthy();
     expect(healthUrls()).toEqual(['/status/api.php?action=health&lang=cs']);
   });
 
@@ -93,12 +99,12 @@ describe('Dashboard: zdraví sítě ze sdíleného appApi.getHealth()', () => {
     stubApi(() => (healthy ? json(HEALTH) : json({ error: 'health_unavailable' }, 500)));
     renderPage();
 
-    const message = await screen.findByText('Skóre zdraví se nepodařilo načíst.');
+    const message = await screen.findByText('Skóre zdraví se nepodařilo načíst.', {}, FIRST_RENDER);
     expect(screen.queryByRole('img', { name: /Zdraví sítě/ })).toBeNull();
 
     healthy = true;
     const alert = message.closest('[role="alert"]') as HTMLElement;
     fireEvent.click(within(alert).getByRole('button', { name: 'Zkusit znovu' }));
-    expect(await screen.findByRole('img', { name: 'Zdraví sítě: 80 ze 100, Ucházející' })).toBeTruthy();
+    expect(await screen.findByRole('img', { name: RING }, FIRST_RENDER)).toBeTruthy();
   });
 });

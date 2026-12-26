@@ -87,6 +87,23 @@ describe('playground /api/test', () => {
     }
   });
 
+  it('třináctý požadavek za minutu z jedné adresy dostane 429, cizí adresa ne', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('x', { status: 200 }))
+    );
+    const ask = async (ip: string) => {
+      const request = new Request('https://api.bloodkings.eu/api/test?url=https%3A%2F%2Fexample.com', {
+        headers: { 'CF-Connecting-IP': ip },
+      });
+      return (await worker.fetch(request, {}, undefined)).status;
+    };
+    const statuses: number[] = [];
+    for (let i = 0; i < 13; i++) statuses.push(await ask('203.0.113.1'));
+    expect(statuses).toEqual([...Array<number>(12).fill(200), 429]);
+    expect(await ask('203.0.113.2')).toBe(200);
+  });
+
   it('veřejná adresa na standardním portu projde', async () => {
     for (const target of ['https://example.com:443/', 'http://example.com:80/', 'http://93.184.215.14/']) {
       const { status } = await check(target, new Response('x', { status: 200 }));

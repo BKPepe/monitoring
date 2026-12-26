@@ -12,6 +12,9 @@ concurrency:
   group: quality-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   frontend:
     name: Frontend (lint, format, types, build)
@@ -205,10 +208,11 @@ jobs:
       # 1G stopped being enough at 15,000 lines. At 21,000 lines 2G crashed
       # in two of three local runs of the same tree: a worker takes the next
       # job as soon as it finishes one, so what shares a worker with
-      # functions.php changes from run to run. 3G is a ceiling, not an
-      # allocation.
+      # functions.php changes from run to run. On 25 Dec 2026 a worker went
+      # over 3G. One process alone took 3.33 GB for the whole backend, so no
+      # worker can need more than 4G. It is a ceiling, not an allocation.
       - name: PHPStan (level 0, bez baseline)
-        run: phpstan analyse --no-progress --memory-limit=3G
+        run: phpstan analyse --no-progress --memory-limit=4G
 
       # Taint analyza: sleduje cestu od $_GET/$_POST/$_COOKIE/$_SERVER az k
       # nebezpecnemu mistu (echo do HTML, SQL, include). Pri prvnim behu nasla

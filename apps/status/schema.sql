@@ -115,6 +115,14 @@ CREATE TABLE IF NOT EXISTS `monitors` (
   -- The last error lines of the router's log may leave the router (masked, at most 5, kept in
   -- last_details only). 0 = the owner switched it off for this monitor; the agent is told so.
   `log_lines_enabled` TINYINT(1) NOT NULL DEFAULT 1,
+  -- The service the device's agent restarts when this monitor is down (service_restart.php).
+  -- NULL = none, the default.
+  `restart_service` VARCHAR(128) DEFAULT NULL,
+  -- 1 = a router's WAN is restarted by itself when it is lost and the router runs on its backup.
+  -- Only with restart_wan in allowed_actions (bk_wan_restart_due).
+  `restart_wan` TINYINT(1) NOT NULL DEFAULT 0,
+  -- 1 = tell about a certificate a browser would not take. 0 for a website that has its own on purpose.
+  `cert_check` TINYINT(1) NOT NULL DEFAULT 1,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX (`agent_key`),
   -- Named as the migration names it, which then finds it there (1826).
@@ -357,10 +365,12 @@ CREATE TABLE IF NOT EXISTS `agent_actions` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `monitor_id` INT NOT NULL,
   `action_type` VARCHAR(50) NOT NULL,
-  `service_name` VARCHAR(64) DEFAULT NULL, -- jen pro restart_service
+  `service_name` VARCHAR(128) DEFAULT NULL, -- jen pro restart_service
+  `automatic` TINYINT(1) NOT NULL DEFAULT 0, -- 1 = the monitoring itself (service_restart.php), 0 = an administrator
   `status` VARCHAR(20) NOT NULL DEFAULT 'pending', -- 'pending', 'sent', 'executed', 'failed'
   `result_message` TEXT NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  `sent_at` DATETIME DEFAULT NULL, -- when the agent got it, NULL for one it never came for
   `executed_at` DATETIME DEFAULT NULL,
   FOREIGN KEY (`monitor_id`) REFERENCES `monitors`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -435,6 +445,34 @@ CREATE TABLE IF NOT EXISTS `notification_log` (
   KEY `idx_notif_monitor` (`monitor_id`, `id`),
   KEY `idx_notif_created` (`created_at`),
   KEY `idx_notif_kind` (`kind`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- The monitors of a message about several of them. Its row in
+-- notification_log has no monitor_id then.
+CREATE TABLE IF NOT EXISTS `notification_log_monitors` (
+  `log_id` INT NOT NULL,
+  `monitor_id` INT NOT NULL,
+  PRIMARY KEY (`log_id`, `monitor_id`),
+  KEY `idx_notif_monitors_monitor` (`monitor_id`),
+  CONSTRAINT `fk_notif_monitors_log` FOREIGN KEY (`log_id`) REFERENCES `notification_log`(`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_notif_monitors_monitor` FOREIGN KEY (`monitor_id`) REFERENCES `monitors`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Alerts that wait for the others of the same run, so that an outage of ten
+-- sites is one message (bk_alert_flush), or for the end of the quiet hours. A
+-- row is deleted once it was sent.
+CREATE TABLE IF NOT EXISTS `alert_queue` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `monitor_id` INT NOT NULL,
+  `status` VARCHAR(32) NOT NULL,
+  `reason` TEXT NOT NULL,
+  `occurred_at` DATETIME NOT NULL, -- when the state changed by the clock of PHP, the time a message prints
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, -- how old a row is, by the clock of the database
+  `claimed_at` TIMESTAMP NULL DEFAULT NULL, -- when a process took it to send it, by the same clock
+  `batch` CHAR(16) DEFAULT NULL, -- which one
+  `tries` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  `held` TINYINT(1) NOT NULL DEFAULT 0, -- 1 = came in quiet hours and waits for their end
+  CONSTRAINT `fk_alert_queue_monitor` FOREIGN KEY (`monitor_id`) REFERENCES `monitors`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `metrics_daily` (
@@ -614,6 +652,68 @@ CREATE TABLE IF NOT EXISTS `router_rec_state` (
   CONSTRAINT `fk_rec_state_monitor` FOREIGN KEY (`monitor_id`) REFERENCES `monitors`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- The link from a device to the control panel of its hosting (SolusVM 1, see
+-- hosting_panel.php). The key and the hash can also switch the server off, so
+-- no answer of the API carries them, nor does the exported configuration.
+CREATE TABLE IF NOT EXISTS `hosting_links` (
+  `asset_id` INT NOT NULL PRIMARY KEY,
+  `panel_origin` VARCHAR(255) NOT NULL, -- https://host[:port]
+  `api_key` VARCHAR(255) NOT NULL,
+  `api_hash` VARCHAR(255) NOT NULL,
+  `state` VARCHAR(10) DEFAULT NULL, -- online, offline or disabled, NULL when the last question brought none or nobody has asked
+  `error` VARCHAR(20) DEFAULT NULL, -- why it brought none (bk_solusvm_verdict)
+  `detail` VARCHAR(255) DEFAULT NULL, -- in the words of the panel or of curl
+  `checked_at` DATETIME DEFAULT NULL,
+  `offline_since` DATETIME DEFAULT NULL, -- the first of the offline answers in a row (bk_hosting_ask)
+  `auto_start` TINYINT(1) NOT NULL DEFAULT 0, -- cron may switch the server on (bk_hosting_run)
+  `told` VARCHAR(100) NOT NULL DEFAULT '', -- what was asked and told in this outage (bk_hosting_run_device)
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT `fk_hosting_links_asset` FOREIGN KEY (`asset_id`) REFERENCES `assets`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Every command to switch a linked server on, written down before it is sent.
+-- The limits of the automatic start are counted here, which is why a new key
+-- in hosting_links does not reset them.
+CREATE TABLE IF NOT EXISTS `hosting_starts` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `asset_id` INT NOT NULL,
+  `automatic` TINYINT(1) NOT NULL, -- 1 = cron, 0 = a person
+  `user_id` INT DEFAULT NULL, -- the account that is no administrator and may do so (hosting_starters), 0 once it is deleted, else NULL
+  `requested_at` DATETIME NOT NULL,
+  `result` VARCHAR(20) DEFAULT NULL, -- accepted, or why not (bk_solusvm_verdict), NULL until the panel answers, for good when the run ended before that
+  `detail` VARCHAR(255) DEFAULT NULL,
+  `back_at` DATETIME DEFAULT NULL, -- when the server was heard again
+  KEY `idx_hosting_starts_asset` (`asset_id`, `requested_at`),
+  CONSTRAINT `fk_hosting_starts_asset` FOREIGN KEY (`asset_id`) REFERENCES `assets`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Which users may switch a linked server on, as an administrator allowed it.
+-- Only for as long as they see a monitor of the device: a right that ended is
+-- deleted (bk_hosting_tidy_users), so it does not come back by itself.
+CREATE TABLE IF NOT EXISTS `hosting_starters` (
+  `asset_id` INT NOT NULL,
+  `user_id` INT NOT NULL,
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`asset_id`, `user_id`),
+  KEY `idx_hosting_starters_user` (`user_id`),
+  CONSTRAINT `fk_hosting_starters_asset` FOREIGN KEY (`asset_id`) REFERENCES `assets`(`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_hosting_starters_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- The registered names the monitored websites run on, see domains.php.
+CREATE TABLE IF NOT EXISTS `domains` (
+  `name` VARCHAR(190) NOT NULL PRIMARY KEY, -- "example.cz" of www.example.cz
+  `ends_on` DATE DEFAULT NULL, -- the day its registration ends
+  `answered_at` DATETIME DEFAULT NULL, -- when the registry last gave that day, NULL = an administrator typed it in
+  `watched` TINYINT(1) NOT NULL DEFAULT 1, -- 0 = nobody is warned about it
+  `asked_at` DATETIME DEFAULT NULL, -- when the registry was last asked
+  `registry` VARCHAR(12) DEFAULT NULL, -- what came of it (bk_domain_verdict, bk_domains_ask)
+  `seen_at` DATETIME DEFAULT NULL, -- when DNS last had it or the registry last gave its day, NULL = never
+  `told` SMALLINT DEFAULT NULL, -- the last step told, in days (bk_domain_step)
+  `tried_at` DATETIME DEFAULT NULL, -- when a message about the next one went out that nobody took yet
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Profily metrik (presety) - sdílené nastavení, které jde přiřadit víc monitorům.
 -- Public e-mail subscriptions (double opt-in; token hashes only).
 CREATE TABLE IF NOT EXISTS `public_subscribers` (
@@ -654,7 +754,7 @@ CREATE TABLE IF NOT EXISTS `metric_presets` (
   UNIQUE KEY `uniq_preset_name` (`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Veřejné status stránky: vlastní výběr monitorů, slug a viditelnost.
+-- Veřejné stavové stránky: vlastní výběr monitorů, slug a viditelnost.
 CREATE TABLE IF NOT EXISTS `status_pages` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `title` VARCHAR(120) NOT NULL,

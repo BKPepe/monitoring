@@ -26,6 +26,13 @@ export function UserMenu({
     .join('')
     .toUpperCase();
 
+  // Signed out, the row invites to sign in and `role` is the sentence under it.
+  const roleName = isLoggedOut
+    ? role
+    : role === 'admin'
+      ? t('users.role_admin', 'Administrátor')
+      : t('users.role_user', 'Uživatel');
+
   const identity = (
     <div
       className={cn(
@@ -40,7 +47,7 @@ export function UserMenu({
       {!collapsed && (
         <div className="min-w-0 leading-tight">
           <p className="truncate text-sm font-medium">{name}</p>
-          <p className="text-muted-foreground truncate text-xs">{role}</p>
+          <p className="text-muted-foreground truncate text-xs">{roleName}</p>
         </div>
       )}
     </div>
@@ -51,7 +58,7 @@ export function UserMenu({
   if (isLoggedOut) {
     return (
       <div className="border-t border-sidebar-border p-1.5">
-        <Link to="/setup" title={t('user_menu.login_title', 'Přihlásit se / Nastavit')} className={linkClass}>
+        <Link to="/setup" title={t('user_menu.login_title', 'Přihlásit se / nastavit')} className={linkClass}>
           {identity}
         </Link>
       </div>

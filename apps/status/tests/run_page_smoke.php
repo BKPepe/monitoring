@@ -56,8 +56,8 @@ if ($monitor_id === null) {
  */
 $pages = [
     // Old addresses since D1: the public status page is /app/public.
-    '/' => ['veřejná status stránka (stará adresa)', [301], $app . '/public'],
-    '/index.php' => ['status stránka přímo (stará adresa)', [301], $app . '/public'],
+    '/' => ['veřejná stavová stránka (stará adresa)', [301], $app . '/public'],
+    '/index.php' => ['stavová stránka přímo (stará adresa)', [301], $app . '/public'],
     '/index.php?page=neexistuje' => ['stará adresa neexistující stránky stavu', [404]],
     // An old address since D1: the monitor's page in /app, for everyone.
     "/monitor.php?id={$monitor_id}" => ['detail monitoru (stará adresa)', [301], $app . "/infrastructure/{$monitor_id}"],
@@ -323,20 +323,27 @@ foreach ($error_pages as $path => [$label, $status, $server_rule]) {
 }
 
 /**
- * The session cookie's flags.
+ * The session cookie: its flags, and nobody gets one for nothing.
  *
  * The admin login rides on this cookie. Until 09/2026 it went out without
  * HttpOnly (any injected script could read it) and without SameSite (other
  * sites' requests carried it), because the deployed config.php started the
  * session without its own flags. db.php and .user.ini now set them before
  * anything can start a session; this reads the real header a visitor gets.
- * No cookie at all is a failure too: the sign-in form cannot work without one.
+ *
+ * It is read where a session starts. The OAuth start is a plain GET that opens
+ * one before it looks at the provider, and no cookie there is a failure too:
+ * no sign-in lasts without one. A visitor who only looks gets none
+ * (bk_session_settle), and that is asked here because the deployed config.php,
+ * which starts the session, is not the one in the repository.
  */
 $cookie_pages = [
-    '/admin.php' => 'cookie přihlášení (admin)',
-    '/api.php?action=session' => 'cookie přihlášení (aplikace)',
+    '/api.php?action=oauth_start' => ['cookie přihlášení', true],
+    '/api.php?action=session' => ['návštěvník bez cookie (aplikace)', false],
+    '/api.php?action=public_status' => ['návštěvník bez cookie (stav)', false],
+    '/rss.php' => ['návštěvník bez cookie (RSS)', false],
 ];
-foreach ($cookie_pages as $path => $label) {
+foreach ($cookie_pages as $path => [$label, $starts_session]) {
     $ch = curl_init($base . $path);
     curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true,
@@ -360,6 +367,11 @@ foreach ($cookie_pages as $path => $label) {
     $problem = null;
     if ($raw === false) {
         $problem = 'požadavek selhal';
+    } elseif (!$starts_session) {
+        if ($cookies !== []) {
+            $problem = 'návštěvník dostal cookie '
+                . implode(', ', array_map(fn (string $c): string => (string)strtok($c, '='), $cookies));
+        }
     } elseif ($cookies === []) {
         $problem = 'nepřišla žádná cookie relace - přihlášení bez ní nefunguje';
     } else {

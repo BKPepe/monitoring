@@ -8,6 +8,8 @@
 require_once __DIR__ . '/bootstrap.php';
 require_once __DIR__ . '/lang.php';
 require_once __DIR__ . '/cron_check.php';
+require_once __DIR__ . '/hosting_panel.php';
+require_once __DIR__ . '/domains.php';
 
 // Runs only from the CLI or with the correct security key in the URL
 $is_cli = (php_sapi_name() === 'cli' || !isset($_SERVER['HTTP_HOST']));
@@ -19,6 +21,11 @@ if (!$is_cli && !empty($cron_key)) {
     if (!is_string($_GET['key'] ?? null) || !hash_equals((string)$cron_key, $_GET['key'])) {
         http_response_code(403);
         exit("Neoprávněný přístup ke cronu. Zadejte správný klíč '?key=...'");
+    }
+} elseif (!$is_cli) {
+    $bk_cron_wait = bk_cron_open_wait((string)get_setting('last_cron_run', ''), (string)get_setting('last_cron_duration_ms', ''), time());
+    if ($bk_cron_wait > 0) {
+        exit("Poslední běh začal před chvílí, tento se přeskakuje. Další je možný za {$bk_cron_wait} s.\n");
     }
 }
 
@@ -187,15 +194,18 @@ try {
     error_log('[cron] Denní dostupnost v čase selhala: ' . $e->getMessage());
 }
 
-// Prune old logs (older than 30 days) to save DB space
+// Prune old logs to save DB space, and to keep nothing about people for longer
+// than the privacy page says: it prints the same bk_personal_data_limits().
 try {
-    $pdo->exec("DELETE FROM monitor_logs WHERE checked_at < DATE_SUB(NOW(), INTERVAL 30 DAY)");
-    $pdo->exec("DELETE FROM vps_metrics WHERE checked_at < DATE_SUB(NOW(), INTERVAL 30 DAY)");
-    // Audit log: longer retention (90 days) - security records
-    $pdo->exec("DELETE FROM audit_log WHERE created_at < DATE_SUB(NOW(), INTERVAL 90 DAY)");
+    $limits = bk_personal_data_limits();
+    $pdo->prepare("DELETE FROM monitor_logs WHERE checked_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['measurement_days']]);
+    $pdo->prepare("DELETE FROM vps_metrics WHERE checked_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['measurement_days']]);
+    $audit_deleted = bk_prune_audit_log($pdo);
+    echo "Bezpečnostní záznamy: smazáno {$audit_deleted}.\n";
     // Event timeline: a year. It was never pruned at all - every threshold,
     // agent reconnect and remote action since the install, forever.
-    $pdo->exec("DELETE FROM monitor_events WHERE occurred_at < DATE_SUB(NOW(), INTERVAL 365 DAY)");
+    $pdo->prepare("DELETE FROM monitor_events WHERE occurred_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['event_days']]);
+    $pdo->prepare("DELETE FROM hosting_starts WHERE requested_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['event_days']]);
     echo "Vyčištění starých dat dokončeno.\n";
 
     // --- Process history --------------------------------------------------
@@ -234,11 +244,16 @@ try {
 
     // --- Outgoing messages -------------------------------------------------
     //
-    // 180 days, moved out of the inline DELETE above: the log stopped being an
-    // alert history when send_email() started writing every kind of message
+    // Half a year, moved out of the inline DELETE above: the log stopped being
+    // an alert history when send_email() started writing every kind of message
     // into it, and "did that invitation ever arrive?" gets asked months later.
     $notif = bk_prune_notification_log($pdo);
-    echo "Protokol odchozích zpráv: smazáno {$notif['deleted']} řádků starších 180 dnů.\n";
+    echo "Protokol odchozích zpráv: smazáno {$notif['deleted']} starých řádků.\n";
+
+    // --- Public subscribers ------------------------------------------------
+    $subs = bk_prune_public_subscribers($pdo);
+    echo "Veřejní odběratelé: vymazáno {$subs['ips']} IP adres, smazáno {$subs['unconfirmed']} nepotvrzených, "
+        . "v protokolu zpráv zamaskováno {$subs['masked']} adres.\n";
 } catch (PDOException $e) {
     echo "Chyba při čištění starých logů: " . $e->getMessage() . "\n";
 }
@@ -339,6 +354,21 @@ try {
     error_log('[cron] Eskalace selhala: ' . $e->getMessage());
 }
 
+// --- Servers switched off at their hosting ---------------------------------
+//
+// A rented server that went off used to wait for somebody to open the
+// provider's panel. Where the owner linked the device to it and allowed the
+// automatic start, this asks the panel and switches the server on. It comes
+// after the checks, which say whether anything of the server still answers.
+try {
+    foreach (bk_hosting_run($pdo, time()) as $line) {
+        echo "Panel hostingu: {$line}.\n";
+    }
+} catch (Throwable $e) {
+    error_log('[cron] Kontrola panelů hostingu selhala: ' . $e->getMessage());
+    echo "Chyba při kontrole panelů hostingu: " . $e->getMessage() . "\n";
+}
+
 // --- Self-check of the site's own public API -------------------------------
 //
 // On 27 Sep 2026 every PHP answer began with two stray bytes for an hour: /app
@@ -357,6 +387,37 @@ try {
     // Never takes the run down; the error log says why the check did not happen.
     error_log('[cron] Kontrola vlastního API selhala: ' . $e->getMessage());
     echo "Chyba při kontrole vlastního API: " . $e->getMessage() . "\n";
+}
+
+// --- Domains whose registration ends --------------------------------------
+//
+// A domain nobody renewed takes the site and its mail with it. Every check is
+// fine until that day, so the administrators hear about it ahead of time.
+try {
+    bk_domains_ask($pdo, time());
+    foreach (bk_domains_run($pdo, time()) as $name) {
+        echo "Doména {$name}: správci dostali upozornění na konec registrace.\n";
+    }
+} catch (Throwable $e) {
+    // Never takes the run down: the findings in /app list the domain as well.
+    error_log('[cron] Kontrola domén selhala: ' . $e->getMessage());
+}
+
+// --- Alert channels that stopped working ----------------------------------
+//
+// WhatsApp refused 91 messages in a row in November 2026 and only /app said so.
+// The administrators now hear about a broken channel through one that works.
+try {
+    $cn = bk_channel_notice_run($pdo, time());
+    if ($cn['told'] !== []) {
+        echo 'VAROVÁNÍ: kanál opakovaně selhává (' . implode(', ', $cn['told']) . "), správci to dostali jinou cestou.\n";
+    }
+    if ($cn['untold'] !== []) {
+        echo 'VAROVÁNÍ: kanál opakovaně selhává (' . implode(', ', $cn['untold']) . ") a žádný jiný zprávu nepřijal.\n";
+    }
+} catch (Throwable $e) {
+    // Never takes the run down: /app still shows the failing channel.
+    error_log('[cron] Kontrola kanálů selhala: ' . $e->getMessage());
 }
 
 // --- Stamp of this run ----------------------------------------------------

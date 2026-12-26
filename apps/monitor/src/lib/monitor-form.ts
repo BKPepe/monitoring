@@ -1,4 +1,5 @@
 import type { ApiMonitor } from '@/api/app-api';
+import { monitorTypeProfile } from '@/lib/monitor-type';
 
 /**
  * The monitor editor's form: one object, filled from a monitor or for a new
@@ -80,6 +81,10 @@ export interface MonitorForm {
    * is then left out of the save and the stored value stays as it is.
    */
   logLinesEnabled: boolean | null;
+  /** The WAN is restarted by itself when the router runs on its backup. null as above. */
+  restartWan: boolean | null;
+  /** A certificate a browser would not take is told about, on by default. null as above. */
+  certCheck: boolean | null;
   /**
    * On the public status page (W1-G3, owner decision 5.3). `readPublic` is what
    * the server answered for this monitor (its own choice or its type's
@@ -139,6 +144,8 @@ export interface MonitorPayload {
   hdd_threshold: number;
   remote_actions_enabled: 0 | 1;
   log_lines_enabled?: 0 | 1;
+  restart_wan?: 0 | 1;
+  cert_check?: 0 | 1;
   is_public?: 0 | 1;
   allowed_actions: string[];
   enabled_metrics: string[];
@@ -214,6 +221,8 @@ export function emptyMonitorForm(): MonitorForm {
     hddThreshold: '90',
     remoteActionsEnabled: false,
     logLinesEnabled: null,
+    restartWan: null,
+    certCheck: null,
     readPublic: null,
     publicChoice: null,
     allowedActions: [...DEFAULT_ALLOWED_ACTIONS],
@@ -295,6 +304,8 @@ export function formFromMonitor(mon: ApiMonitor): MonitorForm {
     hddThreshold: mon.hddThreshold != null ? String(mon.hddThreshold) : '90',
     remoteActionsEnabled: mon.remoteActionsEnabled ?? false,
     logLinesEnabled: typeof mon.logLinesEnabled === 'boolean' ? mon.logLinesEnabled : null,
+    restartWan: typeof mon.restartWan === 'boolean' ? mon.restartWan : null,
+    certCheck: typeof mon.certCheck === 'boolean' ? mon.certCheck : null,
     readPublic: typeof mon.isPublic === 'boolean' ? mon.isPublic : null,
     publicChoice: null,
     allowedActions: mon.allowedActions ?? [],
@@ -366,7 +377,11 @@ export function formToPayload(form: MonitorForm, id: number | null, assetId: num
     rcon_password: form.rconPassword || null,
     monitored_processes: form.monitoredProcesses || null,
     preset_id: form.presetId === '' ? null : parseInt(form.presetId, 10),
-    latency_threshold_ms: form.latencyThresholdMs === '' ? null : parseInt(form.latencyThresholdMs, 10),
+    // Where nothing measures a response, a limit of it would never be judged.
+    latency_threshold_ms:
+      form.latencyThresholdMs === '' || !monitorTypeProfile(form.type).latency
+        ? null
+        : parseInt(form.latencyThresholdMs, 10),
     latency_threshold_mins: form.latencyThresholdMins,
     cpu_threshold: parseInt(form.cpuThreshold, 10) || 90,
     ram_threshold: parseInt(form.ramThreshold, 10) || 95,
@@ -376,6 +391,12 @@ export function formToPayload(form: MonitorForm, id: number | null, assetId: num
     // switch the lines on again by being saved as the default.
     ...(form.type === 'openwrt' && form.logLinesEnabled !== null
       ? { log_lines_enabled: form.logLinesEnabled ? (1 as const) : (0 as const) }
+      : {}),
+    ...(form.type === 'openwrt' && form.restartWan !== null
+      ? { restart_wan: form.restartWan ? (1 as const) : (0 as const) }
+      : {}),
+    ...(form.type === 'web' && form.certCheck !== null
+      ? { cert_check: form.certCheck ? (1 as const) : (0 as const) }
       : {}),
     ...(form.publicChoice !== null ? { is_public: form.publicChoice ? (1 as const) : (0 as const) } : {}),
     allowed_actions: form.allowedActions,

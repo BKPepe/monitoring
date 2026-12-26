@@ -53,10 +53,9 @@ try {
   process.exit(1);
 }
 
-// Vite píše absolutní cesty s base (/app/assets/...); zajímá nás jméno souboru.
-const referenced = [...html.matchAll(/(?:src|href)="([^"]*\/assets\/[^"]+)"/g)].map((m) =>
-  m[1].slice(m[1].lastIndexOf('/') + 1)
-);
+// Vite writes absolute paths with its base, so only /app/assets/ holds files of
+// this build. The icon of the browser tab comes from /status/assets/.
+const referenced = [...html.matchAll(/(?:src|href)="\/app\/assets\/([^"]+)"/g)].map((m) => m[1]);
 const critical = [...new Set(referenced)];
 
 if (critical.length === 0) {

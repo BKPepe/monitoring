@@ -14,6 +14,9 @@ if (count(get_included_files()) === 1) {
     exit;
 }
 
+require_once __DIR__ . '/service_restart.php';
+require_once __DIR__ . '/agent_alerts.php';
+
 /**
  * Handles one report of the agent of $monitor and returns the answer:
  * code 200 with the payload, or 500 when the transaction failed (rolled back).
@@ -141,7 +144,6 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
     // Signal z HiLink API modemu (agent 1.5.15+) - bez nej zustavaji null.
     $ow_lte_rssi = bk_agent_num($data, 'lte_rssi');
     $ow_lte_pci = bk_agent_int($data, 'lte_pci');
-    $ow_lte_cell_id = bk_agent_str($data, 'lte_cell_id');
     $ow_lte_bandwidth = bk_agent_str($data, 'lte_bandwidth');
     $ow_lte_plmn = bk_agent_str($data, 'lte_plmn');
     $ow_lte_device = bk_agent_str($data, 'lte_device');
@@ -261,18 +263,15 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         }
     }
 
-    // Process checks for the VPS
-    $missing_processes = [];
-    $monitored_processes_str = $monitor['monitored_processes'] ?? '';
-    if (!empty($monitored_processes_str)) {
-        $monitored_processes = array_filter(array_map('trim', explode(',', $monitored_processes_str)));
-        $agent_processes = isset($data['processes']) && is_array($data['processes']) ? $data['processes'] : [];
-        foreach ($monitored_processes as $proc) {
-            if (!bk_process_running($proc, $agent_processes)) {
-                $missing_processes[] = $proc;
-            }
-        }
-    }
+    // What the server's own settings let the dashboard restart (agent.sh, agent.py).
+    $bk_restart_services = bk_restart_services_read($data['restart_services'] ?? null);
+
+    // Process checks for the VPS. A list the agent could not read is not a
+    // list of nothing: the last known state holds (bk_watched_processes).
+    $bk_running = bk_agent_process_names($data);
+    $bk_watched = bk_watched_processes((string)($monitor['monitored_processes'] ?? ''), $bk_running,
+        bk_monitor_details($monitor), $bk_now);
+    $missing_processes = $bk_watched['missing'];
 
     if (!empty($missing_processes)) {
         $new_status = 'down';
@@ -425,11 +424,15 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         } elseif ($wan_link['ok'] === true) {
             $wan_bad_streak = 0;
             if ($wan_alert_sent) {
-                $bk_pending_notifications[] = ['wan_restored', 'Primární připojení (WAN) je opět funkční.'];
-                log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'wan_restored', 'Primární připojení (WAN) je opět funkční.');
+                $wan_back = 'Primární připojení (WAN) je opět funkční.'
+                    . (bk_wan_was_restarted($pdo, $monitor_id, time()) ? ' Krátce předtím ho monitoring restartoval.' : '');
+                $bk_pending_notifications[] = ['wan_restored', $wan_back];
+                log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'wan_restored', $wan_back);
                 $wan_alert_sent = false;
             }
         }
+        // Since when, for the automatic restart of the WAN (bk_wan_restart_due).
+        $wan_lost_at = $wan_alert_sent ? (int)($old_details['wan_lost_at'] ?? time()) : null;
     
         $old_details = bk_monitor_details($monitor);
     
@@ -462,9 +465,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
 
         // Latches and events of the router (X14, alert sheet 2.2): the link rate
         // of the WAN port against its baseline, the connection table, the firewall
-        // rules, the local DNS resolver, restarts and OOM kills. Same debounce and
-        // latch pattern as the WAN and LTE alerts above - a signal this report does
-        // not carry leaves its latch untouched.
+        // rules and the local DNS resolver. Same debounce and latch pattern as the
+        // WAN and LTE alerts above - a signal this report does not carry leaves its
+        // latch untouched.
         $bk_router_alerts = bk_router_alert_eval([
             'wan_link_mbit' => bk_agent_num($data, 'wan_link_mbit'),
             'wan_link_dev' => $ow_wan_link_dev,
@@ -476,19 +479,29 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'conntrack_drops' => $ow_wan_steps['steps']['conntrack_drops'],
             'firewall_enabled' => $ow_firewall_enabled,
             'dns_resolver_ok' => $ow_dns_resolver_ok,
+        ], $old_details, $bk_now);
+        // What any machine says of itself: a restart, the memory, the disks, the
+        // power and the services its owner cares for.
+        $bk_agent_type_str = bk_agent_str($data, 'agent_type', 32);
+        $bk_machine_alerts = bk_machine_alert_eval([
+            'agent_type' => strtolower((string)$bk_agent_type_str),
             'uptime' => bk_agent_int($data, 'uptime'),
             'oom_kills' => $ow_oom_kills,
-        ], $old_details, $bk_now);
-        foreach ($bk_router_alerts['events'] as $bk_ev) {
-            // status null = timeline only (X14): conntrack_normal, router_rebooted
-            // and oom_kill belong on the page, not in anyone's phone at night.
+            'virtualization' => $virtualization,
+            'smart' => bk_agent_str($data, 'smart', 255),
+            'ups_status' => $ow_ups_status,
+            'ups_battery_pct' => $ow_ups_battery,
+            'restart_services' => $bk_restart_services,
+        ], $old_details, $bk_in_window, fn (): array => bk_restart_device($pdo, (int)$monitor_id)['monitors'], bk_agent_offline_secs(), $bk_now);
+        foreach (array_merge($bk_router_alerts['events'], $bk_machine_alerts['events']) as $bk_ev) {
+            // status null = timeline only (X14): conntrack_normal and
+            // router_rebooted belong on the page, not in anyone's phone at night.
             if ($bk_ev['status'] !== null) {
-                $bk_pending_notifications[] = [$bk_ev['status'], $bk_ev['message']];
+                $bk_pending_notifications[] = [$bk_ev['status'], $bk_ev['message'] . (isset($bk_ev['more']) ? ' ' . $bk_ev['more'] : '')];
             }
             log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], $bk_ev['type'], $bk_ev['message']);
         }
 
-        $bk_agent_type_str = bk_agent_str($data, 'agent_type', 32);
         $new_data = [
             'cpu' => $cpu,
             'ram' => $ram,
@@ -517,9 +530,16 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'kernel' => $sys_kernel,
             'timezone' => $sys_timezone,
             'reboot_required' => $reboot_required,
+            // Since when, first seen here and kept while it lasts.
+            'reboot_required_since' => $reboot_required === true ? (bk_agent_int($old_details, 'reboot_required_since') ?? $bk_now) : null,
+            'updates' => bk_os_updates_read($data['updates'] ?? null, $old_details['updates'] ?? null, $bk_now),
+            'restart_services' => $bk_restart_services,
             'cloud_provider' => $cloud_provider,
             'virtualization' => $virtualization,
             'missing_processes' => $missing_processes,
+            // Always written, null while the list comes: the merge below
+            // keeps a key that is not there.
+            'processes_unknown_since' => $bk_watched['unknown_since'],
             'version' => bk_agent_str($data, 'version', 32),
             // Explicit key: 'version' gets overwritten by the SERVICE version
             // when details are merged (TS3 etc.) - the agent version must survive under its own name.
@@ -612,7 +632,15 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'wan_ipv6_alert_sent' => $bk_router_alerts['state']['wan_ipv6_alert_sent'],
             // When the last OOM kill happened: the insight is limited to 24 h,
             // because the counter itself only resets at the next reboot (G31).
-            'oom_kill_at' => $bk_router_alerts['state']['oom_kill_at'],
+            'oom_kill_at' => $bk_machine_alerts['state']['oom_kill_at'],
+            // What bk_machine_alert_eval has said already, and since when what it
+            // has not said yet lasts.
+            'oom_told_at' => $bk_machine_alerts['state']['oom_told_at'],
+            'reboot_told_at' => $bk_machine_alerts['state']['reboot_told_at'],
+            'smart_told' => $bk_machine_alerts['state']['smart_told'],
+            'ups_since' => $bk_machine_alerts['state']['ups_since'],
+            'ups_told' => $bk_machine_alerts['state']['ups_told'],
+            'services_failed' => $bk_machine_alerts['state']['services_failed'],
             'lan_subnet' => $ow_lan_subnet,
             'dhcp_leases_count' => $ow_dhcp_leases,
             'dhcp_reservations_count' => $ow_dhcp_reservations,
@@ -657,7 +685,6 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'lte_up' => $ow_lte_up,
             'lte_rssi' => $ow_lte_rssi,
             'lte_pci' => $ow_lte_pci,
-            'lte_cell_id' => $ow_lte_cell_id,
             'lte_bandwidth' => $ow_lte_bandwidth,
             'lte_plmn' => $ow_lte_plmn,
             'lte_device' => $ow_lte_device,
@@ -698,6 +725,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'wan_internet' => $ow_wan_internet,
             'net_lte' => $ow_net_lte,
             'wan_alert_sent' => $wan_alert_sent,
+            'wan_lost_at' => $wan_lost_at,
             'wan_bad_streak' => $wan_bad_streak,
             'lte_backup_bad_streak' => $lte_backup_bad_streak,
             'agent_alert_sent' => false,
@@ -793,6 +821,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             // the disk list out of it; it may be skipped here only BECAUSE the
             // ingest below really stores it and says so when it cannot.
             'speedtests',
+            // The number of the LTE cell. It says where the router stands, and
+            // nothing needs to know that. Agents up to 0.1.15 still send it.
+            'lte_cell_id',
         ];
         $bk_passthrough_added = 0;
         foreach ($data as $bk_key => $bk_val) {
@@ -927,6 +958,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         // linger in last_details pretending to be current.
         unset($old_details['public_ip'], $old_details['asn'], $old_details['asn_name'], $old_details['asn_checked_at']);
 
+        // Stored by older versions, see $bk_passthrough_skip.
+        unset($old_details['lte_cell_id']);
+
         // This report got through, so the record of the last one that did not
         // (bk_agent_report_unreadable) is over, and its collection issue with it.
         unset($old_details['report_unreadable']);
@@ -967,8 +1001,11 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         // look exactly like a router without disks.
         $bk_details_limit = 60000;
         // Small keys that must survive: they are what makes a loss visible, plus
-        // the 240 B of counter state the next step is computed from.
-        $bk_details_protected = ['fs_alerts', 'ingest_issues', 'wan_counters_prev'];
+        // the 240 B of counter state the next step is computed from, the
+        // missing processes, which decide the verdict while the list is unread,
+        // and the disks and services that have been told: without them they
+        // would be told again.
+        $bk_details_protected = ['fs_alerts', 'ingest_issues', 'wan_counters_prev', 'missing_processes', 'smart_told', 'services_failed'];
         $bk_details_carried = $ow_report_reduced
             ? array_values(array_filter((array)($old_details['details_dropped'] ?? []), 'is_string'))
             : [];
@@ -1396,7 +1433,20 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             // agent itself, as it always was. The notices wait for the commit.
             $bk_state = bk_apply_check_result($pdo, $monitor, $new_status, $ping_ms, $error_msg, 'agent', ['details' => $details]);
             foreach ($bk_state['notify'] as [$bk_notify_status, $bk_notify_message]) {
-                $bk_pending_notifications[] = [$bk_notify_status, $bk_notify_message ?: 'Server opět komunikuje.'];
+                $bk_pending_notifications[] = [$bk_notify_status, $bk_notify_message
+                    ?: 'Server opět komunikuje.' . ($bk_machine_alerts['rebooted'] ? ' Mezitím se restartoval.' : '')];
+            }
+
+            // The limit of the response. cron judges it for what it checks
+            // itself, and a router it does not check. Its own speed test makes
+            // the line slow, so a minute with one says nothing.
+            $bk_slow = $bk_state['logged'] && $bk_state['status'] === 'up' && !$bk_speedtest_flagged && !$ow_report_reduced
+                ? bk_latency_notice($pdo, $monitor, !empty($merged_details_arr['latency_alert_sent'])) : null;
+            if ($bk_slow !== null) {
+                $merged_details_arr['latency_alert_sent'] = $bk_slow['sent'];
+                $pdo->prepare('UPDATE monitors SET last_details = ? WHERE id = ?')->execute([
+                    bk_details_fit($merged_details_arr, $bk_details_limit, $bk_details_protected, $bk_details_carried)['json'], $monitor_id]);
+                $bk_pending_notifications[] = [$bk_slow['status'], $bk_slow['message']];
             }
         } else {
             // For other monitor types just store the load data (status is driven by the network check in cron)
@@ -1449,18 +1499,15 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
 
                 if (!empty($agent_services)) {
                     $report_ports = isset($data['ports']) && is_array($data['ports']) ? array_map('intval', $data['ports']) : null;
-                    $report_procs = isset($data['processes']) && is_array($data['processes']) ? array_map('strval', $data['processes']) : null;
 
-                    if ($report_ports !== null || $report_procs !== null) {
+                    if ($report_ports !== null || $bk_running !== null) {
                         foreach ($agent_services as $svc_row) {
                             $svc_port = $svc_row['port'] !== null ? (int)$svc_row['port'] : null;
                             $svc_proc = trim((string)$svc_row['target']);
-                            $port_ok = $svc_port !== null && $report_ports !== null ? in_array($svc_port, $report_ports, true) : null;
-                            $proc_ok = $svc_proc !== '' && $report_procs !== null ? in_array($svc_proc, $report_procs, true) : null;
-                            // Without a single verifiable signal nothing is written -
-                            // "we do not know" is not a measurement.
-                            if ($port_ok === null && $proc_ok === null) continue;
-                            $running = ($port_ok === true) || ($proc_ok === true);
+                            $running = bk_agent_service_runs($svc_port, $svc_proc, $report_ports, $bk_running);
+                            // Nothing is written then: "we do not know" is not
+                            // a measurement.
+                            if ($running === null) continue;
                             $detail = $running ? '' : sprintf(
                                 'Agent nehlásí %s.',
                                 $svc_port !== null && $svc_proc !== ''
@@ -1484,6 +1531,18 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             $ra_allowed_here = !empty($monitor['remote_actions_enabled'])
                 ? array_filter(explode(',', (string)($monitor['allowed_actions'] ?? '')))
                 : [];
+            // A router's consent is its setting here. A server's is the list
+            // it reports, and its agent refuses any service that is not on it.
+            if ($bk_restart_services !== null) {
+                $ra_allowed_here[] = 'restart_service';
+            }
+
+            // A reboot asked for yesterday must not come today, when the
+            // machine is heard again.
+            $pdo->prepare("UPDATE agent_actions SET status = 'failed', executed_at = NOW(),
+                result_message = 'Akce nebyla odeslána: agent si pro ni do čtvrt hodiny nepřišel.'
+                WHERE monitor_id = ? AND status = 'pending' AND created_at < DATE_SUB(NOW(), INTERVAL ? SECOND)")
+                ->execute([$monitor_id, BK_ACTION_EXPIRES_SECS]);
 
             // A queued action whose type is no longer allowed (or with remote
             // actions switched off) will never be sent. It was left pending,
@@ -1506,40 +1565,56 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
                 $pending_act = $stmt_pact->fetch();
             }
 
-            if (!empty($ra_allowed_here)) {
-                if ($pending_act && in_array($pending_act['action_type'], $ra_allowed_here, true)) {
-                    $action_id = (int)$pending_act['id'];
-                    // Claimed BEFORE it goes out, and only from 'pending': two
-                    // reports of the same agent arriving together both read the
-                    // pending row, and both handed it out - a reboot_router twice.
-                    // Marked 'sent' at once, not after the ack: a still-pending
-                    // action would be re-signed and re-sent on every poll until
-                    // the ack arrived (a reboot loop on a slow router).
-                    $stmt_mark_sent = $pdo->prepare("UPDATE agent_actions SET status = 'sent' WHERE id = ? AND status = 'pending'");
-                    $stmt_mark_sent->execute([$action_id]);
-                    if ($stmt_mark_sent->rowCount() === 1) {
-                        $action_type = $pending_act['action_type'];
-                        $timestamp = time();
-                        $nonce = bin2hex(random_bytes(8));
-
-                        // HMAC-SHA256 signature of the request with the monitor's key ($monitor['agent_key'])
-                        $sig_payload = "action={$action_type}|ts={$timestamp}|nonce={$nonce}";
-                        $signature = hash_hmac('sha256', $sig_payload, $monitor['agent_key']);
-
-                        $response_payload['pending_action'] = [
-                            'action_id' => $action_id,
-                            'action' => $action_type,
-                            'timestamp' => $timestamp,
-                            'nonce' => $nonce,
-                            'signature' => $signature
-                        ];
-                        // service_name travels outside the signed string - extending the signature
-                        // would break already-deployed agents (they compute HMAC from action|ts|nonce).
-                        // Agents validate the name with the [A-Za-z0-9_.@-] regex and transport is HTTPS.
-                        if (!empty($pending_act['service_name'])) {
-                            $response_payload['pending_action']['service_name'] = $pending_act['service_name'];
-                        }
+            $act = null;
+            if ($pending_act) {
+                // Claimed BEFORE it goes out, and only from 'pending': two
+                // reports of the same agent arriving together both read the
+                // pending row, and both handed it out - a reboot_router twice.
+                // Marked 'sent' at once, not after the ack: a still-pending
+                // action would be re-signed and re-sent on every poll until
+                // the ack arrived (a reboot loop on a slow router).
+                $stmt_mark_sent = $pdo->prepare("UPDATE agent_actions SET status = 'sent', sent_at = NOW() WHERE id = ? AND status = 'pending'");
+                $stmt_mark_sent->execute([(int)$pending_act['id']]);
+                $act = $stmt_mark_sent->rowCount() === 1 ? $pending_act : null;
+            }
+            // Nobody asked for anything: is a service down that is restarted by
+            // itself, or the WAN of a router that runs on its backup?
+            if ($act === null) {
+                try {
+                    $act = bk_restart_due($pdo, $monitor_id, $bk_restart_services, bk_agent_int($data, 'uptime'));
+                    if ($act === null && in_array('restart_wan', $ra_allowed_here, true)) {
+                        $act = bk_wan_restart_due($pdo, $monitor, [
+                            'wan_up' => $ow_wan_up, 'wan_internet' => $ow_wan_internet, 'wan_proto' => $ow_wan_proto,
+                            'wan_link_dev' => $ow_wan_link_dev, 'wan_link_mbit' => bk_agent_num($data, 'wan_link_mbit'),
+                            'mwan3_active_gw' => $ow_mwan3_active_gw,
+                        ], bk_agent_int($data, 'uptime'), $wan_lost_at);
                     }
+                } catch (Throwable $e) {
+                    error_log("[agent_api] automatic restart for monitor {$monitor_id}: " . $e->getMessage());
+                }
+            }
+
+            if ($act !== null) {
+                $action_type = $act['action_type'];
+                $timestamp = time();
+                $nonce = bin2hex(random_bytes(8));
+
+                // HMAC-SHA256 signature of the request with the monitor's key ($monitor['agent_key'])
+                $sig_payload = "action={$action_type}|ts={$timestamp}|nonce={$nonce}";
+                $signature = hash_hmac('sha256', $sig_payload, $monitor['agent_key']);
+
+                $response_payload['pending_action'] = [
+                    'action_id' => (int)$act['id'],
+                    'action' => $action_type,
+                    'timestamp' => $timestamp,
+                    'nonce' => $nonce,
+                    'signature' => $signature
+                ];
+                // service_name travels outside the signed string - extending the signature
+                // would break already-deployed agents (they compute HMAC from action|ts|nonce).
+                // Agents validate the name with the [A-Za-z0-9_.@-] regex and transport is HTTPS.
+                if (!empty($act['service_name'])) {
+                    $response_payload['pending_action']['service_name'] = $act['service_name'];
                 }
             }
         } catch (PDOException $e) {}

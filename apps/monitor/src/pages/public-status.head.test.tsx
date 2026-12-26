@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { PublicStatusPage } from './public-status';
+
+// jsdom has a URL of its own that node:fs does not take, so the path is built by hand.
+const read = (rel: string) => readFileSync(resolve(import.meta.dirname, '../..', rel), 'utf8');
+/** What a page file carries between <head> and </head>. */
+const headOf = (rel: string) => read(rel).match(/<head>([\s\S]*)<\/head>/)?.[1] ?? '';
+const canonicals = () =>
+  [...document.head.querySelectorAll('link[rel="canonical"]')].map((l) => l.getAttribute('href'));
 
 /**
  * W1-G4: the indexed public page names itself - a running outage leads the
@@ -30,7 +39,7 @@ const monitor = (id: number, name: string, status: string) => ({
   hdd: null,
 });
 
-function answering(monitors: { status: string }[], statusPage: Response | null = null) {
+function answering(monitors: { status: string }[], statusPage: Response | null = null, siteTitle = '') {
   return (url: string): Response => {
     if (url.includes('action=status_page')) return statusPage ?? json({ error: 'not_found' }, 404);
     if (url.includes('action=monitors')) return json({ monitors, collectionFresh: true });
@@ -48,7 +57,7 @@ function answering(monitors: { status: string }[], statusPage: Response | null =
     if (url.includes('action=incidents')) return json({ incidents: [], manualIncidents: [] });
     if (url.includes('action=daily_uptime')) return json({ series: {} });
     if (url.includes('action=uptime_windows')) return json({ windows: {} });
-    if (url.includes('action=ui_config')) return json({ siteTitle: '', customNavLinks: [] });
+    if (url.includes('action=ui_config')) return json({ siteTitle, customNavLinks: [] });
     return json({});
   };
 }
@@ -63,11 +72,7 @@ beforeEach(() => {
     'matchMedia',
     vi.fn(() => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
   );
-  // The static head public.html ships.
-  document.head.innerHTML =
-    '<title>Stav služeb | Blood Kings</title>' +
-    '<link rel="canonical" href="https://bloodkings.eu/app/public" />' +
-    '<meta property="og:url" content="https://bloodkings.eu/app/public" />';
+  document.head.innerHTML = read('heads/bloodkings.html');
 });
 afterEach(() => {
   cleanup();
@@ -128,9 +133,7 @@ describe('Hlavička veřejné stránky pro vyhledávače (W1-G4)', () => {
     );
     renderPage('/public?page=hry&lang=cs');
     await waitFor(() => expect(document.title).toBe('Herní servery | Blood Kings'));
-    const canonical = document.head.querySelectorAll('link[rel="canonical"]');
-    expect(canonical).toHaveLength(1);
-    expect(canonical[0].getAttribute('href')).toBe('https://bloodkings.eu/app/public?page=hry');
+    expect(canonicals()).toEqual(['https://bloodkings.eu/app/public?page=hry']);
     expect(document.head.querySelector('meta[property="og:url"]')?.getAttribute('content')).toBe(
       'https://bloodkings.eu/app/public?page=hry'
     );
@@ -143,7 +146,39 @@ describe('Hlavička veřejné stránky pro vyhledávače (W1-G4)', () => {
       vi.fn(async (input: RequestInfo | URL) => missing(String(input)))
     );
     renderPage('/public?page=neni');
-    await screen.findByText('Tato status stránka neexistuje nebo není veřejná.');
+    await screen.findByText('Tato stavová stránka neexistuje nebo není veřejná.');
     expect(document.head.querySelector('meta[name="robots"]')?.getAttribute('content')).toBe('noindex');
+  });
+
+  it('cizí instalace: jméno z nastavení a kanonická adresa tam, kde stránka opravdu běží', async () => {
+    document.head.innerHTML = headOf('public.html');
+    const api = answering([monitor(1, 'E-shop', 'down')], null, 'Firma');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => api(String(input)))
+    );
+    renderPage('/public?lang=cs&utm_source=mail');
+    await waitFor(() => expect(document.title).toBe('(1) výpadek · Stav služeb | Firma'));
+    expect(canonicals()).toEqual([`${window.location.origin}/app/public`]);
+    cleanup();
+
+    // Another page of the same installation, over the link the first one added.
+    renderPage('/public?page=herní servery');
+    await waitFor(() =>
+      expect(canonicals()).toEqual([`${window.location.origin}/app/public?page=hern%C3%AD%20servery`])
+    );
+    expect(document.head.innerHTML).not.toMatch(/blood ?kings/i);
+  });
+
+  it('otevřená zevnitř aplikace (index.html, noindex) žádnou kanonickou adresu nepřidá', async () => {
+    document.head.innerHTML = headOf('index.html');
+    const api = answering([monitor(1, 'E-shop', 'up')], null, 'Firma');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => api(String(input)))
+    );
+    renderPage();
+    await waitFor(() => expect(document.head.innerHTML).toContain('Stav služeb | Firma'));
+    expect(canonicals()).toEqual([]);
   });
 });

@@ -64,7 +64,7 @@ const jsonLd = [
   },
 ];
 
-const pill = { available: t.watches.available, partial: t.watches.partial, planned: t.watches.planned };
+const pill = { available: t.watches.available, partial: t.watches.partial };
 ---
 
 <Layout title={t.title} description={t.description} jsonLd={jsonLd}>
@@ -413,6 +413,13 @@ const pill = { available: t.watches.available, partial: t.watches.partial, plann
     background: var(--surface-1);
     font-size: var(--text-sm);
     color: var(--text-mid);
+  }
+
+  @media (pointer: coarse) {
+    .facts a,
+    .text-link {
+      min-height: 44px;
+    }
   }
 
   .facts a:hover {

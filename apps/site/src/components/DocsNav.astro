@@ -153,6 +153,17 @@ const { groups, label } = Astro.props;
     color: var(--text-hi);
   }
 
+  @media (pointer: coarse) {
+    .toc-group {
+      gap: 0;
+    }
+    .toc-group a {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
+    }
+  }
+
   @media (max-width: 992px) {
     .docs-sidebar {
       display: none;

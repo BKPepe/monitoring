@@ -71,7 +71,7 @@ if ($slug !== '') {
             $monitor_ids = array_map('intval', $ids);
         }
     } catch (PDOException $e) {
-        error_log('[rss] Načtení status stránky selhalo: ' . $e->getMessage());
+        error_log('[rss] Načtení stavové stránky selhalo: ' . $e->getMessage());
         bk_rss_not_found();
     }
 }

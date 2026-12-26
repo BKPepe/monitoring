@@ -4,14 +4,24 @@
  * The worker's /api/versions names GitHub's releases/latest, the release the
  * fixed ZIP URL serves: a version string, null when nothing is released yet,
  * or an error. Each of the three reads differently on the page, and none of
- * them invents a version. (The home page's live panel reads the same endpoint
- * on its own for "Latest server release".)
+ * them invents a version. The home page's live panel shows the same answer
+ * under "Latest server release".
  */
 import { API_ORIGIN } from '../config';
 
 export type Lang = 'en' | 'cs';
 
-export type ReleaseState = { kind: 'release'; tag: string; date: string | null } | { kind: 'none' } | { kind: 'error' };
+export type ReleaseState =
+  { kind: 'release'; tag: string; date: string | null; readOn: string | null } | { kind: 'none' } | { kind: 'error' };
+
+/**
+ * The day an older answer was read (YYYY-MM-DD, UTC), null for a fresh one.
+ * When GitHub refuses the worker, it sends its last good answer and says so in
+ * this header.
+ */
+export function readOn(res: Response): string | null {
+  return /^\d{4}-\d{2}-\d{2}/.exec(res.headers.get('X-Read-At') ?? '')?.[0] ?? null;
+}
 
 export async function fetchLatestRelease(): Promise<ReleaseState> {
   try {
@@ -21,7 +31,7 @@ export async function fetchLatestRelease(): Promise<ReleaseState> {
     if (body.monitoring === null) return { kind: 'none' };
     if (typeof body.monitoring !== 'string' || !/^v?\d[\w.+-]*$/.test(body.monitoring)) return { kind: 'error' };
     const date = typeof body.latestReleaseDate === 'string' ? body.latestReleaseDate : null;
-    return { kind: 'release', tag: body.monitoring, date };
+    return { kind: 'release', tag: body.monitoring, date, readOn: readOn(res) };
   } catch {
     return { kind: 'error' };
   }
@@ -43,8 +53,20 @@ export function formatReleaseDate(isoDay: string, lang: Lang): string | null {
 /** The words the page supplies (src/i18n, server.upload), so this file has no copy of its own. */
 export interface ReleaseWords {
   line: string;
+  /** Before the day of an older answer: "as of". */
+  asOf: string;
   none: string;
   error: string;
+}
+
+/** " (as of 1 Oct 2026)" behind an older answer, nothing behind a fresh one. */
+function age(readOn: string | null, asOf: string, lang: Lang): string {
+  return readOn ? ` (${asOf} ${formatReleaseDate(readOn, lang)})` : '';
+}
+
+/** The bare tag for the live panel, a dash when there is none to show. */
+export function releaseTag(state: ReleaseState, asOf: string, lang: Lang): string {
+  return state.kind === 'release' ? state.tag + age(state.readOn, asOf, lang) : '—';
 }
 
 /** "Latest release: v0.3.0-alpha, 24 Sep 2026", or what is true instead. */
@@ -52,24 +74,29 @@ export function releaseLine(state: ReleaseState, words: ReleaseWords, lang: Lang
   if (state.kind === 'none') return words.none;
   if (state.kind === 'error') return words.error;
   const date = state.date ? formatReleaseDate(state.date, lang) : null;
-  return `${words.line} ${date ? `${state.tag}, ${date}` : state.tag}`;
+  return `${words.line} ${date ? `${state.tag}, ${date}` : state.tag}${age(state.readOn, words.asOf, lang)}`;
 }
 
 let pending: Promise<ReleaseState> | null = null;
 
+/** One request a page, shared by the live panel and the install guide. */
+export function latestRelease(): Promise<ReleaseState> {
+  return (pending ??= fetchLatestRelease());
+}
+
 /**
  * Fills every [data-release="line"] and [data-release="download"] on the page
- * from one request. The line carries its words and language in data-*
+ * from that one request. The line carries its words and language in data-*
  * attributes; until the answer, the server-rendered "—" stays.
  */
 export function fillReleaseInfo(root: ParentNode = document): void {
-  pending ??= fetchLatestRelease();
-  void pending.then((state) => {
+  void latestRelease().then((state) => {
     for (const el of root.querySelectorAll<HTMLElement>('[data-release]')) {
       if (el.dataset.release === 'line') {
         const lang: Lang = el.dataset.lang === 'cs' ? 'cs' : 'en';
         const words = {
           line: el.dataset.wordLine ?? '',
+          asOf: el.dataset.wordAsOf ?? '',
           none: el.dataset.wordNone ?? '',
           error: el.dataset.wordError ?? '',
         };

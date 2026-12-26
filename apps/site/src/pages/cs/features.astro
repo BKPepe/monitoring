@@ -3,12 +3,12 @@ import Layout from '../../layouts/Layout.astro';
 import { demoUrl } from '../../config';
 ---
 
-<Layout title="Funkce | Blood Kings Monitoring" description="Prozkoumejte podrobné funkce Blood Kings Monitoring: od vzdálených agentů, přes SSL monitorování, až po pokročilé notifikace na Discord a e-mail.">
+<Layout title="Funkce: hlídání dostupnosti, stavové stránky, upozornění | Blood Kings" description="Hlídání dostupnosti a certifikátů, lehcí agenti pro servery a routery s OpenWrt, veřejné stavové stránky a upozornění e-mailem, na Discord, Telegram nebo SMS.">
   <section class="page-header section">
     <div class="container text-center">
       <span class="badge badge-accent">Funkce v detailech</span>
       <h1>Všechny funkce, jak jsou dnes hotové.</h1>
-      <p class="section-subtitle">Objevte kompletní sadu nástrojů navrženou pro sysadminy, devops inženýry a nezávislé vývojáře.</p>
+      <p class="section-subtitle">Hlídání dostupnosti, agenti pro servery a routery, veřejné stavové stránky a upozornění na výpadky, vše v jednom nástroji na vlastním hostingu.</p>
     </div>
   </section>
 
@@ -19,14 +19,14 @@ import { demoUrl } from '../../config';
       <div class="feature-row">
         <div class="feature-text">
           <span class="feature-number">01</span>
-          <h2>Lehcí vzdálení agenti</h2>
+          <h2>Lehcí agenti pro servery a routery</h2>
           <p>
             Agenti jsou obyčejné skripty (Bash, Python, PowerShell a ash na OpenWrt), které kromě interpretu a curl nic nepotřebují. Spustí je cron, odešlou jedno hlášení a skončí.
           </p>
           <ul class="feature-bullets">
             <li><strong>Krátká instalace:</strong> Na Linuxu a OpenWrt stáhnout, zaregistrovat tokenem a přidat do cronu; na Windows naplánovaná úloha, v Dockeru jeden kontejner.</li>
-            <li><strong>Zabezpečená komunikace:</strong> Agenty posílají data šifrovaně přes HTTPS na váš centrální server.</li>
-            <li><strong>Přímé systémové metriky:</strong> Monitorují CPU, RAM, zaplnění disků a síťový provoz přímo z jádra.</li>
+            <li><strong>Jen odchozí spojení:</strong> Agent posílá hlášení přes HTTPS, takže na hlídaném stroji není potřeba otevírat žádný port.</li>
+            <li><strong>Systémové metriky:</strong> Procesor, paměť, zaplnění disků a síťový provoz přímo ze systému.</li>
           </ul>
         </div>
         <div class="feature-visual-mock card">
@@ -48,14 +48,14 @@ import { demoUrl } from '../../config';
       <div class="feature-row reverse">
         <div class="feature-text">
           <span class="feature-number">02</span>
-          <h2>Krásné Veřejné Status Stránky</h2>
+          <h2>Veřejné stavové stránky</h2>
           <p>
-            Ukažte svým uživatelům, že jsou vaše služby v bezpečí. Vytvářejte plně přizpůsobitelné status stránky na vlastní subdoméně.
+            Ukažte lidem, co běží a co ne, dřív než se zeptají. Stránek může být víc, každá má vlastní adresu a vlastní výběr monitorů.
           </p>
           <ul class="feature-bullets">
-            <li><strong>Veřejné jen to, co zvolíte:</strong> Status stránka ukáže jen monitory označené jako veřejné, bez jejich adres a interních textů chyb.</li>
-            <li><strong>Historie incidentů:</strong> Tvořte transparentní protokoly a plány údržby služeb.</li>
-            <li><strong>Vlastní branding:</strong> Přidejte logo, upravte barvy a přizpůsobte si vzhled do detailů.</li>
+            <li><strong>Veřejné jen to, co zvolíte:</strong> Stavová stránka ukáže jen monitory označené jako veřejné, bez jejich adres a interních textů chyb.</li>
+            <li><strong>Historie incidentů:</strong> Co se stalo, jak to pokračovalo a jaká údržba se chystá.</li>
+            <li><strong>Vlastní vzhled:</strong> Logo, barevný motiv a odkazy v navigaci.</li>
           </ul>
         </div>
         <div class="fact-panel card">
@@ -76,14 +76,16 @@ import { demoUrl } from '../../config';
       <div class="feature-row">
         <div class="feature-text">
           <span class="feature-number">03</span>
-          <h2>Okamžitá Upozornění</h2>
+          <h2>Upozornění na výpadky tam, kde je čtete</h2>
           <p>
-            Nenechte své zákazníky odhalit výpadek dříve než vy. Blood Kings nabízí integraci do všech hlavních komunikačních kanálů.
+            Nečekejte, až vám o výpadku řeknou uživatelé. Monitoring napíše do kanálů, které si nastavíte.
           </p>
           <ul class="feature-bullets">
             <li><strong>Discord a Slack:</strong> Každá výstraha uvede monitor, jeho nový stav, čas a chybu, kterou kontrola zaznamenala.</li>
-            <li><strong>E-mail (SMTP):</strong> Spolehlivé doručení výstrah přímo do schránky.</li>
+            <li><strong>E-mail (SMTP):</strong> Výstrahy z vašeho poštovního serveru rovnou do schránky.</li>
             <li><strong>Další kanály:</strong> SMS (Twilio), WhatsApp (CallMeBot), Telegram, Pushover a PagerDuty a k tomu eskalační webhook pro incidenty, které nikdo nepotvrdil.</li>
+            <li><strong>Jedna zpráva místo deseti:</strong> Výpadky zjištěné v jednom kole kontrol přijdou najednou a každý v nich najde jen monitory, o kterých má dostávat upozornění.</li>
+            <li><strong>Tiché hodiny:</strong> Když je zapnete, co počká, přijde až na jejich konci v jedné zprávě. Výpadek přijde dál hned.</li>
           </ul>
         </div>
         <div class="fact-panel card">
@@ -124,17 +126,67 @@ import { demoUrl } from '../../config';
           </ul>
         </div>
       </div>
+
+      <!-- Feature 5 -->
+      <div class="feature-row">
+        <div class="feature-text">
+          <span class="feature-number">05</span>
+          <h2>Co končí a co na vás čeká</h2>
+          <p>
+            Některé potíže mají datum. Monitoring napíše dřív, než ten den přijde, takže se o nich nedozvíte až od návštěvníků.
+          </p>
+          <ul class="feature-bullets">
+            <li><strong>Certifikáty:</strong> Konec certifikátu TLS u každého webu s HTTPS, s varováním tolik dní předem, kolik si nastavíte, a také certifikát, přes který by prohlížeč nepustil.</li>
+            <li><strong>Domény:</strong> Konec registrace, na který se monitoring jednou denně ptá přímo registru, takže nezáleží na tom, u koho doménu máte.</li>
+            <li><strong>Aktualizace:</strong> Na linuxových serverech s apt, dnf nebo apk agent počítá čekající aktualizace a bezpečnostní opravy, na Debianu a Ubuntu řekne i to, kdy je potřeba restart. Sám nic neinstaluje.</li>
+          </ul>
+        </div>
+        <div class="fact-panel card">
+          <p class="fact-panel-title">Kdy přijde varování</p>
+          <ul class="fact-list">
+            <li>Certifikát TLS: 14 dní před koncem, nebo kolik si nastavíte</li>
+            <li>Doména: 30, 14, 7 a 1 den před koncem a jednou po něm</li>
+            <li>Registr, který datum nezveřejňuje, třeba .eu nebo .de: datum zadáte a hlídá se stejně</li>
+            <li>Registru se posílá jen jméno domény a každou doménu jde vynechat</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Feature 6 -->
+      <div class="feature-row reverse">
+        <div class="feature-text">
+          <span class="feature-number">06</span>
+          <h2>Drobné opravy, když je povolíte</h2>
+          <p>
+            Některé výpadky končí pokaždé stejně: někdo restartuje službu. To umí monitoring udělat za vás. Dokud to nezapnete, je všechno vypnuté.
+          </p>
+          <ul class="feature-bullets">
+            <li><strong>Služby:</strong> Linuxový server restartuje službu, kterou vyjmenujete v jeho agent.cfg, když je její monitor dvě minuty mimo provoz.</li>
+            <li><strong>WAN:</strong> Router restartuje WAN, která pět minut nefunguje, dokud jede po záloze.</li>
+            <li><strong>Pronajaté servery:</strong> Server, o kterém panel SolusVM říká, že je vypnutý, monitoring zase zapne. Nikdy ho nevypne.</li>
+          </ul>
+        </div>
+        <div class="fact-panel card">
+          <p class="fact-panel-title">Meze</p>
+          <ul class="fact-list">
+            <li>Nejvýš tři pokusy za 24 hodin, 15 minut od sebe</li>
+            <li>Nic během plánované údržby</li>
+            <li>Každý pokus je v historii</li>
+            <li>Zpráva, když to monitoring vzdá</li>
+          </ul>
+        </div>
+      </div>
     </div>
   </section>
 
   <!-- CTA Section -->
   <section class="section">
     <div class="container text-center cta-container">
-      <h2>Jste připraveni převzít kontrolu?</h2>
-      <p>Vyzkoušejte Blood Kings Monitoring ještě dnes. Je to zcela zdarma a open source.</p>
+      <h2>Vyzkoušejte ho na vlastním hostingu</h2>
+      <p>Je zdarma a s otevřeným kódem. Server potřebuje PHP, MySQL a cron, Docker ne.</p>
       <div class="cta-buttons">
         <a href="/cs/download/" class="btn btn-primary">Stáhnout a nainstalovat</a>
-        <a href="/cs/docs/" class="btn btn-secondary">Prostudovat dokumentaci</a>
+        <a href="/cs/docs/" class="btn btn-secondary">Přečíst dokumentaci</a>
       </div>
 
 
@@ -308,6 +360,14 @@ import { demoUrl } from '../../config';
     font-size: var(--text-sm);
     font-weight: 600;
     color: var(--brand-500);
+  }
+
+  @media (pointer: coarse) {
+    .fact-panel-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+    }
   }
 
   /* CTA container styling */

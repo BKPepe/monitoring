@@ -2,12 +2,12 @@
 import Layout from '../layouts/Layout.astro';
 ---
 
-<Layout title="About | Blood Kings Monitoring" description="The story and values behind the Blood Kings Monitoring project. Learn more about the developers and the open source MIT license.">
+<Layout title="About the project | Blood Kings Monitoring" description="Why Blood Kings Monitoring exists, what it promises and who works on it. Open source under the MIT license, without paid plans.">
   <section class="page-header section">
     <div class="container text-center">
-      <span class="badge badge-accent">Our Story</span>
-      <h1>About Blood Kings</h1>
-      <p class="section-subtitle">We build developer-focused monitoring tools without artificial tier limits or pricing subscriptions.</p>
+      <span class="badge badge-accent">Our story</span>
+      <h1>About Blood Kings Monitoring</h1>
+      <p class="section-subtitle">Monitoring for everyone who runs something of their own, without paid plans and artificial limits.</p>
     </div>
   </section>
 
@@ -15,7 +15,7 @@ import Layout from '../layouts/Layout.astro';
   <section class="section bg-dim">
     <div class="container story-layout">
       <div class="story-text">
-        <h2>How it Started</h2>
+        <h2>How it started</h2>
         <p>
           The <strong>Blood Kings Monitoring</strong> project was born out of frustration with the increasing costs and artificial limits imposed on free tiers by major cloud uptime checking providers. We believe that uptime tracking is a fundamental component of any modern application and shouldn't require paying subscription taxes for each added endpoint or telemetry node.
         </p>
@@ -23,10 +23,10 @@ import Layout from '../layouts/Layout.astro';
           We set out to build a platform that combines the configuration simplicity of cloud tools with the security and data isolation of self-hosted software. Our focus is to enable anyone to monitor their complete hardware and service footprint on their own servers.
         </p>
         
-        <h3 class="margin-top">Core Values</h3>
+        <h3 class="margin-top">What we stand by</h3>
         <ul class="values-list">
-          <li><strong>Privacy:</strong> Your monitoring data stays on your server, and we collect no logs. What leaves it is what you send: alerts to the channels you set up, and lookups of the server's and the probe nodes' location by IP (ip-api.com, ipapi.co).</li>
-          <li><strong>High Performance:</strong> Static layouts ensure fast delivery with minimal footprint on client browsers. Probing scripts run light.</li>
+          <li><strong>Privacy:</strong> Your monitoring data stays on your server, and we collect no logs. What leaves it are alerts to the channels you set up, lookups of the server's and the probe nodes' location by IP (ip-api.com, ipapi.co), and questions to the registries about when the domains of your websites end.</li>
+          <li><strong>Small footprint:</strong> On Linux and OpenWrt the agent starts from cron, sends one report and exits. Nothing of it stays running on the machine you watch.</li>
           <li><strong>Open Development:</strong> The codebase is open source under the MIT license (the bundled PHPMailer keeps its LGPL-2.1), encouraging community audits.</li>
         </ul>
       </div>
@@ -34,7 +34,7 @@ import Layout from '../layouts/Layout.astro';
       <!-- Quick stats column -->
       <div class="story-aside">
         <div class="card card-glow project-meta-box">
-          <h4>Project Details</h4>
+          <h4>Project details</h4>
           <div class="meta-item">
             <span>License:</span>
             <strong>MIT License</strong>
@@ -60,7 +60,7 @@ import Layout from '../layouts/Layout.astro';
   <section class="section">
     <div class="container">
       <div class="section-header text-center">
-        <h2>Developers & Contributors</h2>
+        <h2>Developers and contributors</h2>
         <p class="section-subtitle">Special thanks to everyone contributing to the Blood Kings project.</p>
       </div>
 
@@ -77,7 +77,7 @@ import Layout from '../layouts/Layout.astro';
   </section>
 
   <script>
-    import { fetchContributors, escapeHtml, initials, contributorsUnavailableHtml, type Contributor } from '../lib/github';
+    import { fetchContributors, escapeHtml, initials, contributionsText, contributorsUnavailableHtml, type Contributor } from '../lib/github';
 
     // Data jdou přes worker (token + hodinová cache), ne přímo z api.github.com.
     async function loadContributors() {
@@ -117,7 +117,7 @@ import Layout from '../layouts/Layout.astro';
         userCard.innerHTML = `
           <span class="contrib-avatar" aria-hidden="true">${escapeHtml(initials(user.login))}</span>
           <h5>${escapeHtml(user.login)}</h5>
-          <span class="contrib-commits">${escapeHtml(user.contributions)} contributions</span>
+          <span class="contrib-commits">${escapeHtml(contributionsText('en', user.contributions))}</span>
         `;
         grid.appendChild(userCard);
       });
@@ -221,6 +221,18 @@ import Layout from '../layouts/Layout.astro';
     color: var(--brand-500);
   }
 
+  /* On a touch screen the links in this list take the touch around them. */
+  @media (pointer: coarse) {
+    .meta-item a {
+      position: relative;
+    }
+    .meta-item a::after {
+      content: '';
+      position: absolute;
+      inset: -0.8rem 0;
+    }
+  }
+
   /* Contributor styles */
   .contributors-loading {
     display: flex;
@@ -250,7 +262,9 @@ import Layout from '../layouts/Layout.astro';
     gap: 1.5rem;
   }
 
-  .contributor-card {
+  /* The cards are put in by the script, so they do not carry the mark Astro
+     adds to a scoped rule: only the grid is ours, what is in it is global. */
+  .contributors-grid :global(.contributor-card) {
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -260,7 +274,7 @@ import Layout from '../layouts/Layout.astro';
   }
 
   /* Monogram nahrazuje avatar z GitHubu — stejná plocha, žádný externí obrázek. */
-  .contrib-avatar {
+  .contributors-grid :global(.contrib-avatar) {
     display: grid;
     place-items: center;
     width: 70px;
@@ -275,16 +289,16 @@ import Layout from '../layouts/Layout.astro';
     transition: border-color var(--transition-fast);
   }
 
-  .contributor-card:hover .contrib-avatar {
+  .contributors-grid :global(.contributor-card:hover .contrib-avatar) {
     border-color: var(--brand-500);
   }
 
-  .contributor-card h5 {
+  .contributors-grid :global(.contributor-card h5) {
     font-size: 1.05rem;
     font-weight: 700;
   }
 
-  .contrib-commits {
+  .contributors-grid :global(.contrib-commits) {
     font-size: 0.8rem;
     color: var(--text-low);
   }

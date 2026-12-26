@@ -4,13 +4,14 @@
  * run_pipeline_tests.php: it answers a Server List Ping with the framing the
  * real one uses (length, packet id 0, length-prefixed JSON).
  *
- * Usage:  php fixtures/mc_slp_server.php full|hidden|garbage
+ * Usage:  php fixtures/mc_slp_server.php full|hidden|garbage|drip|huge
  * It listens on a free loopback port, prints that port on stdout and serves
  * connections one after another until the test terminates it (or nobody
  * connects for 30 s).
  *
  * full answers with counts, hidden with no "players" at all (what a proxy that
- * hides them may send), garbage with text that is not JSON.
+ * hides them may send), garbage with text that is not JSON. drip promises 2 MB
+ * and sends a byte now and then, huge promises a text of 2 GB.
  */
 $mode = $argv[1] ?? 'full';
 $bodies = [
@@ -35,6 +36,15 @@ echo (int)substr(strrchr((string)stream_socket_get_name($server, false), ':'), 1
 while ($client = @stream_socket_accept($server, 30)) {
     stream_set_timeout($client, 2);
     fread($client, 512);
+    if ($mode === 'drip' || $mode === 'huge') {
+        fwrite($client, $varint(2097151) . $varint(0) . $varint($mode === 'drip' ? 2097000 : 2 ** 31) . '{');
+        while ($mode === 'drip' && @fwrite($client, ' ')) {
+            usleep(100000);
+        }
+        // Left open: the client has to go by itself.
+        $open[] = $client;
+        continue;
+    }
     $body = $bodies[$mode];
     $payload = $varint(0) . $varint(strlen($body)) . $body;
     fwrite($client, $varint(strlen($payload)) . $payload);

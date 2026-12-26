@@ -88,7 +88,11 @@ Run both projects at once, or separately:
 ## ☁️ Cloudflare Worker API endpoints
 
 The worker (`apps/worker`) serves the landing page's data and caches what it
-asks GitHub and the status API, to stay under their rate limits:
+asks GitHub and the status API, to stay under their rate limits. When GitHub
+refuses, the releases, the version and the contributors come from the last good
+answer (up to a week old) with an `X-Read-At` header. The Worker asks GitHub
+without an account until you set `npx wrangler secret put GITHUB_TOKEN`, a token
+without any permissions is enough:
 
 *   `GET /api/stats` — Aggregated repo stats (stars, forks, contributors, issues); cached 1 hour.
 *   `GET /api/versions` — Latest release of the monitoring server (`monitoring: null` before the first release).
@@ -129,6 +133,13 @@ before any upload. So the gitlink moves only to a green commit of agents `main`.
     status deploy writes it (it is not in the repository) and refuses to
     deploy when it is not valid PHP.
 
+### GitHub variables (optional):
+*   `SITE_OPERATOR`, `SITE_CONTACT` — who runs the website and where to write to
+    them. With both set the website has a privacy page.
+*   `SITE_ANALYTICS_TOKEN` — the token of Cloudflare Web Analytics, which counts
+    the visits of the website. More in
+    [apps/site/DESIGN.md](apps/site/DESIGN.md), section 5.7.
+
 ---
 
 ## 🔢 Versioning
@@ -136,12 +147,13 @@ before any upload. So the gitlink moves only to a green commit of agents `main`.
 After the history squash (2026-08) both the app and the agents restarted at
 **0.0.1** and version independently:
 
-- **App** (`apps/monitor/package.json`): bump **patch** for fixes, **minor**
-  for features. The footer shows `v<version> (<git hash>)` linking to the
-  exact deployed commit - the hash is the precise identity, the number is the
-  human-readable milestone.
+- **App** (`apps/monitor/package.json`): the release's tag without the `v`,
+  set in the release's commit. The footer shows `v<version> (<git hash>)`
+  linking to the exact deployed commit - the hash is the precise identity, the
+  number is the human-readable milestone.
 - **Agents** (`AGENT_VERSION` in each `agents/vps-agent/*` file): each of the
-  four versions independently, same bump rule. Self-update triggers on any
+  four versions independently, bump **patch** for fixes and **minor** for
+  features. Self-update triggers on any
   version *difference* (not ordering), so a bump - or even a reset - reaches
   the fleet on its next report cycle.
 - **Releases** (`.github/workflows/release.yml`): pushing a `v*` tag builds the

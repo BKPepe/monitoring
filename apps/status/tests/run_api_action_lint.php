@@ -155,7 +155,7 @@ foreach ($files as $file) {
     // 200 and the UI reported a success that never happened. Also a file's own
     // helper of that shape (totp-section's post()). The name may sit in quotes
     // or backticks, on the line after the parenthesis.
-    $helpers = ['request', 'mutate'];
+    $helpers = ['request', 'mutate', 'publicSubscription'];
     if (preg_match_all('/api\.php\?action=\$\{(\w+)\}/', $code, $composed)) {
         foreach (array_unique($composed[1]) as $param) {
             if (preg_match_all('/(?:const\s+(\w+)\s*=\s*(?:async\s*)?|function\s+(\w+)\s*)\(\s*' . $param . '\s*[:,)]/', $code, $defs, PREG_SET_ORDER)) {

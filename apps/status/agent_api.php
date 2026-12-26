@@ -76,8 +76,14 @@ if (isset($data['action_result']) && is_array($data['action_result']) && !isset(
     $act_msg = trim((string)($act_res['message'] ?? ''));
 
     if ($act_id > 0) {
-        $stmt_act = $pdo->prepare("UPDATE agent_actions SET status = ?, result_message = ?, executed_at = NOW() WHERE id = ? AND monitor_id = ?");
+        // The first answer to an action it was given counts, and only that one.
+        $stmt_act = $pdo->prepare("UPDATE agent_actions SET status = ?, result_message = ?, executed_at = NOW()
+                                   WHERE id = ? AND monitor_id = ? AND status = 'sent'");
         $stmt_act->execute([$act_status, $act_msg, $act_id, $ar_monitor_id]);
+        if ($stmt_act->rowCount() === 1) {
+            require_once __DIR__ . '/service_restart.php';
+            bk_restart_answered($pdo, $act_id);
+        }
     }
 
     echo json_encode(['success' => true]);
@@ -107,6 +113,7 @@ if (isset($data['service_check_results']) && is_array($data['service_check_resul
             $sc_applied++;
         }
     }
+    bk_alert_flush($pdo);
     echo json_encode(['success' => true, 'applied' => $sc_applied]);
     exit;
 }
@@ -192,6 +199,8 @@ require_once __DIR__ . '/agent_report.php';
 
 $base_url = bk_link_origin() . rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/');
 $bk_report = bk_agent_report($pdo, $data, $monitor, $base_url);
+// Whatever the answer is: a report can fail after it has raised an alert.
+bk_alert_flush($pdo);
 if ($bk_report['code'] !== 200) {
     http_response_code($bk_report['code']);
     echo json_encode($bk_report['body']);

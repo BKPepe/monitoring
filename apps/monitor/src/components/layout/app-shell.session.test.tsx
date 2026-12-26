@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 /**
  * W1-A7: a session call that fails is not a logout.
@@ -145,6 +145,52 @@ describe('Selhané ověření relace není odhlášení (W1-A7)', () => {
     });
     expect(screen.getByText('OBSAH APLIKACE')).toBeTruthy();
     expect(screen.queryByText('PŘIHLAŠOVACÍ FORMULÁŘ')).toBeNull();
+  });
+});
+
+describe('Co se ptá serveru, když se neví, kdo je přihlášen', () => {
+  const asked = (what: string) =>
+    vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(`action=${what}`)).length;
+
+  it('monitory, incidenty ani nálezy se nenačítají, dokud server neodpoví, kdo to je', async () => {
+    let answer: (r: Response) => void = () => {};
+    sessionAnswer = () => new Promise((resolve) => (answer = resolve));
+    await renderShell();
+    await waitFor(() => expect(asked('session')).toBe(1), FIRST_RENDER);
+    expect([asked('monitors'), asked('incidents'), asked('findings')]).toEqual([0, 0, 0]);
+
+    await act(async () => answer(json(SIGNED_IN)));
+    await screen.findByText('OBSAH APLIKACE', {}, FIRST_RENDER);
+    expect([asked('monitors'), asked('incidents'), asked('findings')]).toEqual([1, 1, 1]);
+  });
+
+  it('návštěvník bez účtu se nezeptá na nic', async () => {
+    sessionAnswer = () => Promise.resolve(json(SIGNED_OUT));
+    await renderShell();
+    await screen.findByText('PŘIHLAŠOVACÍ FORMULÁŘ', {}, FIRST_RENDER);
+    expect([asked('monitors'), asked('incidents'), asked('findings')]).toEqual([0, 0, 0]);
+  });
+});
+
+describe('Stránky jen pro správce', () => {
+  it.each([
+    ['admin', true],
+    ['user', false],
+  ])('účet s rolí %s je v menu, v nápovědě a ve hledání najde: %s', async (role, expected) => {
+    sessionAnswer = () => Promise.resolve(json({ ...SIGNED_IN, user: { ...SIGNED_IN.user, role } }));
+    await renderShell();
+    await screen.findByText('OBSAH APLIKACE', {}, FIRST_RENDER);
+    expect(screen.queryByRole('link', { name: 'Nastavení' }) !== null).toBe(expected);
+    // The help under every page has a link to one of them too.
+    fireEvent.click(screen.getByRole('button', { name: 'Dokumentace' }));
+    const help = await screen.findByRole('dialog');
+    expect(within(help).queryByRole('link', { name: 'API a agenti' }) !== null).toBe(expected);
+    fireEvent.click(within(help).getByRole('button', { name: 'Zavřít dokumentaci' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Hledat monitory, stránky…' }));
+    const found = (await screen.findByRole('dialog')).textContent;
+    expect(found).toContain('Infrastruktura');
+    for (const page of ['Nastavení', 'API a agenti']) expect(found?.includes(page)).toBe(expected);
   });
 });
 

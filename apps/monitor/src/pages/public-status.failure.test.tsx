@@ -498,7 +498,7 @@ describe('Veřejná stránka: stránka bez veřejné služby není „vše v po�
       expect(screen.queryByText('Všechny systémy jsou online')).toBeNull();
       // A 500 does not say the page is missing; only a 404 does.
       expect(screen.queryByText('Stránka nenalezena')).toBeNull();
-      expect(screen.queryByText('Tato status stránka neexistuje nebo není veřejná.')).toBeNull();
+      expect(screen.queryByText('Tato stavová stránka neexistuje nebo není veřejná.')).toBeNull();
       expect(document.head.querySelector('meta[name="robots"]')).toBeNull();
       expect(tileValue('Online')).toBe('—');
       expect(tileValue('Mimo provoz')).toBe('—');

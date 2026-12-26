@@ -4,10 +4,11 @@ import { Button } from '@/components/ui/button';
 import { useLanguage } from '@/context/language-context';
 import { useSession } from '@/api/use-session';
 import { appApi } from '@/api/app-api';
+import { ask } from '@/lib/ask';
 
 /**
  * The maintenance switch as state and one action, so the phone's overflow
- * menu (W2-2) and the desktop button run the same code: the prompt, the
+ * menu (W2-2) and the desktop button run the same code: the question, the
  * request, the error.
  */
 export function useMaintenanceToggle({
@@ -28,12 +29,17 @@ export function useMaintenanceToggle({
   const [error, setError] = React.useState<string | null>(null);
 
   const toggle = async () => {
-    // The prompt answers null for Cancel and '' for an empty OK. Cancel has to
-    // stop here: it used to fall through as an empty description, so changing
+    // The answer is null for Cancel and '' for an empty description. Cancel has
+    // to stop here: it used to fall through as an empty description, so changing
     // your mind put the monitor into a maintenance with no end, silencing it.
+    const start = t('maint.start', 'Zapnout údržbu');
     const description = active
       ? ''
-      : window.prompt(t('maint.prompt', 'Popis údržby (nepovinné, uvidí ho i veřejná stránka):'));
+      : await ask({
+          text: start,
+          action: start,
+          field: { label: t('maint.prompt', 'Popis údržby (nepovinné, uvidí ho i veřejná stránka):') },
+        });
     if (description === null) return;
     setBusy(true);
     setError(null);

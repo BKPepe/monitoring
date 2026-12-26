@@ -4,6 +4,8 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { DashboardPage } from './dashboard';
+// The page loads the panels on demand. Imported here, they are ready when it asks.
+import './dashboard-panels';
 
 /**
  * Five seconds of outage in 30 days: public_status sends 99.999 and the
@@ -58,7 +60,7 @@ describe('Dashboard: uptime za 30 dní s výpadkem', () => {
   it('99,999 % (pět sekund výpadku) ukáže 99,99, ne 100', async () => {
     render(
       <LanguageProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={['/?view=panels']}>
           <DashboardPage />
         </MemoryRouter>
       </LanguageProvider>

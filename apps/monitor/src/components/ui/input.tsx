@@ -13,6 +13,9 @@ export function Input({ className, type = 'text', ...props }: React.ComponentPro
         'placeholder:text-muted-foreground transition-colors',
         'hover:border-border-strong focus-visible:border-ring',
         'disabled:cursor-not-allowed disabled:opacity-50',
+        // The calendar icon of a date field is the browser's own, black on
+        // the dark theme unless the field says that it is dark.
+        'dark:scheme-dark',
         className
       )}
       {...props}

@@ -49,10 +49,12 @@ import { useFleetHealth } from '@/api/use-fleet-health';
 import { usePageChrome } from '@/components/layout/shell-context';
 import { Button, tapArea } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { appApi, type ApiAsset, type ApiMonitor } from '@/api/app-api';
+import { apiBody, appApi, type ApiAsset, type ApiMonitor } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { CollectionIssuesBanner } from '@/components/collection-issues-banner';
+import { everyWhileVisible } from '@/lib/every-while-visible';
+import { ask, confirmed, tell } from '@/lib/ask';
 import { cn, formatRelative } from '@/lib/utils';
 import { LoadingState, ErrorState, EmptyState } from '@/components/ui/states';
 
@@ -191,22 +193,25 @@ export function InfrastructurePage() {
       loadArchived();
       loadMonitors();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : t('infra.restore_failed', 'Obnovení z archivu se nepodařilo.'));
+      await tell(err instanceof Error ? err.message : t('infra.restore_failed', 'Obnovení z archivu se nepodařilo.'));
     }
   };
 
   const deleteArchived = async (id: number) => {
-    if (
-      !window.confirm(
-        t('infra.delete_confirm', 'Opravdu smazat tento monitor včetně celé jeho historie měření? Akce je nevratná.')
-      )
-    )
-      return;
+    const sure = await confirmed({
+      text: t(
+        'infra.delete_confirm',
+        'Opravdu smazat tento monitor včetně celé jeho historie měření? Akce je nevratná.'
+      ),
+      action: t('infra.delete_monitor_btn', 'Smazat monitor'),
+      danger: true,
+    });
+    if (!sure) return;
     try {
       await appApi.deleteMonitor(id);
       loadArchived();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : t('infra.delete_failed', 'Smazání monitoru selhalo.'));
+      await tell(err instanceof Error ? err.message : t('infra.delete_failed', 'Smazání monitoru selhalo.'));
     }
   };
 
@@ -216,12 +221,12 @@ export function InfrastructurePage() {
   // that recovered in the meantime never showed it.
   React.useEffect(() => {
     let cancel: (() => void) | undefined;
-    const id = window.setInterval(() => {
+    const stop = everyWhileVisible(() => {
       cancel?.();
       cancel = loadMonitors();
     }, 60_000);
     return () => {
-      window.clearInterval(id);
+      stop();
       cancel?.();
     };
   }, [loadMonitors]);
@@ -257,7 +262,7 @@ export function InfrastructurePage() {
       return;
     }
     const editIdStr = params.get('edit');
-    if (editIdStr) {
+    if (editIdStr && isAdmin) {
       const editId = parseInt(editIdStr, 10);
       if (!isNaN(editId)) {
         // ?tab=advanced opens the agent tab straight away - the device detail links
@@ -500,13 +505,19 @@ export function InfrastructurePage() {
                     onClick={async () => {
                       const guess =
                         (m.monitoredProcesses ?? '').split(',')[0]?.trim() || m.name.toLowerCase().split(' ')[0];
-                      const proc = window.prompt(
-                        t(
-                          'infra.unreachable_prompt',
-                          'Název procesu, který má agent kontrolovat (např. kresd, openvpn, mosquitto):'
-                        ),
-                        guess
-                      );
+                      const convert = t('infra.unreachable_convert', 'Převést na kontrolu agentem');
+                      const proc = await ask({
+                        text: convert,
+                        action: convert,
+                        field: {
+                          label: t(
+                            'infra.unreachable_prompt',
+                            'Název procesu, který má agent kontrolovat (např. kresd, openvpn, mosquitto):'
+                          ),
+                          value: guess,
+                          required: true,
+                        },
+                      });
                       if (!proc) return;
                       const res = await fetch('/status/api.php?action=convert_to_agent_check', {
                         method: 'POST',
@@ -514,9 +525,15 @@ export function InfrastructurePage() {
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ id: m.id, process: proc.trim() }),
                       }).catch(() => null);
-                      const data = res ? await res.json().catch(() => ({})) : {};
+                      // No try around this click handler: an unreadable answer
+                      // becomes the text of the message instead of a silent rejection.
+                      const data = res
+                        ? await apiBody(res).catch((e: unknown) => ({
+                            error: e instanceof Error ? e.message : String(e),
+                          }))
+                        : {};
                       if (!res || !res.ok || data.error) {
-                        window.alert(
+                        await tell(
                           data.error ||
                             (res
                               ? `HTTP ${res.status}`
@@ -620,10 +637,14 @@ export function InfrastructurePage() {
           <EmptyState
             icon={<Server className="size-5" />}
             title={t('infra.empty_title', 'Zatím tu není žádný monitor')}
-            hint={t(
-              'infra.empty_hint',
-              'Přidejte web, herní server nebo zařízení s agentem - kontrola se spustí při dalším běhu cronu.'
-            )}
+            hint={
+              isAdmin
+                ? t(
+                    'infra.empty_hint',
+                    'Přidejte web, herní server nebo zařízení s agentem - kontrola se spustí při dalším běhu cronu.'
+                  )
+                : t('infra.empty_viewer', 'Které monitory uvidíte, nastaví správce.')
+            }
             action={
               isAdmin ? (
                 <Button size="sm" onClick={handleStartAdd} className="gap-1.5 text-xs font-semibold">
@@ -801,7 +822,7 @@ function ServiceDiscoveryPanel({ onImported }: { onImported: () => void }) {
   const load = React.useCallback(() => {
     fetch('/status/api.php?action=discovered_services', { credentials: 'include' })
       .then(async (res) => {
-        const data = await res.json().catch(() => ({}));
+        const data = await apiBody(res);
         // A failed read used to look exactly like "the agents found nothing".
         if (!res.ok || data.error) throw new Error(data.message || data.error || `HTTP ${res.status}`);
         setServices(Array.isArray(data.services) ? data.services : []);
@@ -838,7 +859,7 @@ function ServiceDiscoveryPanel({ onImported }: { onImported: () => void }) {
           sourceMonitorId: svc.sourceMonitorId,
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       setServices((prev) => prev.filter((s) => `${s.sourceMonitorId}:${s.name}:${s.port ?? ''}` !== key));
       onImported();

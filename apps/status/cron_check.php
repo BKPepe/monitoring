@@ -11,6 +11,9 @@ if (count(get_included_files()) === 1) {
     exit;
 }
 
+/** An agent this quiet is not just between two reports (bk_agent_backup_says_up counts the same way). */
+const BK_CHECK_AGENT_SILENT_SECS = 660;
+
 /**
  * Every monitor's turn in one run. A failure stays that monitor's: an exception
  * from one check used to end the whole script, so no monitor after it was
@@ -18,11 +21,17 @@ if (count(get_included_files()) === 1) {
  * that failed keeps its old last_checked, and bk_get_collection_issues says so
  * as checks_stalled within 15 minutes.
  *
+ * The alerts of the run go out together at its end, or after a minute when it
+ * takes longer. The end also takes what a process that died has left in the
+ * queue, with alert_grouping off as well.
+ *
  * @param ?callable(array, int): ?array $check
  * @param ?callable(PDO, array, string, ?string): mixed $notify
+ * @param ?callable(PDO, int=, bool=): void $flush sends what $notify has queued
  * @return list<int> ids of the monitors whose check failed
  */
-function bk_cron_check_all(PDO $pdo, array $monitors, ?callable $check = null, ?callable $notify = null): array {
+function bk_cron_check_all(PDO $pdo, array $monitors, ?callable $check = null, ?callable $notify = null, ?callable $flush = null): array {
+    $flush ??= 'bk_alert_flush';
     $failed = [];
     foreach ($monitors as $monitor) {
         try {
@@ -36,7 +45,9 @@ function bk_cron_check_all(PDO $pdo, array $monitors, ?callable $check = null, ?
             error_log(sprintf('[cron] Kontrola monitoru %d selhala: %s: %s', $monitor['id'], get_class($e), $e->getMessage()));
             echo "CHYBA: kontrola monitoru #{$monitor['id']} selhala, pokračuji dalším.\n";
         }
+        $flush($pdo, 60);
     }
+    $flush($pdo, 0, true);
     return $failed;
 }
 
@@ -49,6 +60,28 @@ function bk_cron_check_all(PDO $pdo, array $monitors, ?callable $check = null, ?
  */
 function bk_cron_run_collected(int $monitors, int $failed): bool {
     return $monitors === 0 || $failed < $monitors;
+}
+
+/** Seconds between two runs over HTTP while no key is set. */
+const BK_CRON_OPEN_GAP = 45;
+
+/**
+ * How many seconds a call of cron.php over HTTP comes too early while no key
+ * is set, 0 = it may run. An install older than the installer's keys can have
+ * none and its scheduler has to keep working, so such a call is let in. But
+ * then so is everyone who knows the address, and could run the checks over and
+ * over. A scheduler calls once a minute at most, so less than 45 s after the
+ * last run started it is somebody else. From the start, not from the end: a
+ * run that takes 50 s is followed by the next one ten seconds later.
+ */
+function bk_cron_open_wait(string $last_run, string $duration_ms, int $now): int {
+    $ended = $last_run !== '' ? strtotime($last_run) : false;
+    if ($ended === false) {
+        return 0;
+    }
+    $started = $ended - intdiv(max(0, (int)$duration_ms), 1000);
+    // A start in the future is a clock that was set back, not a call too early.
+    return $started > $now ? 0 : max(0, $started + BK_CRON_OPEN_GAP - $now);
 }
 
 /**
@@ -96,19 +129,33 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
     $offline_timeout_mins = $offline_secs !== null ? intdiv($offline_secs, 60) : 0;
     // A silent agent in a maintenance window is the point of the window. The latch
     // stays off, so one still silent when the window ends is announced then.
+    $agent_quiet_since = null;
     if (!empty($monitor['agent_key']) && $offline_secs !== null && !is_in_maintenance($monitor)) {
         $details_arr = bk_monitor_details($monitor);
         $agent_last_seen = $details_arr['agent_last_seen'] ?? 0;
 
         if ($agent_last_seen > 0) {
             $seconds_since_report = time() - $agent_last_seen;
-            $agent_alert_sent = $details_arr['agent_alert_sent'] ?? false;
+            // 'held' (below) lasts until the service is back and the agent
+            // has had the time to report after it.
+            $agent_alert = $details_arr['agent_alert_sent'] ?? false;
+            $agent_alert_sent = $agent_alert === 'held'
+                ? in_array($old_status, ['down', 'maintenance'], true)
+                    || time() - (int)strtotime((string)$monitor['last_status_change']) <= BK_CHECK_AGENT_SILENT_SECS
+                : $agent_alert;
 
             // A router whose reports are refused but which sends a heartbeat
             // is up (bk_agent_is_gone). The text below still names the last
             // report the server could store.
             if (bk_agent_is_gone($details_arr) === true && !$agent_alert_sent) {
-                $details_arr['agent_alert_sent'] = true;
+                // The service went down after the agent's last word: one outage
+                // of the whole machine, and it has been told. That the agent is
+                // silent as well is news only when the service comes back
+                // without it.
+                $is_agent = $type === 'vps' || $type === 'openwrt';
+                $held = !$is_agent && $old_status === 'down'
+                    && (int)strtotime((string)$monitor['last_status_change']) > bk_agent_alive_at($details_arr);
+                $details_arr['agent_alert_sent'] = $held ? 'held' : true;
                 $new_details = json_encode($details_arr, JSON_UNESCAPED_UNICODE);
 
                 $stmt_up_agent = $pdo->prepare("UPDATE monitors SET last_details = ? WHERE id = ?");
@@ -128,10 +175,17 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
                 // that 'down' is the one notice and the one incident (R211).
                 // For any other type the agent is an extra, and this is the
                 // only word that it went quiet.
-                if (($type !== 'vps' && $type !== 'openwrt') || $old_status === 'down') {
+                if ($is_agent ? $old_status === 'down' : !$held) {
                     $notify($pdo, $monitor, 'agent_offline', $error_msg_agent);
                 }
-                log_monitor_event($pdo, $id, $name, $type, 'agent_disconnected', "Agent přestal hlásit data (poslední hlášení před {$mins_since} min)");
+                if ($agent_alert !== 'held') {
+                    log_monitor_event($pdo, $id, $name, $type, 'agent_disconnected', "Agent přestal hlásit data (poslední hlášení před {$mins_since} min)");
+                }
+            }
+            // A silence that has had its own message is not said again.
+            $alive_at = bk_agent_alive_at($details_arr);
+            if (time() - $alive_at > BK_CHECK_AGENT_SILENT_SECS && ($details_arr['agent_alert_sent'] ?? false) !== true) {
+                $agent_quiet_since = $alive_at;
             }
         }
     }
@@ -353,6 +407,12 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
                 $fallback_details['name'] = !empty($details_decoded['ts3_name']) ? $details_decoded['ts3_name'] : ($monitor['name'] ?: 'TeamSpeak Server');
             }
             $details = json_encode($fallback_details, JSON_UNESCAPED_UNICODE);
+        } elseif ($agent_quiet_since !== null) {
+            // The outage may be the whole machine's. The word about the agent
+            // alone would come an hour later, or be held above. A tip about
+            // the settings of the service (check_teamspeak) leads astray here.
+            $error_msg = explode('. Tip: ', (string)$error_msg)[0]
+                . ' | Mlčí i agent na stejném stroji, naposledy se ozval ' . date('d.m.Y H:i', $agent_quiet_since) . '.';
         }
     }
     
@@ -368,7 +428,8 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
                 'motd' => $check_result['motd'] ?? '',
                 'tps_1m' => $check_result['tps_1m'] ?? null,
                 'tps_5m' => $check_result['tps_5m'] ?? null,
-                'tps_15m' => $check_result['tps_15m'] ?? null
+                'tps_15m' => $check_result['tps_15m'] ?? null,
+                'api_fallback' => false
             ], JSON_UNESCAPED_UNICODE);
 
             // Pocet hracu se dosud ukladal jen jako aktualni snimek, takze
@@ -451,29 +512,46 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
                 'api_fallback' => false
             ];
 
+            // Read the previous warnings from the monitor's last stored
+            // details, not from $details_arr (which is rebuilt fresh every run
+            // and would otherwise always read 0, spamming this alert hourly).
+            // $details_decoded is only populated on the down-path above, so
+            // decode last_details fresh here rather than relying on it.
+            $prev_details = bk_monitor_details($monitor);
+
             // The cert details live in check_stages.tls.cert (built by check_http()),
             // not at the top level of $check_result - reading ssl_days_remaining
             // directly here never matched anything, so this block never ran.
             $ssl_cert_info = $check_result['check_stages']['tls']['cert'] ?? null;
+            // Without cURL the check has no stages and knows nothing of a certificate.
+            if (isset($check_result['check_stages'])) {
+                $tls = $check_result['check_stages']['tls'] ?? null;
+                $cert = bk_cert_notice($tls, $prev_details, time());
+                $details_arr = array_merge($details_arr, $cert['details']);
+                if ($tls === null) {
+                    // The page has gone over to plain http, and with it whatever its certificate said.
+                    $details_arr += ['ssl_days_remaining' => null, 'ssl_issuer' => null, 'ssl_valid_to' => null];
+                }
+                if ($cert['tell']) {
+                    $cert_words = sprintf(t('cert_' . $cert['details']['cert_state']), (string)$cert['details']['cert_host']);
+                    $notify($pdo, $monitor, 'ssl_invalid', "{$name}: {$cert_words} " . t('cert_switch_hint'));
+                    log_monitor_event($pdo, $id, $name, $type, 'ssl_warning', $cert_words);
+                }
+            }
             if (is_array($ssl_cert_info) && isset($ssl_cert_info['days_remaining'])) {
                 $days = (int)$ssl_cert_info['days_remaining'];
                 $details_arr['ssl_days_remaining'] = $days;
                 $details_arr['ssl_issuer'] = $ssl_cert_info['issuer'] ?? null;
                 $details_arr['ssl_valid_to'] = $ssl_cert_info['valid_to'] ?? null;
-                // Read the previous warn timestamp from the monitor's last stored
-                // details, not from $details_arr (which is rebuilt fresh every run
-                // and would otherwise always read 0, spamming this alert hourly).
-                // $details_decoded is only populated on the down-path above, so
-                // decode last_details fresh here rather than relying on it.
-                $prev_details = bk_monitor_details($monitor);
                 $last_ssl_warn = (int)($prev_details['last_ssl_warn'] ?? 0);
                 // The threshold is the ssl_alert_days setting (it used to be a
                 // hardcoded 14 here, so a 30-day setting did nothing).
                 $ssl_threshold = (int)get_setting('ssl_alert_days', '14');
                 if (bk_ssl_alert_due($days, $ssl_threshold, $last_ssl_warn, time())) {
                     $details_arr['last_ssl_warn'] = time();
-                    $notify($pdo, $monitor, 'ssl_expiring', "SSL certifikát pro '{$name}' vyprší za {$days} dní!");
-                    log_monitor_event($pdo, $id, $name, $type, 'ssl_warning', "SSL certifikát vyprší za {$days} dní");
+                    $ends = $days > 0 ? "brzy vyprší, zbývá dní: {$days}" : 'vypršel';
+                    $notify($pdo, $monitor, 'ssl_expiring', "SSL certifikát pro '{$name}' {$ends}.");
+                    log_monitor_event($pdo, $id, $name, $type, 'ssl_warning', "SSL certifikát {$ends}");
                 } elseif ($last_ssl_warn > 0) {
                     $details_arr['last_ssl_warn'] = $last_ssl_warn;
                 }
@@ -586,31 +664,10 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
         if (!is_array($lat_details)) {
             $lat_details = [];
         }
-        $lat_alert_sent = !empty($lat_details['latency_alert_sent']);
-        $lat = bk_evaluate_latency($pdo, $monitor, $lat_alert_sent);
+        $lat = bk_latency_notice($pdo, $monitor, !empty($lat_details['latency_alert_sent']));
 
-        if ($lat['state'] === 'degraded' || $lat['state'] === 'recovered') {
-            $lat_details['latency_alert_sent'] = ($lat['state'] === 'degraded');
-            // Sem se dostaneme jen s nastavenym prahem (bk_evaluate_latency
-            // vraci 'ok', kdyz je NULL), takze zadny fallback nema smysl.
-            $threshold_ms = (int)$monitor['latency_threshold_ms'];
-            $window_mins = (int)($monitor['latency_threshold_mins'] ?? 5);
-
-            if ($lat['state'] === 'degraded') {
-                $lat_msg = sprintf(
-                    "Odezva '%s' je %s ms a drží se nad limitem %d ms už %d minut (%d kontrol). Služba odpovídá, ale výrazně pomaleji než obvykle.",
-                    $name, $lat['avg_ms'], $threshold_ms, $window_mins, $lat['checks']
-                );
-                log_monitor_event($pdo, $id, $name, $type, 'latency_degraded', $lat_msg);
-            } else {
-                $lat_msg = sprintf(
-                    "Odezva '%s' se vrátila pod limit %d ms (aktuálně průměr %s ms).",
-                    $name, $threshold_ms, $lat['avg_ms']
-                );
-                log_monitor_event($pdo, $id, $name, $type, 'latency_recovered', $lat_msg);
-            }
-
-            $notify($pdo, $monitor, 'latency_' . $lat['state'], $lat_msg);
+        if ($lat !== null) {
+            $notify($pdo, $monitor, $lat['status'], $lat['message']);
 
             // Sending the alert takes seconds (SMS and WhatsApp gateways), and an
             // agent report landing meanwhile stores its own latches in the same
@@ -621,10 +678,10 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
             if (!is_array($lat_fresh)) {
                 $lat_fresh = [];
             }
-            $lat_fresh['latency_alert_sent'] = $lat_details['latency_alert_sent'];
+            $lat_fresh['latency_alert_sent'] = $lat['sent'];
             $stmt_lat = $pdo->prepare("UPDATE monitors SET last_details = ? WHERE id = ?");
             $stmt_lat->execute([json_encode($lat_fresh, JSON_UNESCAPED_UNICODE), $id]);
-            echo "  ODEZVA -> " . strtoupper($lat['state']) . " ({$lat['avg_ms']} ms)\n";
+            echo '  ODEZVA -> ' . ($lat['sent'] ? 'DEGRADED' : 'RECOVERED') . " ({$lat['avg_ms']} ms)\n";
         }
     }
 }
@@ -643,7 +700,7 @@ function bk_cron_active_check(array $monitor, int $attempt = 1): ?array {
     }
     switch ($monitor['type']) {
         case 'web':
-            return check_http($target, $timeout, $monitor['body_keyword'] ?? null);
+            return check_http($target, $timeout, $monitor['body_keyword'] ?? null, (int)($monitor['cert_check'] ?? 1) === 1);
         case 'port':
             return check_socket($target, $port ?: 80, $timeout);
         case 'minecraft':

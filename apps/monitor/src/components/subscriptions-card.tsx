@@ -5,6 +5,7 @@ import { useLanguage } from '@/context/language-context';
 import { LoadingState, ErrorState } from '@/components/ui/states';
 import { tapArea } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { apiBody } from '@/api/app-api';
 
 interface SubEntry {
   id: number;
@@ -96,7 +97,7 @@ export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ subscriptions: posted.map((s) => ({ ...s, shown: shown.get(s.id) })) }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       // A box changed again after this save is a new change.
       setShown(shownOf(posted));

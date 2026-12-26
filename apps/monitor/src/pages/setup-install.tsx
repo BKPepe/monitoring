@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
-import { setCsrfToken } from '@/api/app-api';
+import { apiBody, setCsrfToken } from '@/api/app-api';
 import { useLanguage } from '@/context/language-context';
 import { InstallError, postInstall, readInstallAnswer, type InstallStatus } from './setup-api';
 import { SetupField, SetupNotice } from './setup-ui';
@@ -90,7 +90,7 @@ export function AccountStep({ onDone }: { onDone: () => void }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, email, password }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || !data.success) {
         throw new Error(data.message || data.error || t('setup.install_failed', 'Instalace selhala.'));
       }

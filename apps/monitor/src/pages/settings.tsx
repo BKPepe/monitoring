@@ -22,6 +22,7 @@ import {
   Palette,
   Lock,
   Key,
+  ShieldCheck,
   Server,
   AlertTriangle,
   Eye,
@@ -36,7 +37,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useSession } from '@/api/use-session';
-import { appApi } from '@/api/app-api';
+import { apiBody, appApi } from '@/api/app-api';
 import { useLanguage } from '@/context/language-context';
 import { PresetManager } from '@/components/preset-manager';
 import { MetricsTokenActions } from '@/components/metrics-token-actions';
@@ -49,6 +50,8 @@ const API_BASE = '/status/api.php';
 const inputCls =
   'w-full rounded-md bg-secondary/60 border border-input px-3 py-2 text-xs placeholder:text-muted-foreground hover:border-border-strong focus-visible:border-ring transition-colors max-sm:min-h-11 max-sm:text-base';
 const selectCls = inputCls;
+// A switch with its words, on a phone as high as a finger needs.
+const switchCls = 'flex cursor-pointer items-center gap-2 text-xs max-sm:min-h-11';
 const labelCls = 'block micro-label mb-1.5';
 // Full muted colour at 11 px: the 70 % tint at 10 px was 2.65:1 in light (PA-6).
 const hintCls = 'text-2xs text-muted-foreground mt-0.5';
@@ -108,6 +111,8 @@ type SettingsMap = Record<string, string>;
 const SWITCH_DEFAULTS: Record<string, '0' | '1'> = {
   agent_notifications_enabled: '1',
   agent_notify_admin_only: '1',
+  alert_grouping: '1',
+  quiet_hours_enabled: '0',
   daily_reminder_enabled: '1',
   escalation_enabled: '0',
 };
@@ -196,7 +201,7 @@ export function SettingsPage() {
       const fd = new FormData();
       fd.append('logo', file);
       const res = await fetch(`${API_BASE}?action=upload_logo`, { method: 'POST', credentials: 'include', body: fd });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       // The server saved the setting itself; here we only mirror the new URL into the form.
       set('custom_logo_url', data.url);
@@ -222,7 +227,7 @@ export function SettingsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ settings: payload }),
       });
-      const data = await res.json();
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
@@ -234,6 +239,8 @@ export function SettingsPage() {
       setSaving(false);
     }
   };
+
+  const [quietFrom, quietTo] = [Number(settings.quiet_hours_from || 22), Number(settings.quiet_hours_to || 7)];
 
   const redetectLocation = async () => {
     setLocBusy(true);
@@ -369,8 +376,6 @@ export function SettingsPage() {
         )}
       />
 
-      {/* Notifications */}
-      {error && <ErrorState message={error} />}
       <form onSubmit={handleSave} className="space-y-0">
         {/* Tab bar: one segmented row of the configuration's parts. */}
         <FilterPills
@@ -397,13 +402,13 @@ export function SettingsPage() {
                 <FieldInput
                   ctx={fieldCtx}
                   k="site_title"
-                  label={t('settings.site_title_label', 'Název status stránky')}
+                  label={t('settings.site_title_label', 'Název stavové stránky')}
                   placeholder="Blood Kings | Status Monitoring"
                 />
                 <FieldInput
                   ctx={fieldCtx}
                   k="site_url"
-                  label={t('settings.site_url_label', 'Veřejná URL status stránky (bez lomítka na konci)')}
+                  label={t('settings.site_url_label', 'Veřejná URL stavové stránky (bez lomítka na konci)')}
                   placeholder="https://status.vasedomena.cz"
                   hint={t(
                     'settings.site_url_hint',
@@ -417,7 +422,7 @@ export function SettingsPage() {
                   <FieldInput
                     ctx={fieldCtx}
                     k="cron_key"
-                    label={t('settings.cron_key_label', 'Cron Bezpečnostní Klíč (URL parametr ?key=...)')}
+                    label={t('settings.cron_key_label', 'Bezpečnostní klíč cronu (parametr ?key=... v adrese)')}
                     placeholder={t('settings.cron_key_placeholder', 'Např. secure123key')}
                   />
                   {settings.cron_key && (
@@ -459,7 +464,7 @@ export function SettingsPage() {
                 </div>
               </div>
 
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid gap-4 md:grid-cols-3">
                 <FieldInput
                   ctx={fieldCtx}
                   k="sla_goal_pct"
@@ -472,6 +477,16 @@ export function SettingsPage() {
                   k="ssl_alert_days"
                   label={t('settings.ssl_alert_label', 'Varování před vypršením SSL (dní)')}
                   placeholder="14"
+                />
+                <FieldInput
+                  ctx={fieldCtx}
+                  k="domain_alert_days"
+                  label={t('settings.domain_alert_label', 'Varování před koncem domény (dní)')}
+                  placeholder="30"
+                  hint={t(
+                    'settings.domain_alert_hint',
+                    'Kdy která doména končí, řekne její registr. Kde to neřekne, zadá se to na stránce Weby. 0 = domény nehlídat.'
+                  )}
                 />
               </div>
 
@@ -640,16 +655,17 @@ export function SettingsPage() {
                         <FieldInput
                           ctx={fieldCtx}
                           k="smtp_host"
-                          label={t('settings.smtp_host_label', 'SMTP Server (Host)')}
+                          label={t('settings.smtp_host_label', 'SMTP server (host)')}
                           placeholder="smtp.vasedomena.cz"
                         />
                         <FieldInput ctx={fieldCtx} k="smtp_port" label="SMTP Port" placeholder="587" />
                         <div>
-                          <label className={labelCls}>
-                            {t('settings.smtp_secure_label', 'SMTP Zabezpečení')}
+                          <label htmlFor="smtp-secure" className={labelCls}>
+                            {t('settings.smtp_secure_label', 'Zabezpečení SMTP')}
                             {lockBadge('smtp_secure')}
                           </label>
                           <select
+                            id="smtp-secure"
                             value={settings.smtp_secure ?? 'tls'}
                             onChange={(e) => set('smtp_secure', e.target.value)}
                             className={selectCls}
@@ -664,7 +680,7 @@ export function SettingsPage() {
                       <FieldInput
                         ctx={fieldCtx}
                         k="smtp_pass"
-                        label={t('settings.smtp_pass_label', 'SMTP Heslo')}
+                        label={t('settings.smtp_pass_label', 'Heslo SMTP')}
                         type="password"
                         placeholder={t('settings.smtp_pass_placeholder', 'Heslo k e-mailové schránce')}
                       />
@@ -674,15 +690,16 @@ export function SettingsPage() {
 
                 <ChannelRow
                   icon={Phone}
-                  name={t('settings.sms_title', 'SMS Gateway Notifikace')}
+                  name={t('settings.sms_title', 'Notifikace přes SMS bránu')}
                   {...channelRow('sms')}
                 >
                   <div className="max-w-xs">
-                    <label className={labelCls}>
+                    <label htmlFor="sms-gateway" className={labelCls}>
                       {t('settings.sms_gateway_label', 'Placená SMS brána')}
                       {lockBadge('sms_gateway_type')}
                     </label>
                     <select
+                      id="sms-gateway"
                       value={settings.sms_gateway_type ?? ''}
                       onChange={(e) => set('sms_gateway_type', e.target.value)}
                       className={selectCls}
@@ -700,7 +717,7 @@ export function SettingsPage() {
                       <FieldInput
                         ctx={fieldCtx}
                         k="twilio_from"
-                        label={t('settings.twilio_from_label', 'Twilio Odesílací číslo (From)')}
+                        label={t('settings.twilio_from_label', 'Odesílací číslo Twilio (From)')}
                         placeholder="+1234567890"
                       />
                     </div>
@@ -710,12 +727,12 @@ export function SettingsPage() {
                       <FieldInput
                         ctx={fieldCtx}
                         k="smsbrana_user"
-                        label={t('settings.smsbrana_user_label', 'SMS Brána - Přihlašovací jméno (API)')}
+                        label={t('settings.smsbrana_user_label', 'SMSbrana.cz: přihlašovací jméno (API)')}
                       />
                       <FieldInput
                         ctx={fieldCtx}
                         k="smsbrana_password"
-                        label={t('settings.smsbrana_pass_label', 'SMS Brána - Heslo (API)')}
+                        label={t('settings.smsbrana_pass_label', 'SMSbrana.cz: heslo (API)')}
                         type="password"
                       />
                     </div>
@@ -807,17 +824,90 @@ export function SettingsPage() {
                 )}
                 className="max-w-xs"
               />
+              <div className="p-3 rounded-lg bg-secondary/30 border border-border space-y-2.5">
+                <label className={switchCls}>
+                  <input
+                    type="checkbox"
+                    checked={switchOn(settings, 'alert_grouping')}
+                    onChange={(e) => set('alert_grouping', e.target.checked ? '1' : '0')}
+                    className="rounded border-border"
+                    disabled={isLocked('alert_grouping')}
+                  />
+                  <span>
+                    {t('settings.alert_grouping_label', 'Stejné změny u více monitorů poslat v jedné zprávě')}
+                    {lockBadge('alert_grouping')}
+                  </span>
+                </label>
+                <p className={hintCls}>
+                  {t(
+                    'settings.alert_grouping_hint',
+                    'Když v jednom kole kontrol spadne víc webů, přijde o nich jedna zpráva, po návratu také. Zpráva kvůli tomu může čekat až minutu. Každý v ní najde jen monitory, o kterých má dostávat upozornění. Do PagerDuty jde každý monitor zvlášť.'
+                  )}
+                </p>
+              </div>
+              <div className="p-3 rounded-lg bg-secondary/30 border border-border space-y-2.5">
+                <label className={switchCls}>
+                  <input
+                    type="checkbox"
+                    checked={switchOn(settings, 'quiet_hours_enabled')}
+                    onChange={(e) => set('quiet_hours_enabled', e.target.checked ? '1' : '0')}
+                    className="rounded border-border"
+                    disabled={isLocked('quiet_hours_enabled')}
+                  />
+                  <span>
+                    {t('settings.quiet_hours_label', 'Tiché hodiny: posílat jen to, co nepočká')}
+                    {lockBadge('quiet_hours_enabled')}
+                  </span>
+                </label>
+                {switchOn(settings, 'quiet_hours_enabled') && (
+                  <div className="grid max-w-xs grid-cols-2 gap-4">
+                    {(
+                      [
+                        ['quiet_hours_from', t('settings.quiet_hours_from', 'Začínají v'), quietTo],
+                        ['quiet_hours_to', t('settings.quiet_hours_to', 'Končí v'), quietFrom],
+                      ] as const
+                    ).map(([key, label, other]) => (
+                      <div key={key}>
+                        <label htmlFor={key} className={labelCls}>
+                          {label}
+                          {lockBadge(key)}
+                        </label>
+                        <select
+                          id={key}
+                          value={key === 'quiet_hours_from' ? quietFrom : quietTo}
+                          onChange={(e) => set(key, e.target.value)}
+                          className={selectCls}
+                          disabled={isLocked(key)}
+                        >
+                          {Array.from({ length: 24 }, (_, hour) => (
+                            // The hour of the other end would leave no quiet hours at all.
+                            <option key={hour} value={hour} disabled={hour === other}>
+                              {hour}:00
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p className={hintCls}>
+                  {t(
+                    'settings.quiet_hours_hint',
+                    'Varování, jejich konec a plánovaná údržba počkají na konec tichých hodin a přijdou v jedné zprávě. Dál hned přijde výpadek a návrat, mlčící agent, ztráta připojení nebo LTE zálohy, selhávající disk, router bez firewallu, spadlá služba, napájení z baterie a eskalace. Platí pro všechny příjemce, v čase serveru. Co zrovna čeká, ukazují Odchozí zprávy.'
+                  )}
+                </p>
+              </div>
               {/*
                   There used to be a fourth toggle here, "Send email warnings when
                   an outdated agent version is detected", on by default. It was
                   never stored (the API did not know that key) and, more to the
-                  point, no code sends an email about an outdated agent. Promising
+                  point, no code sent an email about an outdated agent. Promising
                   protection that does not exist is worse than not having it - the
-                  system does detect an outdated version and shows a badge on the
-                  monitor, nothing more.
+                  system does detect an outdated version, shows a badge on the
+                  monitor and lists it in the weekly digest, nothing more.
                 */}
               <div className="p-3 rounded-lg bg-secondary/30 border border-border space-y-2.5">
-                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                <label className={switchCls}>
                   <input
                     type="checkbox"
                     checked={switchOn(settings, 'agent_notifications_enabled')}
@@ -831,12 +921,12 @@ export function SettingsPage() {
                   <span>
                     {t(
                       'settings.agent_alerts_label',
-                      'Upozornění z agentů: WAN, LTE, disky, firewall, DNS a limity CPU/RAM/HDD'
+                      'Upozornění z agentů: WAN, LTE, disky, firewall, DNS, limity CPU/RAM/HDD, restarty, paměť, služby a napájení'
                     )}
                     {lockBadge('agent_notifications_enabled')}
                   </span>
                 </label>
-                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                <label className={switchCls}>
                   <input
                     type="checkbox"
                     checked={switchOn(settings, 'agent_notify_admin_only')}
@@ -852,7 +942,7 @@ export function SettingsPage() {
                 <p className={hintCls}>
                   {t(
                     'settings.agent_outdated_hint',
-                    'Zastaralou verzi agenta systém pozná a označí u monitoru; e-mail o ní neposílá.'
+                    'Zastaralou verzi agenta systém pozná, označí u monitoru a uvede v týdenním souhrnu. Samostatný e-mail o ní neposílá.'
                   )}
                 </p>
               </div>
@@ -869,12 +959,12 @@ export function SettingsPage() {
               title={t('settings.escalation_title', 'Eskalace nepřevzatých výpadků')}
               bodyClassName="space-y-5"
             >
-              <label className="flex items-start gap-2 text-xs cursor-pointer">
+              <label className={switchCls}>
                 <input
                   type="checkbox"
                   checked={switchOn(settings, 'escalation_enabled')}
                   onChange={(e) => set('escalation_enabled', e.target.checked ? '1' : '0')}
-                  className="mt-0.5 rounded border-border"
+                  className="rounded border-border"
                   disabled={isLocked('escalation_enabled')}
                 />
                 <span className="font-medium text-foreground">
@@ -937,7 +1027,7 @@ export function SettingsPage() {
               title={t('settings.reminder_title', 'Denní připomínka rozbitých věcí')}
               bodyClassName="space-y-5"
             >
-              <label className="flex cursor-pointer items-start gap-2 text-xs">
+              <label className={switchCls}>
                 <input
                   type="checkbox"
                   /* The server default is on (1). A value that was never saved
@@ -945,7 +1035,7 @@ export function SettingsPage() {
                        reminder as off while the cron keeps sending it. */
                   checked={switchOn(settings, 'daily_reminder_enabled')}
                   onChange={(e) => set('daily_reminder_enabled', e.target.checked ? '1' : '0')}
-                  className="border-border mt-0.5 rounded"
+                  className="border-border rounded"
                   disabled={isLocked('daily_reminder_enabled')}
                 />
                 <span className="text-foreground font-medium">
@@ -1089,7 +1179,7 @@ export function SettingsPage() {
             title={t('settings.export_title', 'Export konfigurace')}
             hint={t(
               'settings.export_desc',
-              'Stáhne monitory, presety, status stránky a nastavení jako JSON. Hesla, tokeny, klíče agentů ani naměřená data v souboru nejsou — záloha ke stažení není místo na tajemství.'
+              'Stáhne monitory, presety, stavové stránky a nastavení jako JSON. Hesla, tokeny, klíče agentů ani naměřená data v souboru nejsou — záloha ke stažení není místo na tajemství.'
             )}
             action={
               // Full width under the text on a phone: beside it, the long
@@ -1113,11 +1203,7 @@ export function SettingsPage() {
         {/* TAB: Vzhled */}
         {activeTab === 'vzhled' && (
           <div className="space-y-6 animate-in fade-in-50 duration-200">
-            <Panel
-              icon={Palette}
-              title={t('settings.branding_title', 'Vlastní branding (Custom Branding)')}
-              bodyClassName="space-y-5"
-            >
+            <Panel icon={Palette} title={t('settings.branding_title', 'Vlastní branding')} bodyClassName="space-y-5">
               <div className="grid gap-4 md:grid-cols-2">
                 <FieldInput
                   ctx={fieldCtx}
@@ -1128,7 +1214,7 @@ export function SettingsPage() {
                 <FieldInput
                   ctx={fieldCtx}
                   k="custom_color_theme"
-                  label={t('settings.accent_color_label', 'Akcentová barva (Hex Color)')}
+                  label={t('settings.accent_color_label', 'Akcentová barva (hex)')}
                   hint={t(
                     'settings.accent_color_hint',
                     'Barva tlačítek a zvýraznění v /app i na veřejné stránce. Příliš světlou barvu aplikace ztmaví, aby bílý text na ní zůstal čitelný (WCAG AA). Prázdné pole nechá barvu designu.'
@@ -1171,11 +1257,12 @@ export function SettingsPage() {
               </p>
 
               <div>
-                <label className={labelCls}>
+                <label htmlFor="nav-links" className={labelCls}>
                   {t('settings.nav_links_label', 'Vlastní odkazy v menu (JSON formát)')}
                   {lockBadge('custom_nav_links')}
                 </label>
                 <textarea
+                  id="nav-links"
                   value={settings.custom_nav_links ?? ''}
                   onChange={(e) => set('custom_nav_links', e.target.value)}
                   disabled={isLocked('custom_nav_links')}
@@ -1196,10 +1283,48 @@ export function SettingsPage() {
                 hint={t('settings.portal_url_hint', "Zobrazí se v menu jako 'Portál'. Prázdné = odkaz se nezobrazí.")}
               />
             </Panel>
+
+            <Panel
+              icon={ShieldCheck}
+              title={t('privacy.title', 'Ochrana soukromí')}
+              hint={t(
+                'settings.privacy_hint',
+                'S provozovatelem a kontaktem vznikne veřejná stránka /app/privacy a odkazy na ni. Údaje a lhůty na ní odpovídají tomu, co aplikace dělá. Za text odpovídáte vy, proto si ho po uložení přečtěte.'
+              )}
+              bodyClassName="space-y-5"
+            >
+              <div className="grid gap-4 md:grid-cols-2">
+                <FieldInput
+                  ctx={fieldCtx}
+                  k="privacy_operator"
+                  label={t('settings.privacy_operator', 'Provozovatel (správce údajů)')}
+                  placeholder={t('settings.privacy_operator_ph', 'Jméno nebo firma, adresa')}
+                />
+                <FieldInput
+                  ctx={fieldCtx}
+                  k="privacy_contact"
+                  label={t('settings.privacy_contact', 'Kontakt: e-mail nebo adresa formuláře')}
+                  placeholder="privacy@example.com"
+                />
+              </div>
+              <FieldInput
+                ctx={fieldCtx}
+                k="privacy_policy_url"
+                label={t('settings.privacy_policy', 'Odkaz na úplné zásady (nepovinné)')}
+                placeholder="https://example.com/privacy"
+              />
+            </Panel>
           </div>
         )}
 
-        {/* Bottom save button */}
+        {/* Bottom save button. The refusal stands right above it: on top of
+            the page it was out of sight on every tab longer than the screen,
+            and a refused save looked as if nothing had happened. */}
+        {error && (
+          <div ref={scrollToIt} className="pt-6">
+            <ErrorState message={error} />
+          </div>
+        )}
         <div className="flex justify-end pt-6">
           <Button type="submit" variant="primary" disabled={saving} className="gap-2 px-6">
             {saved ? <Check aria-hidden="true" /> : <Save aria-hidden="true" />}
@@ -1267,6 +1392,9 @@ interface FieldInputProps {
   envLockedTitle: string;
 }
 
+/** Enter in a field saves too, from anywhere on the tab, so the page moves to the answer. */
+const scrollToIt = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'center' });
+
 /** The mark of a setting config.php defines, which the form cannot change. */
 function EnvBadge({ title }: { title: string }) {
   return (
@@ -1296,15 +1424,17 @@ function SettingsField({
   envLockedTitle,
 }: FieldInputProps) {
   const { t } = useLanguage();
+  const id = useId();
   const isSecret = type === 'password';
   return (
     <div className={className}>
-      <label className={labelCls}>
+      <label htmlFor={id} className={labelCls}>
         {label}
         {locked && <EnvBadge title={envLockedTitle} />}
       </label>
       <div className="relative">
         <input
+          id={id}
           type={isSecret && !visible ? 'password' : 'text'}
           value={value}
           onChange={(e) => onChange(e.target.value)}

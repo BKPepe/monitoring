@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { AlertOctagon, CircleHelp, CircleX, RefreshCw, Search, Send, SlidersHorizontal } from 'lucide-react';
+import { AlertOctagon, CircleHelp, CircleX, Moon, RefreshCw, Search, Send, SlidersHorizontal } from 'lucide-react';
 import { appApi } from '@/api/app-api';
 import type { Delivery, OutgoingMessage, OutgoingMessagePage } from '@/api/types';
 import { useSession } from '@/api/use-session';
@@ -77,6 +77,37 @@ function FailureBanner({ failed, exact }: { failed: number; exact: boolean }) {
   );
 }
 
+/** What the quiet hours hold back, and until when. Nothing failed, so it is no alert. */
+function HeldNote({ held }: { held: NonNullable<OutgoingMessagePage['held']> }) {
+  const { t, lang } = useLanguage();
+  const time =
+    held.untilIso &&
+    new Date(held.untilIso).toLocaleTimeString(lang === 'cs' ? 'cs-CZ' : 'en-GB', {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  return (
+    <div className="border-info/30 bg-info/8 flex gap-2 rounded-xl border px-4 py-3">
+      <Moon aria-hidden="true" className="text-info size-5 shrink-0" />
+      <div className="min-w-0 space-y-1">
+        <h2 className="text-sm font-semibold">
+          {t('outgoing.held_title', { n: held.count }, 'Upozornění čekající na konec tichých hodin: {n}')}
+        </h2>
+        <p className="text-muted-foreground text-xs break-words">
+          {held.monitors.map((m) => m.name).join(', ')}
+          {' · '}
+          {time ? t('outgoing.held_until', { time }, 'do {time}') : t('outgoing.held_next', 'do příštího běhu kontrol')}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** The monitors a message was about: several for a joint one, none for a digest. */
+function monitorNames(e: OutgoingMessage): string | null {
+  return e.monitors?.length ? e.monitors.map((m) => m.name).join(', ') : e.monitorName;
+}
+
 /**
  * Everything the monitoring sent out: what it was, where it went and whether
  * it went at all.
@@ -102,6 +133,7 @@ export function OutgoingMessagesPage() {
 
   const [entries, setEntries] = React.useState<OutgoingMessage[]>([]);
   const [summary, setSummary] = React.useState<OutgoingMessagePage['summary']>(null);
+  const [held, setHeld] = React.useState<OutgoingMessagePage['held']>(null);
   const [options, setOptions] = React.useState<{ kinds: string[]; channels: string[] }>({ kinds: [], channels: [] });
   const [cursor, setCursor] = React.useState<number | null>(null);
   const [fallbackFailed, setFallbackFailed] = React.useState(0);
@@ -134,6 +166,7 @@ export function OutgoingMessagesPage() {
       setEntries(data.entries ?? []);
       setCursor(data.nextCursor ?? null);
       setSummary(data.summary ?? null);
+      setHeld(data.held ?? null);
       setFallbackFailed(failuresInLastDay(data.entries ?? []));
       // The lists are the values present in the WHOLE log, so a filter never
       // removes the option that would undo it.
@@ -148,6 +181,7 @@ export function OutgoingMessagesPage() {
       setEntries([]);
       setCursor(null);
       setSummary(null);
+      setHeld(null);
       setFallbackFailed(0);
     } finally {
       if (mine === request.current) setLoading(false);
@@ -235,6 +269,8 @@ export function OutgoingMessagesPage() {
       <NotificationHealthBanner />
 
       <FailureBanner failed={failed24h} exact={summary !== null} />
+
+      {held && <HeldNote held={held} />}
 
       {/* A dash, not a zero: without a summary from the server nothing was
           measured here, and "0 sent" would be an invented answer. */}
@@ -363,10 +399,10 @@ export function OutgoingMessagesPage() {
           />
         ) : (
           <>
-            {/* Phone: one row per message instead of six columns, of which
-                a 360 px screen showed three and hid the result. The whole row
-                opens the detail, the failure reason stays in it. */}
-            <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border md:hidden">
+            {/* Phone and tablet: one row per message instead of six columns, of
+                which a 360 px screen showed three and hid the result. The whole
+                row opens the detail, the failure reason stays in it. */}
+            <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border xl:hidden">
               {entries.map((e) => {
                 const d = deliveryOf(e);
                 return (
@@ -388,6 +424,10 @@ export function OutgoingMessagesPage() {
                           {deliveryLabel(d, t)}
                         </Badge>
                       </span>
+                      {/* The first line says what happened, this one to what. */}
+                      {(monitorNames(e) ?? e.subject) && (
+                        <span className="truncate">{monitorNames(e) ?? e.subject}</span>
+                      )}
                       <span className="text-muted-foreground flex gap-3">
                         <span className="figure min-w-0 truncate">{e.recipient ?? '—'}</span>
                         <span className="figure ml-auto shrink-0">{new Date(e.atIso).toLocaleString(locale)}</span>
@@ -403,7 +443,7 @@ export function OutgoingMessagesPage() {
               })}
             </ul>
 
-            <div className="hidden md:block">
+            <div className="hidden xl:block">
               <Table dense aria-label={t('outgoing.title', 'Odchozí zprávy')}>
                 <TableHeader>
                   <TableRow>
@@ -411,9 +451,8 @@ export function OutgoingMessagesPage() {
                     <TableHead>{t('outgoing.col_kind', 'DRUH')}</TableHead>
                     <TableHead>{t('outgoing.col_channel', 'KANÁL')}</TableHead>
                     <TableHead>{t('outgoing.col_recipient', 'PŘÍJEMCE')}</TableHead>
-                    <TableHead className="hidden md:table-cell">{t('outgoing.col_subject', 'PŘEDMĚT')}</TableHead>
+                    <TableHead>{t('outgoing.col_subject', 'PŘEDMĚT')}</TableHead>
                     <TableHead>{t('outgoing.col_result', 'VÝSLEDEK')}</TableHead>
-                    <TableHead className="hidden lg:table-cell">{t('outgoing.col_error', 'CHYBA')}</TableHead>
                     <TableHead />
                   </TableRow>
                 </TableHeader>
@@ -437,22 +476,24 @@ export function OutgoingMessagesPage() {
                           <Badge variant="neutral">{channelLabel(e.channel, t)}</Badge>
                         </TableCell>
                         <TableCell className="figure max-w-[14rem] truncate">{e.recipient ?? '—'}</TableCell>
-                        <TableCell className="hidden max-w-[18rem] truncate md:table-cell">
-                          {e.subject ?? '—'}
+                        {/* Takes what the other columns leave. With widths of its own
+                          and the reason in one more column, the table was wider than
+                          a laptop's screen and the button at its end out of sight. */}
+                        <TableCell className="w-full max-w-0 min-w-48">
+                          <span className={cn('block truncate', e.subject === null && 'text-muted-foreground')}>
+                            {e.subject ?? monitorNames(e) ?? '—'}
+                          </span>
+                          {(d === 'failed' || d === 'unknown') && (
+                            <span className={cn('block truncate', d === 'failed' ? 'text-down' : 'text-warning')}>
+                              <DeliveryReason entry={e} delivery={d} />
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           {/* A skipped row is not a delivery: the daily reminder writes one
                           every quiet day so the silence is provable. Painting it green
                           "Odesláno" would claim a message nobody ever received. */}
                           <Badge variant={DELIVERY_BADGE[d]}>{deliveryLabel(d, t)}</Badge>
-                        </TableCell>
-                        <TableCell
-                          className={cn(
-                            d === 'failed' ? 'text-down' : 'text-warning',
-                            'hidden max-w-[16rem] truncate lg:table-cell'
-                          )}
-                        >
-                          {d === 'failed' || d === 'unknown' ? <DeliveryReason entry={e} delivery={d} /> : ''}
                         </TableCell>
                         <TableCell className="text-right">
                           <Button variant="ghost" size="sm" onClick={() => setDetail(e)}>
@@ -494,7 +535,14 @@ export function OutgoingMessagesPage() {
               <DetailRow label={t('outgoing.col_recipient', 'PŘÍJEMCE')} value={detail.recipient} />
               <DetailRow label={t('outgoing.col_subject', 'PŘEDMĚT')} value={detail.subject} />
               <DetailRow label={t('outgoing.detail_method', 'ZPŮSOB ODESLÁNÍ')} value={methodLabel(detail.method, t)} />
-              <DetailRow label={t('outgoing.detail_monitor', 'MONITOR')} value={detail.monitorName} />
+              <DetailRow
+                label={
+                  detail.monitors?.length
+                    ? t('outgoing.detail_monitors', 'MONITORY')
+                    : t('outgoing.detail_monitor', 'MONITOR')
+                }
+                value={monitorNames(detail)}
+              />
               <DetailRow label={t('outgoing.detail_status', 'STAV MONITORU')} value={detail.status} />
               <div className="flex gap-2">
                 <dt className="text-muted-foreground w-40 shrink-0">{t('outgoing.col_result', 'VÝSLEDEK')}</dt>

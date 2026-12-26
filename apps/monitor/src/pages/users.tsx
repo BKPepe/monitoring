@@ -515,7 +515,7 @@ function MonitorAccessField({
       <p className="text-muted-foreground text-xs">
         {t(
           'users.monitors_hint',
-          'Uživatel uvidí jen zaškrtnuté monitory a jen je může sledovat. Měnit je může dál jen administrátor.'
+          'Uživatel uvidí jen zaškrtnuté monitory a jen je může sledovat. Měnit je může dál jen administrátor. Zapnout pronajatý server mu můžete povolit v úpravě monitoru, v části Panel hostingu.'
         )}
       </p>
       {loadError ? (

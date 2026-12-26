@@ -136,7 +136,8 @@ export function MetricChart({
     a.href = url;
     a.download = `${data.id}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    // After the browser has picked the download up, not during the click.
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, [data]);
 
   const actions = React.useMemo<MetricChartActions>(

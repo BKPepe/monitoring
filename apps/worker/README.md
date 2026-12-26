@@ -14,7 +14,7 @@ data requests from Cloudflare's edge and watches the status API from outside.
 | `GET /api/contributors` | The contributor list for the About page | 1 h |
 | `GET /api/status` | The status API's public summary | 5 min |
 | `GET /api/test?url=` | One HTTP GET from the edge (the Playground) | - |
-| `GET /api/watchdog` | The watchdog's verdict now and its alert channel | - |
+| `GET /api/watchdog` | The watchdog's verdict now and its alert channel | 1 min |
 | `POST /api/watchdog/test` | A test alert; 404 without `WATCHDOG_TEST_TOKEN` | - |
 
 ## Watchdog

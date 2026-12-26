@@ -30,7 +30,9 @@ const stats = [
   class="live-panel"
   id="live-panel"
   aria-labelledby="live-panel-title"
+  data-lang={lang}
   data-locale={locale}
+  data-as-of={dicts[lang].server.upload.asOf}
   data-loading={t.loading}
   data-live={t.live}
   data-stale={t.stale}
@@ -84,8 +86,8 @@ const stats = [
 </section>
 
 <script>
-  import { API_ORIGIN } from '../config';
   import { formatPercent, onLiveStatus, type Verdict } from '../lib/live-status';
+  import { latestRelease, releaseTag } from '../lib/release';
 
   const panel = document.getElementById('live-panel');
   const words: DOMStringMap = panel?.dataset ?? {};
@@ -145,13 +147,9 @@ const stats = [
   });
 
   // The server release: a tag-shaped string or a dash, never a typed-in version.
-  fetch(`${API_ORIGIN}/api/versions`)
-    .then((r) => (r.ok ? r.json() : null))
-    .then((v: { monitoring?: unknown } | null) => {
-      const tag = v?.monitoring;
-      set('lp-release', typeof tag === 'string' && /^v?\d[\w.-]*$/.test(tag) ? tag : '—');
-    })
-    .catch(() => set('lp-release', '—'));
+  void latestRelease().then((state) =>
+    set('lp-release', releaseTag(state, words.asOf ?? '', words.lang === 'cs' ? 'cs' : 'en'))
+  );
 </script>
 
 <style>

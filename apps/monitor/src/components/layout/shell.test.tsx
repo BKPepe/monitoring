@@ -135,6 +135,7 @@ describe('Postranní panel', () => {
       <Sidebar
         collapsed={false}
         onToggle={() => {}}
+        isAdmin
         incidentCount={2}
         findings={{ critical: 1, warning: 0, info: 5 }}
       />
@@ -144,15 +145,22 @@ describe('Postranní panel', () => {
     expect(screen.getByRole('link', { name: /Přehled/ }).getAttribute('aria-current')).toBe('page');
   });
 
+  it.each([true, false])('stránky správy má v menu jen správce (%s)', (isAdmin) => {
+    at('/', <Sidebar collapsed={false} onToggle={() => {}} isAdmin={isAdmin} />);
+    const listed = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
+    expect(listed).toEqual([...PRIMARY_NAV, ...(isAdmin ? ADMIN_NAV : [])].map((item) => item.to));
+    expect(screen.queryByText('Správa') !== null).toBe(isAdmin);
+  });
+
   it('sbalená lišta: jméno položky i s počtem je v aria-label, přepínač říká, co udělá', () => {
-    at('/', <Sidebar collapsed onToggle={() => {}} incidentCount={3} />);
+    at('/', <Sidebar collapsed onToggle={() => {}} isAdmin incidentCount={3} />);
     expect(screen.getByRole('link', { name: 'Incidenty. Otevřené incidenty: 3' })).toBeTruthy();
     const toggle = screen.getByRole('button', { name: 'Rozbalit navigaci' });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('přepínač jazyka hlásí stisknutý stav', () => {
-    at('/', <Sidebar collapsed={false} onToggle={() => {}} />);
+    at('/', <Sidebar collapsed={false} onToggle={() => {}} isAdmin />);
     const group = screen.getByRole('group', { name: 'Jazyk' });
     expect(within(group).getByRole('button', { name: 'Čeština' }).getAttribute('aria-pressed')).toBe('true');
     expect(within(group).getByRole('button', { name: 'English' }).getAttribute('aria-pressed')).toBe('false');
@@ -162,8 +170,8 @@ describe('Postranní panel', () => {
     at(
       '/',
       <>
-        <Sidebar collapsed={false} onToggle={() => {}} />
-        <Sidebar collapsed onToggle={() => {}} />
+        <Sidebar collapsed={false} onToggle={() => {}} isAdmin />
+        <Sidebar collapsed onToggle={() => {}} isAdmin />
       </>
     );
     const [first] = screen.getAllByRole('button', { name: 'Přepnout na světlý motiv' });

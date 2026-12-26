@@ -33,12 +33,8 @@ https://:version.:project.pages.dev/*
   Content-Type: text/plain; charset=utf-8
 
 # Astro hashuje názvy buildovaných assetů, takže je lze cachovat natrvalo.
+# Pages joins a header that two rules set with a comma, and a resource policy
+# of "same-origin, same-origin" is none at all, so only /* sets it.
 /_astro/*
   Cache-Control: public, max-age=31536000, immutable
-  Cross-Origin-Resource-Policy: same-origin
-
-# Fonty jsou také hashované a musí přežít revalidaci beze změny.
-/_astro/*.woff2
-  Cache-Control: public, max-age=31536000, immutable
-  Content-Type: font/woff2
 

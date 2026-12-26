@@ -6,6 +6,7 @@ import { Footer } from './footer';
 import { UserMenu } from './user-menu';
 import { TabBar } from './tab-bar';
 import { ServerStatusCard } from './server-status-card';
+import { AskDialog } from '@/components/ask-dialog';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { ShellProvider, useShellChrome } from './shell-context';
 import { useShellCounts } from './use-shell-counts';
@@ -57,37 +58,32 @@ function AppShellInner() {
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const closeMobileNav = React.useCallback(() => setMobileNavOpen(false), []);
   const mobileNavRef = useFocusTrap<HTMLDivElement>(mobileNavOpen, closeMobileNav);
-  const { session, error: sessionError, refetchSession } = useSession();
+  const { session, error: sessionError, refetchSession, isAdmin } = useSession();
   const location = useLocation();
   // The catch-all route marks itself (routes.tsx): an unknown address is
   // "not found" for anyone, it does not need a login to say so (W1-F5).
   const isUnknownAddress = useMatches().some((m) => (m.handle as { notFound?: boolean } | undefined)?.notFound);
 
+  const isLoggedOut = !(session?.authenticated && session.user);
+
   // Global search index (⌘K): pages + real monitors.
   // It used to be a static list of four pages and clicking led nowhere.
-  const [monitorResults, setMonitorResults] = React.useState<
-    { id: string; label: string; group: string; hint?: string }[]
-  >([]);
+  // The list is asked for once, when the server has said who is signed in:
+  // before that the answer is a refusal, and another language changes no name.
+  const [searchMonitors, setSearchMonitors] = React.useState<{ id: number; name: string; target?: string }[]>([]);
   React.useEffect(() => {
+    if (isLoggedOut) return;
     let active = true;
     fetch('/status/api.php?action=monitors', { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!active || !Array.isArray(data?.monitors)) return;
-        setMonitorResults(
-          data.monitors.map((m: any) => ({
-            id: `m-${m.id}`,
-            label: m.name,
-            group: t('search.group_monitors', 'Monitory'),
-            hint: m.target,
-          }))
-        );
+        if (active && Array.isArray(data?.monitors)) setSearchMonitors(data.monitors);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [session, t]);
+  }, [isLoggedOut]);
 
   const searchIndex = React.useMemo(
     () => [
@@ -122,21 +118,30 @@ function AppShellInner() {
         group: t('search.group_pages', 'Stránky'),
         hint: '/reports',
       },
-      {
-        id: 'p-/settings',
-        label: t('nav.settings', 'Nastavení'),
-        group: t('search.group_pages', 'Stránky'),
-        hint: '/settings',
-      },
-      {
-        id: 'p-/api-agents',
-        label: t('nav.api-agents', 'API & Agenti'),
-        group: t('search.group_pages', 'Stránky'),
-        hint: '/api-agents',
-      },
-      ...monitorResults,
+      ...(isAdmin
+        ? [
+            {
+              id: 'p-/settings',
+              label: t('nav.settings', 'Nastavení'),
+              group: t('search.group_pages', 'Stránky'),
+              hint: '/settings',
+            },
+            {
+              id: 'p-/api-agents',
+              label: t('nav.api-agents', 'API a agenti'),
+              group: t('search.group_pages', 'Stránky'),
+              hint: '/api-agents',
+            },
+          ]
+        : []),
+      ...searchMonitors.map((m) => ({
+        id: `m-${m.id}`,
+        label: m.name,
+        group: t('search.group_monitors', 'Monitory'),
+        hint: m.target,
+      })),
     ],
-    [t, monitorResults]
+    [t, searchMonitors, isAdmin]
   );
 
   const onSearchSelect = React.useCallback(
@@ -150,12 +155,11 @@ function AppShellInner() {
     [navigate]
   );
 
-  const isLoggedOut = !(session?.authenticated && session.user);
   const userName =
     session?.authenticated && session.user ? session.user.username : t('user_menu.logged_out', 'Nepřihlášen');
   const userRole =
     session?.authenticated && session.user ? session.user.role : t('user_menu.please_login', 'Přihlaste se');
-  const counts = useShellCounts();
+  const counts = useShellCounts(!isLoggedOut);
   const chrome = useShellChrome();
 
   // Refresh: the page's own refetch when it registered one (usePageChrome),
@@ -256,6 +260,7 @@ function AppShellInner() {
         <Sidebar
           collapsed={collapsed}
           onToggle={() => setCollapsed((v) => !v)}
+          isAdmin={isAdmin}
           incidentCount={counts.openIncidents}
           findings={counts.findings}
           statusCard={<ServerStatusCard version={__APP_VERSION__} collapsed={collapsed} />}
@@ -284,6 +289,7 @@ function AppShellInner() {
             <Sidebar
               collapsed={false}
               onToggle={() => setMobileNavOpen(false)}
+              isAdmin={isAdmin}
               showCollapse={false}
               incidentCount={counts.openIncidents}
               findings={counts.findings}
@@ -328,11 +334,12 @@ function AppShellInner() {
               </React.Fragment>
             </React.Suspense>
           </div>
-          <Footer version={__APP_VERSION__} />
+          <Footer version={__APP_VERSION__} isAdmin={isAdmin} privacy={session.privacy} />
         </main>
 
         <TabBar findings={counts.findings} onMore={() => setMobileNavOpen(true)} moreOpen={mobileNavOpen} />
       </div>
+      <AskDialog />
       <ReauthDialog />
     </div>
   );

@@ -179,9 +179,9 @@ describe('DiskHealthList', () => {
     renderList({ disks: [sda], monitorId: 6 });
     fireEvent.click(screen.getByText('Historie disku'));
     // runtime_bad_blocks is 3 on every one of the four days.
-    await waitFor(() => expect(screen.getByText('beze změny 4 dní')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('beze změny 4 dny')).toBeTruthy());
     // A counter at zero gets no such note: it never had anything to hold.
-    expect(screen.queryAllByText('beze změny 4 dní')).toHaveLength(1);
+    expect(screen.queryAllByText('beze změny 4 dny')).toHaveLength(1);
   });
 
   it('the daily writes chart is named for a day, not for the disk`s life (R299)', async () => {

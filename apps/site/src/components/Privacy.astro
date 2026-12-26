@@ -1,0 +1,243 @@
+---
+// What this website knows about its visitors. The monitoring somebody installs
+// has a page of its own (/app/privacy) and an operator of its own.
+//
+// Every sentence here is a claim about code: the worker (apps/worker), the
+// theme script, the CSP and the visit counter. Change them together.
+import { ANALYTICS_TOKEN, OPERATOR } from '../lib/site-facts.js';
+import { GITHUB_REPO_URL } from '../config';
+import { czTypography } from '../i18n/cs';
+import type { Lang } from '../i18n';
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+
+const TEXT = {
+  en: {
+    title: 'Privacy',
+    lead: 'What monitoring.bloodkings.eu knows about you. The monitoring you install has a privacy page of its own, and whoever runs it answers for it.',
+    who: 'Who answers for the data',
+    whoText: 'Write here to learn what this site has on you, or to have it corrected or deleted.',
+    operator: 'Operator',
+    contact: 'Contact',
+    visit: 'When you read the site',
+    visitText: [
+      'There are no accounts and no ads, and the site itself sets no cookies. When you switch its colours, only your browser remembers that.',
+      'The site runs at Cloudflare, which sees your IP address on every visit. Without it the page could not reach you. Cloudflare also protects the site from attacks and may set a technical cookie for that, for example when it checks that you are not a robot. We do not store the addresses of visitors.',
+      'Cloudflare is a company in the United States. The legal ground is our legitimate interest in a site that works and stays safe.',
+    ],
+    live: 'Live numbers and the test request',
+    liveText: [
+      'The live numbers come from our own API, which also runs at Cloudflare. It writes down nothing about visitors.',
+      'When you send a test request, the API loads the address you entered once and shows the result to you alone. It stores neither the address nor the result. It holds your IP address in memory for a while, so that one place cannot send too many requests a minute.',
+    ],
+    counter: 'Counting visits',
+    counterText: [
+      'Cloudflare Web Analytics counts the visits, so that we know what people read and whether the pages load fast. It gets the address of the page, where you came from, your country, the kind of device, the browser, the system and how the page loaded.',
+      'Cloudflare says that it uses no cookies and no browser storage for this, and that it does not recognise people by their IP address or browser. We see totals only, at most six months back.',
+      'When you block the script, the site works the same. The legal ground is our legitimate interest in knowing what people read.',
+    ],
+    counterLink: 'What Cloudflare says about it',
+    elsewhere: 'Where the links lead',
+    elsewhereText:
+      'The live demo runs on bloodkings.eu and has a privacy page of its own. The source code is on GitHub and GitHub’s own rules apply there.',
+    demoLink: 'Privacy page of the live demo',
+    cloudflareLink: 'Privacy policy of Cloudflare',
+    rights: 'Your rights',
+    rightsText: [
+      'You can ask what we hold about you and for a copy of it, and have it corrected, deleted or restricted. You can object to anything done on the ground of legitimate interest. Writing to the contact above is enough.',
+      'You can also complain to a data protection authority. In Czechia it is this one:',
+    ],
+    authority: 'The Office for Personal Data Protection',
+    source: 'This page describes this version of the site. Its source code is public:',
+  },
+  cs: czTypography({
+    title: 'Ochrana soukromí',
+    lead: 'Co o vás ví web monitoring.bloodkings.eu. Monitoring, který si nainstalujete, má vlastní stránku o soukromí a odpovídá za něj ten, kdo ho provozuje.',
+    who: 'Kdo za údaje odpovídá',
+    whoText: 'Sem napište, když chcete vědět, co o vás web má, nebo to chcete opravit či smazat.',
+    operator: 'Provozovatel',
+    contact: 'Kontakt',
+    visit: 'Když web prohlížíte',
+    visitText: [
+      'Nejsou tu účty ani reklama a web sám neukládá žádné cookies. Když přepnete barvy stránky, zapamatuje si to jen váš prohlížeč.',
+      'Web běží u Cloudflare, který při každém načtení vidí vaši IP adresu. Bez ní by vám stránku neměl kam poslat. Zároveň web chrání před útoky a může k tomu uložit technickou cookie, třeba když ověřuje, že nejste robot. My adresy návštěvníků neukládáme.',
+      'Cloudflare je firma z USA. Právní důvod je náš oprávněný zájem na tom, aby web fungoval a byl v bezpečí.',
+    ],
+    live: 'Živá čísla a zkušební požadavek',
+    liveText: [
+      'Živá čísla posílá naše vlastní API, které běží také u Cloudflare. O návštěvnících si nic nezapisuje.',
+      'Když pošlete zkušební požadavek, API jednou načte adresu, kterou jste zadali, a výsledek ukáže jen vám. Adresu ani výsledek neuloží. Vaši IP adresu drží chvíli v paměti, aby z jednoho místa nešlo poslat příliš mnoho požadavků za minutu.',
+    ],
+    counter: 'Počítání návštěv',
+    counterText: [
+      'Návštěvy počítá Cloudflare Web Analytics, abychom věděli, co lidé čtou a jestli se stránky načítají rychle. Dostane adresu stránky, odkud jste přišli, zemi, druh zařízení, prohlížeč, systém a údaje o tom, jak se stránka načetla.',
+      'Cloudflare uvádí, že k tomu nepoužívá cookies ani úložiště prohlížeče a že lidi nerozpoznává podle IP adresy ani prohlížeče. My vidíme jen souhrnná čísla, nejvýš půl roku zpátky.',
+      'Když skript zablokujete, web funguje stejně. Právní důvod je náš oprávněný zájem na tom vědět, co lidé čtou.',
+    ],
+    counterLink: 'Co k tomu píše Cloudflare',
+    elsewhere: 'Kam odkazujeme',
+    elsewhereText:
+      'Živá ukázka běží na bloodkings.eu a má vlastní stránku o soukromí. Zdrojový kód je na GitHubu a tam platí pravidla GitHubu.',
+    demoLink: 'Soukromí v živé ukázce',
+    cloudflareLink: 'Zásady ochrany soukromí Cloudflare',
+    rights: 'Vaše práva',
+    rightsText: [
+      'Můžete chtít informaci, co o vás máme, a kopii těchto údajů, jejich opravu, smazání nebo omezení. Proti tomu, co se děje z oprávněného zájmu, můžete podat námitku. Stačí napsat na kontakt nahoře.',
+      'Stížnost můžete podat i u dozorového úřadu, v Česku je to tento:',
+    ],
+    authority: 'Úřad pro ochranu osobních údajů',
+    source: 'Popis odpovídá této verzi webu. Jeho zdrojový kód je veřejný:',
+  }),
+};
+const t = TEXT[lang];
+const mail = !/^https?:\/\//i.test(OPERATOR.contact);
+---
+
+<article class="container privacy">
+  <header>
+    <h1>{t.title}</h1>
+    <p class="lead">{t.lead}</p>
+  </header>
+
+  <section>
+    <h2>{t.who}</h2>
+    <dl>
+      <div>
+        <dt>{t.operator}</dt>
+        <dd>{OPERATOR.name}</dd>
+      </div>
+      <div>
+        <dt>{t.contact}</dt>
+        <dd>
+          {/* Cloudflare hides addresses from the HTML and brings them back with a script. This one has to be readable without it. */}
+          <Fragment set:html="<!--email_off-->" />
+          <a href={mail ? `mailto:${OPERATOR.contact}` : OPERATOR.contact}>{OPERATOR.contact}</a>
+          <Fragment set:html="<!--/email_off-->" />
+        </dd>
+      </div>
+    </dl>
+    <p>{t.whoText}</p>
+  </section>
+
+  <section>
+    <h2>{t.visit}</h2>
+    {t.visitText.map((text) => <p>{text}</p>)}
+    <p><a class="line" href="https://www.cloudflare.com/privacypolicy/" rel="noopener">{t.cloudflareLink}</a></p>
+  </section>
+
+  <section>
+    <h2>{t.live}</h2>
+    {t.liveText.map((text) => <p>{text}</p>)}
+  </section>
+
+  {
+    ANALYTICS_TOKEN && (
+      <section>
+        <h2>{t.counter}</h2>
+        {t.counterText.map((text) => (
+          <p>{text}</p>
+        ))}
+        <p>
+          <a class="line" href="https://www.cloudflare.com/web-analytics/" rel="noopener">
+            {t.counterLink}
+          </a>
+        </p>
+      </section>
+    )
+  }
+
+  <section>
+    <h2>{t.elsewhere}</h2>
+    <p>{t.elsewhereText}</p>
+    <p><a class="line" href={`https://bloodkings.eu/app/privacy?lang=${lang}`} rel="noopener">{t.demoLink}</a></p>
+  </section>
+
+  <section>
+    <h2>{t.rights}</h2>
+    {t.rightsText.map((text) => <p>{text}</p>)}
+    <p><a class="line" href="https://uoou.gov.cz" rel="noopener">{t.authority}</a></p>
+  </section>
+
+  <p class="source">
+    {t.source}{' '}
+    <a href={`${GITHUB_REPO_URL}/tree/main/apps/site`} rel="noopener">apps/site</a>
+  </p>
+</article>
+
+<style>
+  .privacy {
+    max-width: 46rem;
+    padding-block: clamp(2.5rem, 1.5rem + 4vw, 5rem) clamp(4rem, 3rem + 4vw, 6rem);
+    display: grid;
+    gap: 2.75rem;
+  }
+
+  header {
+    display: grid;
+    gap: 1rem;
+  }
+
+  section {
+    display: grid;
+    gap: 0.9rem;
+  }
+
+  h2 {
+    font-size: var(--text-2xl);
+  }
+
+  dl {
+    display: grid;
+    gap: 0.5rem;
+  }
+
+  dl div {
+    display: grid;
+    grid-template-columns: 8rem minmax(0, 1fr);
+    gap: 0 1rem;
+  }
+
+  dt {
+    color: var(--text-low);
+  }
+
+  dd {
+    color: var(--text-hi);
+    overflow-wrap: anywhere;
+  }
+
+  .privacy a {
+    color: var(--text-hi);
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 3px;
+  }
+
+  .privacy a:hover {
+    text-decoration-color: currentColor;
+  }
+
+  .source {
+    font-size: var(--text-sm);
+    color: var(--text-low);
+  }
+
+  @media (max-width: 560px) {
+    dl div {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  /* On a touch screen a link alone on its line is a finger high. */
+  @media (pointer: coarse) {
+    .line,
+    dd a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+    }
+  }
+</style>

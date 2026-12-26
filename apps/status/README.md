@@ -10,6 +10,10 @@ An open-source, ultra-fast server and service status monitoring application buil
 * `admin.php` - Deprecated address: a 301 to the administration in `/app`; it stays the OAuth callback URL the providers have registered.
 * `cron.php` - Active probing runner executed via server CLI cron.
 * `cron_check.php` - `bk_cron_check_monitor()`, cron's check of one monitor, and the active checks it runs.
+* `hosting_panel.php` - A device's link to the control panel of its hosting (SolusVM 1): is the server switched on, as its provider sees it, and switching it on when it went off.
+* `agent_alerts.php` - What a machine says of itself that somebody should hear about: a restart, processes ended for lack of memory, a failing disk, the battery and a failed service.
+* `service_restart.php` - Restarting a service on a server that allows it, after an administrator's click or by itself when its monitor is down. The lost WAN of a router that runs on its backup is restarted from here too.
+* `domains.php` - When the registration of a website's domain ends: the day its registry says (RDAP or WHOIS) or an administrator typed in, and the messages ahead of it.
 * `node_api.php` - API endpoint for remote probes that measure from other locations.
 * `agent_api.php` - Ingestion API for VPS and OpenWrt system telemetry agents.
 * `agent_report.php` - `bk_agent_report()`, what `agent_api.php` does with an agent's full report once its key named a monitor.
@@ -20,8 +24,9 @@ An open-source, ultra-fast server and service status monitoring application buil
 * `widget.php` - Deprecated alias: a 302 to the 30-day availability badge (`api.php?action=badge&type=uptime`).
 * `db.php` - PDO database connection initializer; runs the migrations when the schema version changes.
 * `migrations.php` - The schema migrations (one ordered list and the runner that applies it) and the one-time data fixes, each run once per database.
-* `functions.php` - Core measurement library, alert routing (Pushover, PagerDuty, Telegram, Discord, Slack), and TOTP engine. It only defines functions; the tests require it without a database.
-* `bootstrap.php` - What every page and endpoint that uses `functions.php` loads first: `db.php`, the library, and the check of a signed-in account's role.
+* `functions.php` - Core measurement library, the senders of every channel (e-mail, SMS, WhatsApp, Pushover, PagerDuty, webhooks), and TOTP engine. It only defines functions. The tests require it without a database.
+* `alerts.php` - `trigger_notifications()`, what goes out when the state of a monitor changes: who hears about it, on which channels and in what words.
+* `bootstrap.php` - What every page and endpoint that uses `functions.php` and `alerts.php` loads first: `db.php`, the library, and the check of a signed-in account's role.
 * `schema.sql` - Complete MySQL database structure.
 
 ---
@@ -110,7 +115,7 @@ Or run auto-registration (positional arguments, as implemented in the script):
 > file), so agents stay on their old version rather than fetch an error page.
 
 ### OpenWrt Router Agent (`agent_openwrt.sh`)
-Supports Wi-Fi client tracking, conntrack table %, per-interface traffic, and HMAC-signed Remote Actions (`restart_wan`, `restart_wireguard`, `reboot_router`, `renew_dhcp`).
+Supports Wi-Fi client tracking, conntrack table %, per-interface traffic, and HMAC-signed Remote Actions (`restart_wan`, `restart_wireguard`, `reboot_router`, `renew_dhcp`). When you allow it in the monitor's settings, a lost WAN is restarted without a click while the router runs on its backup.
 
 ### Windows Agent (`agent.ps1`)
 Execute via Windows Task Scheduler every 5 minutes:

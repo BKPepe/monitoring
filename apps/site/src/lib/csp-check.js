@@ -45,13 +45,26 @@ function sourcesFor(csp, names) {
   return [];
 }
 
+/**
+ * Whether script-src sources let a <script src> in. Only the forms this site
+ * uses: 'self' for its own files, an origin or one exact file elsewhere.
+ * @param {string[]} sources
+ * @param {string} src
+ */
+function allowsScript(sources, src) {
+  if (!/^(https?:)?\/\//i.test(src)) return sources.includes("'self'");
+  const url = new URL(src, 'https://site.invalid');
+  return sources.some((source) => source === url.origin || source === `${url.origin}${url.pathname}`);
+}
+
 // Only these <script> types run; a data block (application/ld+json) needs no hash.
 const RUNS = /^(|text\/javascript|application\/javascript|module)$/i;
 
 /**
  * Everything in one built page that its own meta CSP gets wrong: a directive
- * the browser ignores there, and an inline script or <style> whose hash the
- * policy does not allow (the browser would refuse to run or apply it).
+ * the browser ignores there, an inline script or <style> whose hash the
+ * policy does not allow, and a script file from an address it does not name
+ * (the browser would refuse to run or apply all of them).
  * @param {string} html
  * @returns {string[]}
  */
@@ -70,9 +83,13 @@ export function pageCspProblems(html) {
     if (allowed.includes("'unsafe-inline'")) continue;
     const re = new RegExp(`<${tag}\\b([^>]*)>([\\s\\S]*?)</${tag}>`, 'gi');
     for (const [, attrs, body] of html.matchAll(re)) {
-      if (/\bsrc\s*=/i.test(attrs)) continue;
       const type = /\btype\s*=\s*"([^"]*)"/i.exec(attrs)?.[1] ?? '';
       if (tag === 'script' && !RUNS.test(type)) continue;
+      const src = /\bsrc\s*=\s*"([^"]*)"/i.exec(attrs)?.[1];
+      if (src !== undefined) {
+        if (!allowsScript(allowed, src)) problems.push(`<script src="${src}"> is not allowed by the CSP`);
+        continue;
+      }
       const hash = sha256Source(body);
       if (!allowed.includes(`'${hash}'`)) {
         const start = body.trim().slice(0, 40).replace(/\s+/g, ' ');

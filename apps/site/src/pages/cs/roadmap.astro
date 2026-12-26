@@ -2,12 +2,12 @@
 import Layout from '../../layouts/Layout.astro';
 ---
 
-<Layout title="Roadmapa | Blood Kings Monitoring" description="Oficiální plán vývoje (roadmapa) monitorovacího systému Blood Kings. Podívejte se na plánované funkce v0.2, v0.3 a stabilní v1.0.">
+<Layout title="Plán vývoje: co je hotové a co přijde | Blood Kings Monitoring" description="Co Blood Kings Monitoring umí dnes, co ještě chybí a co slíbí stabilní verze 1.0.">
   <section class="page-header section">
     <div class="container text-center">
       <span class="badge badge-accent">Plány vývoje</span>
-      <h1>Roadmapa projektu</h1>
-      <p class="section-subtitle">Transparentní přehled o tom, na jakých funkcích aktuálně pracujeme a co plánujeme do budoucna.</p>
+      <h1>Plán vývoje</h1>
+      <p class="section-subtitle">Co je hotové a co přijde. Vše odškrtnuté dnes funguje.</p>
     </div>
   </section>
 
@@ -16,42 +16,42 @@ import Layout from '../../layouts/Layout.astro';
     <div class="container roadmap-grid-container">
       
       <!-- Milestone 0.1 -->
-      <!-- "Built", not "Released": the code is there, but no version has been published
-           yet, and the changelog and the download page say so. -->
+      <!-- Released on 3 December 2026. The ticked items of the next two
+           milestones work today as well, and the lead above says so. -->
       <div class="roadmap-milestone card completed">
-        <div class="milestone-status-tag tag-done">Hotovo</div>
+        <div class="milestone-status-tag tag-done">Vydáno</div>
         <div class="milestone-header">
           <span class="milestone-ver">v0.1.0-alpha</span>
-          <h2>Základní Monitoring</h2>
-          <p>Vybudování robustního a ultra-rychlého základu pro sběr dat.</p>
+          <h2>Základ</h2>
+          <p>Server, agenti, upozornění a stavové stránky.</p>
         </div>
         <ul class="roadmap-checklist">
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>Centrální PHP Server</strong>
+              <strong>Centrální PHP server</strong>
               <span>Webová administrace, úložiště incidentů v MySQL/MariaDB.</span>
             </div>
           </li>
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>Nativní monitorovací agenti</strong>
-              <span>Mimořádně lehké skripty pro Linux (Bash), Windows (PowerShell) a Docker.</span>
+              <strong>Agenti</strong>
+              <span>Lehké skripty pro Linux (Bash), Windows (PowerShell) a Docker, které posílají systémové metriky.</span>
             </div>
           </li>
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>Upozornění a notifikace</strong>
-              <span>Integrace e-mailových výstrah přes SMTP a zpráv na Discord.</span>
+              <strong>Upozornění e-mailem a na Discord</strong>
+              <span>Výpadek i jeho konec dorazí do schránky nebo do kanálu na Discordu.</span>
             </div>
           </li>
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>Veřejné Status Stránky</strong>
-              <span>Možnost zveřejnit stav služeb s oddělenou cache pro nulovou zátěž serveru.</span>
+              <strong>Veřejné stavové stránky</strong>
+              <span>Ukážou stav služeb, které vyberete, s incidenty a plánovanou údržbou.</span>
             </div>
           </li>
         </ul>
@@ -62,28 +62,28 @@ import Layout from '../../layouts/Layout.astro';
         <div class="milestone-status-tag tag-done">Hotovo</div>
         <div class="milestone-header">
           <span class="milestone-ver">v0.2.0</span>
-          <h2>Pokročilé Metriky</h2>
+          <h2>Další metriky</h2>
           <p>Historie metrik v grafech a napojení na externí monitorovací nástroje.</p>
         </div>
         <ul class="roadmap-checklist">
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>Historie výkonnostních grafů</strong>
+              <strong>Grafy v čase</strong>
               <span>Grafy vytížení CPU a RAM s přepínačem 24h / 7 dní / 30 dní, ze skutečných dat agentů.</span>
             </div>
           </li>
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>Prometheus integrace</strong>
+              <strong>Napojení na Prometheus</strong>
               <span>Endpoint /metrics.php chráněný tokenem, standardní formát pro Grafanu i libovolný jiný scraper.</span>
             </div>
           </li>
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>Telegram a Slack notifikace</strong>
+              <strong>Telegram a Slack</strong>
               <span>Okamžitá upozornění na výpadky přes Telegram a Slack, vedle stávajícího Discordu a e-mailu.</span>
             </div>
           </li>
@@ -102,49 +102,77 @@ import Layout from '../../layouts/Layout.astro';
         <div class="milestone-status-tag tag-progress">Ve vývoji</div>
         <div class="milestone-header">
           <span class="milestone-ver">v0.3.0</span>
-          <h2>Zabezpečení, Embedy & Automatická Detekce</h2>
-          <p>Zaměřeno na 2FA, odznáčky pro web, OpenWrt telemetrii a automatickou detekci služeb.</p>
+          <h2>Zabezpečení, routery a drobné opravy</h2>
+          <p>Bezpečnější účty, routery s OpenWrt, méně zpráv a opravy, které povolíte.</p>
         </div>
         <ul class="roadmap-checklist">
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>2FA / TOTP Zabezpečení a SSO</strong>
+              <strong>Dvoufázové ověření a přihlášení přes GitHub</strong>
               <span>Dvoufázové ověření (RFC 6238) a přihlašování přes GitHub pro admin účty.</span>
             </div>
           </li>
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>SVG Štítky</strong>
-              <span>Vektorové Shields.io SVG odznáčky stavu a dostupnosti pro vložení do README nebo na web.</span>
+              <strong>SVG odznaky</strong>
+              <span>Odznaky stavu a dostupnosti ve vzhledu Shields.io, do README nebo na web.</span>
             </div>
           </li>
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>Pushover & PagerDuty Notifikace</strong>
-              <span>Mobilní push výstrahy přes Pushover a routing incidentů přes PagerDuty vedle Telegramu a Discordu.</span>
+              <strong>Pushover a PagerDuty</strong>
+              <span>Upozornění do telefonu přes Pushover a předání incidentů do PagerDuty.</span>
             </div>
           </li>
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>OpenWrt Telemetrie & Podepsané Vzdálené Akce</strong>
-              <span>Hluboké metriky OpenWrt (conntrack, Wi-Fi, rozhraní) a HMAC podepsané vzdálené akce routerů.</span>
+              <strong>Data z OpenWrt a podepsané vzdálené akce</strong>
+              <span>Podrobná data z OpenWrt (conntrack, Wi-Fi, rozhraní) a volitelné vzdálené akce podepsané přes HMAC.</span>
             </div>
           </li>
           <li class="checked">
             <span class="check-box">✓</span>
             <div class="task-info">
-              <strong>Service Discovery Engine (Automatická Detekce)</strong>
-              <span>Automatické prohledávání služeb (TS3, Minecraft, Nginx, Docker) s importem na 1 kliknutí.</span>
+              <strong>Hledání služeb</strong>
+              <span>Agent sám najde běžící služby (TeamSpeak, Minecraft, Nginx, Docker) a správce je přidá jedním kliknutím.</span>
+            </div>
+          </li>
+          <li class="checked">
+            <span class="check-box">✓</span>
+            <div class="task-info">
+              <strong>Konec registrace domény</strong>
+              <span>Monitoring se jednou denně ptá registru a varuje 30, 14, 7 a 1 den předem.</span>
+            </div>
+          </li>
+          <li class="checked">
+            <span class="check-box">✓</span>
+            <div class="task-info">
+              <strong>Čekající aktualizace na linuxových serverech</strong>
+              <span>Agent spočítá čekající aktualizace a bezpečnostní opravy. Nic neinstaluje.</span>
+            </div>
+          </li>
+          <li class="checked">
+            <span class="check-box">✓</span>
+            <div class="task-info">
+              <strong>Jedna zpráva a tiché hodiny</strong>
+              <span>Výpadky zjištěné najednou přijdou v jedné zprávě a v tichých hodinách jen to, co nepočká.</span>
+            </div>
+          </li>
+          <li class="checked">
+            <span class="check-box">✓</span>
+            <div class="task-info">
+              <strong>Drobné opravy</strong>
+              <span>Restartuje službu nebo spadlou WAN a zapne pronajatý server (SolusVM). Dokud to nepovolíte, je to vypnuté.</span>
             </div>
           </li>
           <li>
             <span class="check-box">○</span>
             <div class="task-info">
-              <strong>Multi-tenant struktura</strong>
+              <strong>Oddělené projekty a týmy</strong>
               <span>Možnost spravovat více oddělených projektů pod jedním serverem.</span>
             </div>
           </li>
@@ -171,7 +199,7 @@ import Layout from '../../layouts/Layout.astro';
             <span class="check-box">○</span>
             <div class="task-info">
               <strong>Nativní mobilní aplikace</strong>
-              <span>Push notifikace na iOS a Android pro bleskové reakce na výpadky.</span>
+              <span>Upozornění rovnou do telefonu s iOS a Androidem.</span>
             </div>
           </li>
         </ul>
@@ -231,7 +259,7 @@ import Layout from '../../layouts/Layout.astro';
   .tag-progress {
     background: var(--down-bg);
     color: var(--brand-500);
-    border: 1px solid color-mix(in oklab, var(--brand-500) 0.2%, transparent);
+    border: 1px solid color-mix(in oklab, var(--brand-500) 20%, transparent);
   }
 
   .tag-planned {
@@ -310,11 +338,6 @@ import Layout from '../../layouts/Layout.astro';
   .task-info strong {
     font-size: 0.95rem;
     color: var(--text-hi);
-  }
-
-  .roadmap-checklist li.checked .task-info strong {
-    text-decoration: line-through;
-    opacity: 0.7;
   }
 
   .task-info span {

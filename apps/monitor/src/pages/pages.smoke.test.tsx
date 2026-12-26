@@ -154,7 +154,7 @@ describe('smoke: stránky se vykreslí', () => {
   it('Dashboard ukazuje nadpis a poctivé nuly, žádná vymyšlená čísla', async () => {
     renderPage(<DashboardPage />);
     // The Czech side of this title used to read 'Status Overview' (F2).
-    expect(await screen.findByText('Přehled stavu')).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Přehled služeb' })).toBeTruthy();
     // Uptime without data = a dash, never a fictional 100 %.
     expect(screen.queryByText('100.00')).toBeNull();
   });

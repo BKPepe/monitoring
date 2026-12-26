@@ -23,8 +23,10 @@
  *   NULL on every log row, and no `vps_metrics` row is ever keyed to it.
  * - `heartbeat`: cron.php writes NULL on purpose ("Heartbeats measure no
  *   response time - at best one could measure signal delay").
- * - `vps` / `openwrt`: agent_api.php stores the agent's own `wan_latency_ms`,
- *   so both CAN report a latency even though nothing pings them.
+ * - `openwrt`: nothing pings it, but its agent measures the line itself
+ *   (`wan_latency_ms`), so it CAN report a latency.
+ * - `vps`: nothing pings it and no server agent measures one, so
+ *   `response_time` is NULL on every log row.
  */
 type TranslateFn = (key: string, params?: Record<string, string | number> | string, fallback?: string) => string;
 
@@ -93,7 +95,7 @@ const PROFILES: Record<string, MonitorTypeProfile> = {
   teamspeak: PROBE,
   minecraft: PROBE,
   discord: PROBE,
-  vps: MACHINE,
+  vps: { ...MACHINE, latency: false },
   openwrt: MACHINE,
   // One process watched by the agent of its server. Its CPU and memory are the
   // process's own (megabytes, not a share of the machine) and come from the

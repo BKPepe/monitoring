@@ -1,3 +1,4 @@
+import { extentOf } from './extent';
 import { insertGaps } from './series-gaps';
 
 /**
@@ -54,8 +55,9 @@ function isMeasured(v: number | null | undefined): v is number {
 
 /** Default y floor: 20 % of the level, never zero (a flat zero series still needs a scale). */
 export function defaultMinRange(values: readonly number[]): number {
-  if (values.length === 0) return 1;
-  const magnitude = Math.max(...values.map(Math.abs));
+  const range = extentOf(values);
+  if (range === null) return 1;
+  const magnitude = Math.max(Math.abs(range.min), Math.abs(range.max));
   return magnitude > 0 ? magnitude * 0.2 : 1;
 }
 
@@ -73,15 +75,15 @@ export function sparklineGeometry(
     .map((s) => ({ t: s.t, v: isMeasured(s.v) ? s.v : null }))
     .sort((a, b) => a.t - b.t);
   const measured = inWindow.filter((s) => s.v != null).map((s) => s.v as number);
-  if (measured.length < 2) return empty;
+  const range = extentOf(measured);
+  if (measured.length < 2 || range === null) return empty;
 
   const from = window ? window.from : inWindow[0].t;
   const to = window ? window.to : inWindow[inWindow.length - 1].t;
   const span = to - from;
   if (!(span > 0)) return empty;
 
-  let min = Math.min(...measured);
-  let max = Math.max(...measured);
+  let { min, max } = range;
   const floor = options.minRange ?? defaultMinRange(measured);
   if (max - min < floor) {
     const mid = (min + max) / 2;

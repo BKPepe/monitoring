@@ -44,6 +44,36 @@ function bk_session_harden(): void {
 bk_session_harden();
 
 /**
+ * After config.php: a session for whoever needs one, and for nobody else.
+ *
+ * config.php calls session_start() on every request, so each visitor of the
+ * public page, each badge on somebody else's site and each agent report got a
+ * PHPSESSID cookie and left a session file on the hosting. Nothing ever read
+ * either: a session means something from the sign-in, the OAuth start or the
+ * first-run setup on. api.php announces those with BK_STARTS_SESSION before it
+ * loads this file, and everyone signed in brings the cookie. For the others
+ * the session goes again, the file with the cookie.
+ *
+ * It works on what config.php left and not instead of its session_start(),
+ * because only then is the session's name certain. A config.php that starts
+ * none gets one here.
+ */
+function bk_session_settle(): void {
+    if (PHP_SAPI === 'cli' || headers_sent()) {
+        return;
+    }
+    $wanted = defined('BK_STARTS_SESSION') || isset($_COOKIE[(string)session_name()]);
+    $active = session_status() === PHP_SESSION_ACTIVE;
+    if ($wanted && !$active) {
+        session_start();
+    } elseif (!$wanted && $active) {
+        session_destroy();
+        // config.php is the only code that ran so far, so this is its cookie.
+        header_remove('Set-Cookie');
+    }
+}
+
+/**
  * Why this install cannot serve yet, or null once it can.
  *
  * config_missing  no config.php: a fresh upload.
@@ -88,6 +118,7 @@ if (is_file(__DIR__ . '/config.php')) {
             (string)@file_get_contents(__DIR__ . '/config.php'));
         bk_config_output_log($GLOBALS['bk_config_output']);
     }
+    bk_session_settle();
 } else {
     $bk_setup_reason = 'config_missing';
 }
@@ -712,7 +743,7 @@ try {
     // bk_schema_migrations_version() there. Thanks to this, migrations run
     // only once, not on every request: the version is stored after a run
     // without a real error.
-    define('BK_SCHEMA_VERSION', '20261115r100');
+    define('BK_SCHEMA_VERSION', '20261226r101');
 
     $bk_current_schema = false;
     $bk_schema_rows = [];
@@ -926,6 +957,10 @@ function bk_settings_keys(): array {
         'alert_confirm_failures',
         // How many consecutive passing checks end it. 1 = recover on the first.
         'alert_confirm_recoveries',
+        // One message for all monitors that changed in the same run of checks.
+        'alert_grouping',
+        // The hours in which only what cannot wait goes out (bk_quiet_until).
+        'quiet_hours_enabled', 'quiet_hours_from', 'quiet_hours_to',
         'discord_webhook_url', 'telegram_bot_token', 'telegram_chat_id', 'slack_webhook_url',
         'oauth_github_client_id', 'oauth_github_client_secret',
         'oauth_google_client_id', 'oauth_google_client_secret',
@@ -934,7 +969,7 @@ function bk_settings_keys(): array {
         'custom_logo_url', 'custom_color_theme', 'custom_nav_links', 'portal_url',
         'metrics_token', 'sla_goal_pct', 'ts3_latest_version',
         'pushover_user_key', 'pushover_api_token', 'pagerduty_routing_key',
-        'ssl_alert_days', 'agent_registration_token',
+        'ssl_alert_days', 'domain_alert_days', 'agent_registration_token',
         'escalation_enabled', 'escalation_after_mins', 'escalation_webhook_url',
         // The daily reminder of what is still broken. On by default: an alert
         // fires only on a CHANGE of state, so without it a running outage is
@@ -942,6 +977,9 @@ function bk_settings_keys(): array {
         'daily_reminder_enabled', 'daily_reminder_hour',
         'collection_max_age_secs', 'trusted_proxies',
         'process_history_days', 'process_history_peak_after_days', 'process_history_peak_pct',
+        // The privacy page: who runs the site, how to reach them, and an
+        // optional link to a full policy of their own.
+        'privacy_operator', 'privacy_contact', 'privacy_policy_url',
     ];
 }
 
@@ -975,8 +1013,13 @@ function bk_settings_defaults(): array {
         'agent_notify_admin_only' => '1',
         'alert_confirm_failures' => '1',
         'alert_confirm_recoveries' => '1',
+        'alert_grouping' => '1',
+        'quiet_hours_enabled' => '0',
+        'quiet_hours_from' => '22',
+        'quiet_hours_to' => '7',
         'sla_goal_pct' => '99.95',
         'ssl_alert_days' => '14',
+        'domain_alert_days' => '30',
         'escalation_enabled' => '0',
         'escalation_after_mins' => '15',
         'daily_reminder_enabled' => '1',
@@ -994,7 +1037,8 @@ function bk_settings_defaults(): array {
  * a form that never loaded the value - and storing it used to flip the switch.
  */
 function bk_settings_boolean_keys(): array {
-    return ['agent_notifications_enabled', 'agent_notify_admin_only', 'escalation_enabled', 'daily_reminder_enabled'];
+    return ['agent_notifications_enabled', 'agent_notify_admin_only', 'alert_grouping', 'quiet_hours_enabled', 'escalation_enabled',
+        'daily_reminder_enabled'];
 }
 
 /**

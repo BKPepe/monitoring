@@ -43,7 +43,7 @@ describe('Souhrn na stránce Reporty', () => {
     vi.stubGlobal('fetch', fetchMock);
     renderCard();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Odeslat Měsíční Digest' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Odeslat měsíční souhrn' }));
     expect((await screen.findByRole('status')).textContent).toBe('Měsíční digest byl úspěšně odeslán.');
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('/status/api.php?action=send_digest');
@@ -58,7 +58,7 @@ describe('Souhrn na stránce Reporty', () => {
     );
     renderCard();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Odeslat Týdenní Digest' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Odeslat týdenní souhrn' }));
     expect((await screen.findByRole('alert')).textContent).toBe('Přístup odepřen — vyžadována role administrátora.');
     expect(screen.queryByRole('status')).toBeNull();
   });

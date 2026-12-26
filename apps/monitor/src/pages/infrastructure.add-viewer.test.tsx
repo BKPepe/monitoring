@@ -7,9 +7,11 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { InfrastructurePage } from './infrastructure';
 
 /**
- * The dashboard's first-run link (?add=1) opens the add form only for an
- * admin. Its own file: the session is a module-level cache, and the admin
- * cases in infrastructure.list.test.tsx would leak into this one.
+ * The dashboard's first-run link (?add=1) and an old link to a monitor's form
+ * (?edit=) open it only for an admin, nobody else could save it, and an empty
+ * list tells nobody else to add one. Its own file: the session is a
+ * module-level cache, and the admin cases in infrastructure.list.test.tsx
+ * would leak into this one.
  */
 const json = (body: unknown) =>
   ({
@@ -25,52 +27,59 @@ afterEach(() => {
   window.history.pushState({}, '', '/');
 });
 
-describe('Infrastruktura: ?add=1 (W1-5 conv-12)', () => {
-  it('u čtenáře formulář neotevře a parametr nezůstane viset', async () => {
-    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.includes('action=session'))
-          return Promise.resolve(
-            json({
-              authenticated: true,
-              user: { id: 2, username: 'v', email: 'v@x.test', role: 'viewer' },
-              csrfToken: 't',
-              loginUrl: '',
-            })
-          );
-        if (url.includes('action=monitors'))
-          return Promise.resolve(
-            json({
-              monitors: [
-                {
-                  id: 1,
-                  name: 'E-shop',
-                  type: 'web',
-                  target: '',
-                  status: 'up',
-                  category: null,
-                  lastCheck: '2026-09-23 10:00:00',
-                },
-              ],
-            })
-          );
-        return Promise.resolve(json({}));
-      })
-    );
-    window.history.pushState({}, '', '/infrastructure?add=1');
-    render(
-      <LanguageProvider>
-        <TooltipProvider>
-          <MemoryRouter initialEntries={['/infrastructure?add=1']}>
-            <InfrastructurePage />
-          </MemoryRouter>
-        </TooltipProvider>
-      </LanguageProvider>
-    );
+const SHOP = {
+  id: 1,
+  name: 'E-shop',
+  type: 'web',
+  target: '',
+  status: 'up',
+  category: null,
+  lastCheck: '2026-09-23 10:00:00',
+};
+
+function renderFor(monitors: object[], query = '') {
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('action=session'))
+        return Promise.resolve(
+          json({
+            authenticated: true,
+            user: { id: 2, username: 'v', email: 'v@x.test', role: 'viewer' },
+            csrfToken: 't',
+            loginUrl: '',
+          })
+        );
+      return Promise.resolve(json(url.includes('action=monitors') ? { monitors } : {}));
+    })
+  );
+  window.history.pushState({}, '', `/infrastructure${query}`);
+  render(
+    <LanguageProvider>
+      <TooltipProvider>
+        <MemoryRouter initialEntries={[`/infrastructure${query}`]}>
+          <InfrastructurePage />
+        </MemoryRouter>
+      </TooltipProvider>
+    </LanguageProvider>
+  );
+}
+
+describe('Infrastruktura u čtenáře', () => {
+  it('prázdný seznam neradí přidat monitor, řekne, kdo o něm rozhoduje', async () => {
+    renderFor([]);
+    await screen.findByText('Které monitory uvidíte, nastaví správce.', {}, { timeout: 3000 });
+    expect(screen.queryByText(/Přidejte web/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Přidat nový monitor/ })).toBeNull();
+  });
+
+  it.each(['?add=1', '?edit=1'])('formulář neotevře ani odkaz (W1-5 conv-12): %s', async (query) => {
+    renderFor([SHOP], query);
     await screen.findByRole('link', { name: /E-shop/ }, { timeout: 3000 });
+    // The form of ?edit= opens a moment after the list (infrastructure.tsx).
+    await new Promise((resolve) => setTimeout(resolve, 300));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

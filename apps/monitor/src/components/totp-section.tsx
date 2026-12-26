@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { useLanguage } from '@/context/language-context';
 import { ErrorState } from '@/components/ui/states';
+import { apiBody } from '@/api/app-api';
 
 /**
  * Two-factor enrollment for the logged-in user.
@@ -46,7 +47,7 @@ export function TotpSection({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await apiBody(res);
     if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
   };

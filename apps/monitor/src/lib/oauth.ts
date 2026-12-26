@@ -1,4 +1,5 @@
 import { STATUS_API } from '@/api/http-source';
+import { apiBody } from '@/api/app-api';
 
 /**
  * OAuth sign-in and account linking, as the app sees them.
@@ -40,7 +41,7 @@ export async function oauthLinkUrl(provider: string, password: string): Promise<
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ provider, password }),
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await apiBody(res);
   if (!res.ok || typeof data.url !== 'string') throw new Error(data.error || `HTTP ${res.status}`);
   return data.url;
 }

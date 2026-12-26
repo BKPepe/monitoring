@@ -6,6 +6,7 @@ import { tooltipBase, tooltipHeader, tooltipRow, valueAxis } from './chart-style
 import { useChartTheme, usePrefersReducedMotion } from './use-chart-theme';
 import type { MetricPoint, MetricTone } from '@/api/types';
 import { useLanguage } from '@/context/language-context';
+import { extentOf } from '@/lib/extent';
 import { percentile } from '@/lib/percentiles';
 
 /**
@@ -165,8 +166,7 @@ interface Histogram {
 export function buildHistogram(values: number[], locale: string): Histogram {
   // The bin edges in the page's number format: "0.5–1" on a Czech page.
   const formatEdge = (v: number) => formatHistogramEdge(v, locale);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+  const { min, max } = extentOf(values) ?? { min: 0, max: 0 };
 
   if (min === max) {
     // Every measurement identical - one bar says so honestly.

@@ -1,3 +1,5 @@
+import { extentOf } from './extent';
+
 /**
  * Percentiles over measured values.
  *
@@ -10,9 +12,10 @@
  */
 export function percentile(values: number[], p: number): number | null {
   const measured = values.filter((v) => typeof v === 'number' && Number.isFinite(v));
-  if (measured.length === 0) return null;
-  if (p <= 0) return Math.min(...measured);
-  if (p >= 100) return Math.max(...measured);
+  const range = extentOf(measured);
+  if (range === null) return null;
+  if (p <= 0) return range.min;
+  if (p >= 100) return range.max;
   const sorted = [...measured].sort((a, b) => a - b);
   const rank = Math.ceil((p / 100) * sorted.length);
   return sorted[Math.min(sorted.length, Math.max(1, rank)) - 1];

@@ -115,6 +115,29 @@ foreach ($extra as $a) {
     $problems[] = sprintf('action=%s je v $bk_session_writers, ale do session nezapisuje - drží zámek zbytečně', $a);
 }
 
+// bk_session_settle() in db.php drops the session of a caller who brought
+// none, unless the script announced that it starts one. The announcement has to come from the list
+// above, before db.php is loaded, and any other script that writes the session
+// needs its own: without it the write would go nowhere, as silently as after
+// the released lock. functions.php, installer.php and lang.php are only ever
+// included, and lang.php writes just into a session that exists.
+$says_at = strpos($src, "define('BK_STARTS_SESSION', true)");
+$db_at = strpos($src, "require_once __DIR__ . '/db.php'");
+if ($says_at === false || $db_at === false || $says_at > $db_at
+    || !str_contains(substr($src, 0, $says_at), 'in_array($action, $bk_session_writers, true)')) {
+    $problems[] = 'api.php neohlásí BK_STARTS_SESSION podle $bk_session_writers dřív, než načte db.php';
+}
+foreach (glob($root . '/*.php') ?: [] as $file) {
+    $name = basename($file);
+    if (in_array($name, ['api.php', 'functions.php', 'installer.php', 'lang.php'], true)) {
+        continue;
+    }
+    $code = (string)file_get_contents($file);
+    if (preg_match('/\$_SESSION\[[^\]]+\]\s*=(?!=)/', $code) === 1 && !str_contains($code, "define('BK_STARTS_SESSION', true)")) {
+        $problems[] = sprintf('%s zapisuje do $_SESSION a neohlásil BK_STARTS_SESSION - kdo relaci nemá, žádnou nedostane', $name);
+    }
+}
+
 if ($problems) {
     fwrite(STDERR, "Seznam akcí se zápisem do session nesedí:\n\n");
     foreach ($problems as $p) {

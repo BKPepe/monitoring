@@ -16,9 +16,10 @@ import type { AlertTone, Delivery } from '@/api/types';
  *
  * Every status change is stored as kind `alert`, recoveries included, so an
  * alert row is named by its tone. Maintenance is checked first: its class is
- * `warn`, and "Warning" would misname a planned switch. Without a tone (the
- * filter's option, or a server that does not send one) the label says only
- * what is certain: the state changed.
+ * `warn`, and "Warning" would misname a planned switch. So is the message
+ * about what the quiet hours held back, which may be all recoveries. Without a
+ * tone (the filter's option, or a server that does not send one) the label
+ * says only what is certain: the state changed.
  */
 export function kindLabel(
   kind: string,
@@ -28,6 +29,7 @@ export function kindLabel(
 ): string {
   if (kind === 'alert') {
     if (status === 'maintenance') return t('outgoing.kind_alert_maintenance', 'Údržba');
+    if (status === 'quiet_hours') return t('outgoing.kind_alert_quiet', 'Po tichých hodinách');
     if (tone === 'bad') return t('outgoing.kind_alert_bad', 'Výstraha výpadku');
     if (tone === 'warn') return t('outgoing.kind_alert_warn', 'Varování');
     if (tone === 'good') return t('outgoing.kind_alert_good', 'Obnovení');

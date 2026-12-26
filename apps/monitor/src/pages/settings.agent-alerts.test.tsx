@@ -46,10 +46,12 @@ function serveSettings(settings: Record<string, string>) {
   );
 }
 
-// Exactly what a fresh install's get_settings sends for the four switches.
+// Exactly what a fresh install's get_settings sends for the switches.
 const NEVER_SAVED = {
   agent_notifications_enabled: '',
   agent_notify_admin_only: '',
+  alert_grouping: '',
+  quiet_hours_enabled: '',
   daily_reminder_enabled: '',
   escalation_enabled: '',
 };
@@ -101,7 +103,9 @@ describe('Nastavení: upozornění z agentů (W1-D1)', () => {
     await openNotifications();
 
     expect(
-      await screen.findByText('Upozornění z agentů: WAN, LTE, disky, firewall, DNS a limity CPU/RAM/HDD')
+      await screen.findByText(
+        'Upozornění z agentů: WAN, LTE, disky, firewall, DNS, limity CPU/RAM/HDD, restarty, paměť, služby a napájení'
+      )
     ).toBeTruthy();
     expect(screen.queryByText('Upozorňovat na překročení limitů CPU/RAM/HDD')).toBeNull();
   });
@@ -112,6 +116,8 @@ describe('Nastavení: upozornění z agentů (W1-D1)', () => {
 
     expect((await agentBox()).checked).toBe(true);
     expect(adminOnlyBox().checked).toBe(true);
+    expect((screen.getByLabelText(/poslat v jedné zprávě/) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText(/^Tiché hodiny/) as HTMLInputElement).checked).toBe(false);
     expect((screen.getByLabelText(/Posílat denní připomínku/) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByLabelText(/Zapnout eskalaci/) as HTMLInputElement).checked).toBe(false);
   });
@@ -125,6 +131,8 @@ describe('Nastavení: upozornění z agentů (W1-D1)', () => {
     // Never '' - the server reads a stored '' as "off".
     expect(body.agent_notifications_enabled).toBe('1');
     expect(body.agent_notify_admin_only).toBe('1');
+    expect(body.alert_grouping).toBe('1');
+    expect(body.quiet_hours_enabled).toBe('0');
     expect(body.daily_reminder_enabled).toBe('1');
     expect(body.escalation_enabled).toBe('0');
   });
@@ -146,7 +154,34 @@ describe('Nastavení: upozornění z agentů (W1-D1)', () => {
     await openNotifications();
 
     fireEvent.click(await agentBox());
+    fireEvent.click(screen.getByLabelText(/poslat v jedné zprávě/));
     const body = await save();
     expect(body.agent_notifications_enabled).toBe('0');
+    expect(body.alert_grouping).toBe('0');
+  });
+});
+
+describe('Nastavení: tiché hodiny', () => {
+  const hour = (name: string) => screen.getByLabelText(name) as HTMLSelectElement;
+  const off = (select: HTMLSelectElement) => [...select.options].filter((o) => o.disabled).map((o) => o.value);
+
+  it('hodiny jsou vidět, až když jsou zapnuté, a uloží se tak, jak jsou vybrané', async () => {
+    serveSettings({ quiet_hours_enabled: '0', quiet_hours_from: '22', quiet_hours_to: '7' });
+    await openNotifications();
+    const box = await screen.findByLabelText(/^Tiché hodiny/);
+    expect(screen.queryByLabelText('Začínají v')).toBeNull();
+
+    fireEvent.click(box);
+    expect([hour('Začínají v').value, hour('Končí v').value]).toEqual(['22', '7']);
+    fireEvent.change(hour('Končí v'), { target: { value: '6' } });
+    const body = await save();
+    expect([body.quiet_hours_enabled, body.quiet_hours_from, body.quiet_hours_to]).toEqual(['1', '22', '6']);
+  });
+
+  it('začátek a konec nejde nastavit na stejnou hodinu', async () => {
+    serveSettings({ quiet_hours_enabled: '1', quiet_hours_from: '23', quiet_hours_to: '06' });
+    await openNotifications();
+    await screen.findByLabelText('Začínají v');
+    expect([hour('Končí v').value, off(hour('Začínají v')), off(hour('Končí v'))]).toEqual(['6', ['6'], ['23']]);
   });
 });

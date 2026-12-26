@@ -39,6 +39,8 @@ import { SignalReading } from '@/components/signal-reading';
 import { AvailabilityWindows } from '@/components/availability-windows';
 import { NotificationLog } from '@/components/notification-log';
 import { MaintenanceToggle, useMaintenanceToggle } from '@/components/maintenance-toggle';
+import { ask, confirmed } from '@/lib/ask';
+import { certificateProblem } from '@/lib/certificate';
 import { maintenanceState } from '@/lib/maintenance';
 import { useNow } from '@/components/charts/use-chart-theme';
 import { OverflowMenu, type OverflowMenuItem } from '@/components/ui/overflow-menu';
@@ -64,7 +66,7 @@ import { httpMetricsSource } from '@/api/http-source';
 import { CollapsedTimeline } from '@/components/timeline';
 import type { TimelineEvent } from '@/data/model';
 import { useAssetCharts } from '@/api/use-asset-charts';
-import { appApi, type ApiMonitor } from '@/api/app-api';
+import { apiBody, appApi, type ApiMonitor } from '@/api/app-api';
 import { CollectionIssuesBanner } from '@/components/collection-issues-banner';
 import { useLanguage } from '@/context/language-context';
 import { pluralForm } from '@/lib/plural';
@@ -82,6 +84,7 @@ import { RatioBar } from '@/components/meter';
 import { EmptyState, ErrorState, LoadingState, Skeleton } from '@/components/ui/states';
 import { RouterRecommendations, useRouterRecommendations } from '@/components/router-recommendations';
 import { RouterPortPanel } from '@/components/router-ports/port-panel';
+import { DetailDomain } from '@/components/website-domain';
 import { WifiRadioList } from '@/components/wifi-radio-list';
 import { LogErrorLines } from '@/components/log-error-lines';
 import { logWindow, readLogLines } from '@/lib/log-lines';
@@ -104,6 +107,9 @@ import {
   pickPerformance,
 } from './asset-detail-panels';
 import { FindingsList } from '@/components/findings-list';
+import { HostingPower } from '@/components/infrastructure/hosting-link-section';
+import { ServerPowerBox } from '@/components/infrastructure/server-power';
+import { DownServices } from '@/components/infrastructure/service-restart-section';
 import { MetricGroup } from '@/components/metric-group';
 import { isTeamSpeakMonitor, monitorTypeLabel, monitorTypeProfile, type MonitorTypeProfile } from '@/lib/monitor-type';
 import { parseMonitorId } from '@/lib/monitor-route';
@@ -171,7 +177,15 @@ interface AssetDetail {
   /** Archived: read-only history, out of every live list. */
   archived: boolean;
   monitoredProcesses: string | null;
-  sslCert?: { days_remaining?: number | null; issuer?: string | null; valid_to?: string | null } | null;
+  sslCert?: {
+    days_remaining?: number | null;
+    issuer?: string | null;
+    valid_to?: string | null;
+    /** Why it does not pass, in words. */
+    problem?: string | null;
+    /** Nobody asks whether it passes. */
+    unchecked?: boolean;
+  } | null;
   events: TimelineEvent[];
   /** Merged top-CPU + top-RAM processes from the agent; null = the agent does not report that dimension. */
   processes: { name: string; cpu: number | null; memory: number | null }[];
@@ -309,7 +323,8 @@ export function AssetDetailPage() {
   }, [idNum, t, lang, reloadToken]);
 
   // The effects below key on the asset ID, not the object - refreshing an object
-  // with the same ID must not refetch events or insights.
+  // with the same ID must not refetch events or insights. A reload somebody asked
+  // for does (reloadToken): they speak of the state, which has just changed.
   const loadedAssetId = asset?.id;
 
   /**
@@ -428,7 +443,7 @@ export function AssetDetailPage() {
     return () => {
       active = false;
     };
-  }, [loadedAssetId, t]);
+  }, [loadedAssetId, t, reloadToken]);
 
   React.useEffect(() => {
     if (!loadedAssetId) return;
@@ -469,7 +484,7 @@ export function AssetDetailPage() {
     return () => {
       active = false;
     };
-  }, [loadedAssetId, lang]);
+  }, [loadedAssetId, lang, reloadToken]);
 
   // Asked once per page and only for a router; every copy of the card below
   // reads this one answer. A hook, so it sits above the early returns.
@@ -676,7 +691,7 @@ export function AssetDetailPage() {
               <TabsTrigger value="services">
                 {/* A router's and a server's tab holds their disks. Certificates
                   and protocol checks are what a web target has. */}
-                {isStorage ? t('asset.tab_storage', 'Úložiště') : t('asset.tab_services', 'Služby & Certifikáty')}
+                {isStorage ? t('asset.tab_storage', 'Úložiště') : t('asset.tab_services', 'Služby a certifikáty')}
               </TabsTrigger>
               <TabsTrigger value="events">
                 {/* Counts what needs a look, not two hundred passed checks (C-10). */}
@@ -703,6 +718,9 @@ export function AssetDetailPage() {
         <TabsContent value="overview">
           <OverviewTab
             asset={asset}
+            deviceId={rawMonitor?.assetId ?? null}
+            canStartServer={rawMonitor?.canStartServer === true}
+            onServerBack={() => setReloadToken((n) => n + 1)}
             range={range}
             events={events}
             eventsFailed={eventsFailed}
@@ -872,7 +890,7 @@ export function AssetDetailPage() {
               ) : isMinecraft ? (
                 t('asset.mc_services_title', 'Minecraft server')
               ) : (
-                t('asset.services_title', 'Stav Služeb & Šifrovací Certifikáty')
+                t('asset.services_title', 'Stav služeb a šifrovací certifikáty')
               )
             }
             hint={
@@ -932,13 +950,13 @@ export function AssetDetailPage() {
                 return (
                   <div className="grid gap-4 md:grid-cols-2">
                     <div className="bg-inset space-y-2 rounded-lg border border-border p-4">
-                      <p className="font-semibold text-sm">{t('asset.ssl_cert', 'TLS/SSL Certifikát')}</p>
+                      <p className="font-semibold text-sm">{t('asset.ssl_cert', 'TLS/SSL certifikát')}</p>
                       {isNoSsl ? (
                         <>
                           <p className="text-xs text-muted-foreground font-medium">N/A</p>
                           <p className="text-2xs text-muted-foreground">
                             {upperKind === 'ROUTER'
-                              ? t('asset.proto_router', 'OpenWrt Router telemetrie (ubus / Linux agent bez TLS)')
+                              ? t('asset.proto_router', 'Telemetrie routeru OpenWrt (ubus / Linux agent bez TLS)')
                               : upperKind === 'MINECRAFT'
                                 ? t('asset.proto_minecraft', 'Minecraft Java socket (port 25565 bez TLS vrstvy)')
                                 : upperKind === 'TEAMSPEAK' || upperKind === 'VOICE'
@@ -955,21 +973,26 @@ export function AssetDetailPage() {
                               // so an expired one was painted as merely expiring.
                               (asset.sslCert.days_remaining ?? 99) <= 0
                                 ? 'text-down'
-                                : (asset.sslCert.days_remaining ?? 99) <= 14
+                                : asset.sslCert.problem || (asset.sslCert.days_remaining ?? 99) <= 14
                                   ? 'text-warning'
-                                  : 'text-up'
+                                  : asset.sslCert.unchecked
+                                    ? 'text-foreground'
+                                    : 'text-up'
                             )}
                           >
                             <ShieldCheck className="size-4 shrink-0" />
-                            {asset.sslCert.days_remaining != null
-                              ? asset.sslCert.days_remaining <= 0
-                                ? t('asset.ssl_expired', 'SSL certifikát vypršel!')
-                                : t(
-                                    'asset.ssl_valid_expiry',
-                                    { days: asset.sslCert.days_remaining },
-                                    `Platný (vyprší za ${asset.sslCert.days_remaining} dní)`
-                                  )
-                              : t('asset.ssl_valid', 'Platný SSL/TLS certifikát')}
+                            {asset.sslCert.days_remaining != null && asset.sslCert.days_remaining <= 0
+                              ? t('asset.ssl_expired', 'SSL certifikát vypršel!')
+                              : (asset.sslCert.problem ??
+                                (asset.sslCert.unchecked
+                                  ? t('asset.ssl_unchecked', 'Neověřuje se')
+                                  : asset.sslCert.days_remaining != null
+                                    ? t(
+                                        'asset.ssl_valid_expiry',
+                                        { days: asset.sslCert.days_remaining },
+                                        `Platný (vyprší za ${asset.sslCert.days_remaining} dní)`
+                                      )
+                                    : t('asset.ssl_valid', 'Platný SSL/TLS certifikát')))}
                           </p>
                           <div className="text-2xs text-muted-foreground space-y-0.5 pt-1 border-t border-border/40">
                             {asset.sslCert.issuer && (
@@ -1001,9 +1024,10 @@ export function AssetDetailPage() {
                           </p>
                         </>
                       )}
+                      {isWeb && <DetailDomain monitorId={Number(asset.id)} />}
                     </div>
                     <div className="bg-inset space-y-2 rounded-lg border border-border p-4">
-                      <p className="font-semibold text-sm">{t('asset.service_status', 'Stav Služby')}</p>
+                      <p className="font-semibold text-sm">{t('asset.service_status', 'Stav služby')}</p>
                       {/* Green "active" was the answer to everything but down: a warning,
                           a maintenance and a monitor nobody has measured all read as fine. */}
                       <p
@@ -1133,14 +1157,14 @@ function HeroActions({ asset }: { asset: AssetDetail }) {
               href={`/app/infrastructure?edit=${asset.id}&tab=advanced`}
               title={t(
                 'asset.ra_setup_title',
-                'Vzdálené akce jsou pro tento router vypnuté. Zapnete je v nastavení monitoru, záložka Rozšíření & Agent.'
+                'Vzdálené akce jsou pro tento router vypnuté. Zapnete je v nastavení monitoru, záložka Rozšíření a agent.'
               )}
             >
               <Settings2 className="size-4" /> {t('asset.ra_setup', 'Nastavit vzdálené akce')}
             </a>
           </Button>
         )}
-        {!asset.archived && (
+        {!asset.archived && isAdmin && (
           <Button
             variant="outline"
             size="sm"
@@ -1207,13 +1231,17 @@ function PhoneActions({
       onSelect: () => void maintenance.toggle(),
     });
   }
-  items.push({
-    label: t('asset.edit_monitor', 'Upravit monitor'),
-    icon: Pencil,
-    onSelect: () => {
-      window.location.href = `/app/infrastructure?edit=${asset.id}`;
-    },
-  });
+  if (isAdmin) {
+    items.push({
+      label: t('asset.edit_monitor', 'Upravit monitor'),
+      icon: Pencil,
+      onSelect: () => {
+        window.location.href = `/app/infrastructure?edit=${asset.id}`;
+      },
+    });
+  }
+  // Somebody who only looks has no action here.
+  if (items.length === 0) return null;
 
   const message = remote.result ?? (maintenance.error ? { ok: false, text: maintenance.error } : null);
   return (
@@ -1251,13 +1279,44 @@ const TIME_RANGES = ['24h', '7d', '30d'] as const;
 /**
  * The findings the asset page lists (C-12). Not the status one - the hero and
  * the summary sentence already say it - and not a router's recommendations,
- * which have their own card with the mute right under the summary.
+ * which have their own card with the mute right under the summary. Nor a
+ * router's newer packages: the system card has a row with their count.
  */
-const DEVICE_FINDINGS: readonly FindingSource[] = ['certificate', 'check', 'metric', 'agent', 'insight', 'router'];
+const DEVICE_FINDINGS: readonly FindingSource[] = [
+  'certificate',
+  'domain',
+  'check',
+  'metric',
+  'agent',
+  'insight',
+  'router',
+  'update',
+];
 const ROUTER_FINDINGS: readonly FindingSource[] = ['certificate', 'check', 'metric', 'agent', 'insight'];
+
+/**
+ * How the system gets its updates, for the identity rows. Null when the agent
+ * does not say. A server that does not install them itself has a finding with
+ * the counts right beside this, so here is only the word for it.
+ */
+function osUpdatesText(updates: unknown, t: ReturnType<typeof useLanguage>['t']): string | null {
+  if (!updates || typeof updates !== 'object') return null;
+  const { auto, pending } = updates as { auto?: unknown; pending?: unknown };
+  if (auto === false) return t('asset.os_updates_manual', 'ručně');
+  const n = typeof pending === 'number' ? pending : null;
+  if (auto === true) {
+    return n === null
+      ? t('asset.os_updates_auto', 'instalují se samy')
+      : t('asset.os_updates_auto_n', { n }, `instalují se samy, čeká ${n}`);
+  }
+  return n === null ? null : t('asset.os_updates_n', { n }, `čeká ${n}`);
+}
 
 function OverviewTab({
   asset,
+  deviceId,
+  canStartServer,
+  onServerBack,
   range,
   events,
   eventsFailed = false,
@@ -1268,6 +1327,12 @@ function OverviewTab({
   onOpenTab,
 }: {
   asset: AssetDetail;
+  /** assets.id of the machine the monitor belongs to. */
+  deviceId: number | null;
+  /** The signed-in user is no administrator and may switch that machine on. */
+  canStartServer: boolean;
+  /** Called when the machine is over its trouble, to load the page's data again. */
+  onServerBack: () => void;
   range: TimeRange;
   events: TimelineEvent[];
   /** action=events failed: the list says so instead of "no check has run". */
@@ -1283,6 +1348,7 @@ function OverviewTab({
   onOpenTab: (tab: string, anchor?: string) => void;
 }) {
   const { t, lang } = useLanguage();
+  const { isAdmin } = useSession();
   // One chart fetch for the whole tab: the same data feeds the panels, the
   // charts below and the KPI-tile sparklines above (value + delta + trend).
   const charts = useAssetCharts(asset.id, range);
@@ -1407,6 +1473,18 @@ function OverviewTab({
             <ErrorState size="inline" message={t('asset.summary_failed', 'Souhrn stavu se nepodařilo načíst.')} />
           ) : (
             <LoadingState size="inline" label={t('asset.summary_loading', 'Načítám souhrn stavu…')} />
+          )}
+
+          {/* Down, and what an administrator can do about a service or a rented server. */}
+          {isAdmin && deviceId !== null && !asset.archived && asset.status === 'down' && (
+            <>
+              <DownServices key={`services-${asset.id}`} monitorId={Number(asset.id)} />
+              <HostingPower key={deviceId} assetId={deviceId} since={asset.lastStatusChange} />
+            </>
+          )}
+          {/* Not only when this monitor is down: the trouble may be on another one of the server. */}
+          {canStartServer && deviceId !== null && (
+            <ServerPowerBox key={`power-${deviceId}`} assetId={deviceId} onBack={onServerBack} />
           )}
 
           {serverInsights && serverInsights.tips.length > 0 && (
@@ -1630,7 +1708,7 @@ function OverviewTab({
       )}
 
       <Panel
-        title={t('asset.detected_services', 'Detekované Služby / Porty')}
+        title={t('asset.detected_services', 'Nalezené služby a porty')}
         icon={Plug}
         // The processes card's third of the row goes to it when the type has none.
         className={hasProcesses ? 'xl:col-span-4' : 'xl:col-span-7'}
@@ -2304,7 +2382,7 @@ function NetworkTab({
         )}
 
         {(d.lan_subnet != null || d.dhcp_leases_count != null) && (
-          <Section icon={House} title={t('net.lan_title', 'LAN & DHCP')}>
+          <Section icon={House} title={t('net.lan_title', 'LAN a DHCP')}>
             <Row label={t('net.subnet', 'Subnet')} value={d.lan_subnet} />
             <Row
               label={t('net.dhcp_leases', 'Aktivní DHCP lease')}
@@ -2348,7 +2426,7 @@ function NetworkTab({
         )}
 
         {(d.fw_accepted != null || d.conntrack_pct != null || d.firewall_enabled != null) && (
-          <Section icon={Shield} title={t('net.fw_title', 'Firewall & Conntrack')}>
+          <Section icon={Shield} title={t('net.fw_title', 'Firewall a conntrack')}>
             {/* Whether the firewall runs at all - the old service tile said it, the counters below only imply it. */}
             <Row
               label={t('common.status', 'Stav')}
@@ -2574,10 +2652,7 @@ function NetworkTab({
             />
             <Row label="RSSI" value={d.lte_rssi != null ? `${d.lte_rssi} dBm` : null} />
             <Row label={t('rsvc.bandwidth', 'Šířka pásma')} value={d.lte_bandwidth || null} />
-            <Row
-              label={t('rsvc.cell', 'Buňka')}
-              value={d.lte_cell_id != null ? `${d.lte_cell_id}${d.lte_pci != null ? ` · PCI ${d.lte_pci}` : ''}` : null}
-            />
+            <Row label={t('rsvc.cell', 'Buňka')} value={d.lte_pci != null ? `PCI ${d.lte_pci}` : null} />
             <Row label="PLMN" value={d.lte_plmn ?? null} />
             {/* Up while the modem says nothing about the SIM is the exact shape of
                 the HiLink bug: unverified, never OK. RSSI without RSRP is a modem
@@ -2605,7 +2680,7 @@ function NetworkTab({
           restarts.length > 0 ||
           d.entropy != null ||
           d.agent_run_ms != null) && (
-          <Section icon={Server} title={t('net.sys_title', 'Systém & Služby')}>
+          <Section icon={Server} title={t('net.sys_title', 'Systém a služby')}>
             <Row
               label={t('net.packages', 'Balíčky (instalované / aktualizace)')}
               value={
@@ -2737,11 +2812,16 @@ function useRemoteActions(asset: AssetDetail) {
     let serviceName: string | undefined;
     if (action === 'restart_service') {
       const suggestion = (asset.monitoredProcesses ?? '').split(',')[0]?.trim() || '';
-      const input = window.prompt(
-        t('asset.ra_service_prompt', 'Název služby k restartu (např. kresd, nginx):'),
-        suggestion
-      );
-      if (input == null) return;
+      const input = await ask({
+        text: labels[action].replace('…', ''),
+        action: t('restart.button', 'Restartovat'),
+        field: {
+          label: t('asset.ra_service_prompt', 'Název služby k restartu (např. kresd, nginx):'),
+          value: suggestion,
+          required: true,
+        },
+      });
+      if (input === null) return;
       serviceName = input.trim();
       if (!/^[A-Za-z0-9_.@-]{1,64}$/.test(serviceName)) {
         setResult({
@@ -2753,7 +2833,11 @@ function useRemoteActions(asset: AssetDetail) {
     }
     if (
       action === 'reboot_router' &&
-      !window.confirm(t('asset.ra_reboot_confirm', 'Opravdu restartovat celý router? Bude chvíli nedostupný.'))
+      !(await confirmed({
+        text: t('asset.ra_reboot_confirm', 'Opravdu restartovat celý router? Bude chvíli nedostupný.'),
+        action: labels[action],
+        danger: true,
+      }))
     ) {
       return;
     }
@@ -2766,7 +2850,7 @@ function useRemoteActions(asset: AssetDetail) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ monitorId: asset.id, action, serviceName }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       setResult({
         ok: true,
@@ -3240,6 +3324,7 @@ function buildDynamicAsset(
   // which core was busy while the all-core average stayed calm.
   const os = (m.os ?? '').trim();
   const osLabel = os !== '' ? os : null;
+  const osUpdates = osUpdatesText(m.details?.updates, t);
   const socTemp = socTemperatureC(m.details ?? {});
   const coreHint = busiestCoreHint(m.details ?? {}, m.cpu ?? null, t);
 
@@ -3378,16 +3463,9 @@ function buildDynamicAsset(
     // Only what is said nowhere else on the page (clutter-17): "Všechny testy
     // OK" repeated the status badge and "Typ" the parameter list.
     summaryChips: [
-      // Stored for years, never displayed: a server awaiting restart and watched
-      // processes that are not running - both belong at first sight.
-      ...(m.details?.reboot_required
-        ? [
-            {
-              label: t('asset.reboot_required', 'Server čeká na restart (aktualizace jádra)'),
-              variant: 'warning' as const,
-            },
-          ]
-        : []),
+      // Stored for years, never displayed: watched processes that are not
+      // running belong at first sight. A server awaiting a restart is in the
+      // findings right below, with the day it started.
       ...(Array.isArray(m.details?.missing_processes) && m.details.missing_processes.length > 0
         ? [
             {
@@ -3419,10 +3497,14 @@ function buildDynamicAsset(
       ...(m.details?.timezone
         ? [{ label: t('asset.timezone', 'Časová zóna'), value: String(m.details.timezone) }]
         : []),
+      ...(osUpdates ? [{ label: t('asset.os_updates', 'Aktualizace systému'), value: osUpdates, prose: true }] : []),
       { label: t('asset.protocol_type', 'Typ protokolu'), value: typeLabel, prose: true },
     ],
     responseMs: typeof m.responseMs === 'number' && Number.isFinite(m.responseMs) ? m.responseMs : null,
-    latencyLimitMs: typeof m.latencyThresholdMs === 'number' && m.latencyThresholdMs > 0 ? m.latencyThresholdMs : null,
+    latencyLimitMs:
+      profile.latency && typeof m.latencyThresholdMs === 'number' && m.latencyThresholdMs > 0
+        ? m.latencyThresholdMs
+        : null,
     smartStatus: m.details?.smart ?? null,
     cpanelStats: m.details?.cpanel_stats ?? null,
     cpanelStatsError: m.details?.cpanel_stats_error ?? null,
@@ -3441,7 +3523,13 @@ function buildDynamicAsset(
       const sslValidTo = m.details?.ssl_valid_to ?? rawCert?.valid_to ?? null;
 
       if (sslDaysRem != null || sslIssuer != null || sslValidTo != null) {
-        return { days_remaining: sslDaysRem, issuer: sslIssuer, valid_to: sslValidTo };
+        return {
+          days_remaining: sslDaysRem,
+          issuer: sslIssuer,
+          valid_to: sslValidTo,
+          problem: certificateProblem(m.details?.cert_state, m.details?.cert_host, t),
+          unchecked: m.details?.cert_state === 'off',
+        };
       }
       return null;
     })(),

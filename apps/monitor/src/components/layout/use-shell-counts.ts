@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { everyWhileVisible } from '@/lib/every-while-visible';
 import { ongoingIncidentCount } from '@/lib/ongoing-incidents';
 
 /**
@@ -56,7 +57,8 @@ async function getJson(url: string): Promise<unknown> {
   return r.json();
 }
 
-export function useShellCounts(): ShellCounts {
+/** @param enabled false until somebody is signed in: before that every answer is a refusal. */
+export function useShellCounts(enabled = true): ShellCounts {
   const [openIncidents, setOpenIncidents] = React.useState<number | null>(null);
   const [incidentsState, setIncidentsState] = React.useState<CountState>('loading');
   const [findings, setFindings] = React.useState<FindingCounts | null>(null);
@@ -103,14 +105,15 @@ export function useShellCounts(): ShellCounts {
   }, []);
 
   React.useEffect(() => {
+    if (!enabled) return;
     alive.current = true;
     void refresh();
-    const timer = setInterval(() => void refresh(), POLL_MS);
+    const stop = everyWhileVisible(() => void refresh(), POLL_MS);
     return () => {
       alive.current = false;
-      clearInterval(timer);
+      stop();
     };
-  }, [refresh]);
+  }, [enabled, refresh]);
 
   return { openIncidents, incidentsState, findings, findingsState, refresh };
 }

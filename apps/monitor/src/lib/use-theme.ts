@@ -40,8 +40,18 @@ function getTheme(): Theme {
   return current;
 }
 
+/**
+ * Somebody picked a theme, so the browser remembers it. The opening theme is
+ * never written: a look at the public page, which opens dark, used to leave
+ * dark as the choice for /app too, and every visitor left with a value stored.
+ */
 function setTheme(next: Theme) {
   current = next;
+  try {
+    localStorage.setItem(STORAGE_KEY, next);
+  } catch {
+    // Not remembered across visits, but the page itself still switches.
+  }
   for (const listener of listeners) listener();
 }
 
@@ -55,11 +65,6 @@ export function useTheme() {
 
   React.useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
-    try {
-      localStorage.setItem(STORAGE_KEY, theme);
-    } catch {
-      // Not remembered across visits; the page itself still switches.
-    }
   }, [theme]);
 
   const toggle = React.useCallback(() => setTheme(getTheme() === 'dark' ? 'light' : 'dark'), []);

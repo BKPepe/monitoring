@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { useLanguage } from '@/context/language-context';
 import { ErrorState } from '@/components/ui/states';
+import { apiBody } from '@/api/app-api';
 
 /**
  * Setting a password from an invite or reset link.
@@ -47,7 +48,7 @@ export function SetPasswordPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, password }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       setDone(true);
     } catch (err) {

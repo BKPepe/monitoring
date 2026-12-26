@@ -13,6 +13,7 @@ import { SlaTable, type StripsState } from '@/components/reports/sla-table';
 import { useLanguage } from '@/context/language-context';
 import { useSession } from '@/api/use-session';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/states';
+import { LOGO_ON_LIGHT } from '@/lib/brand';
 import { formatDuration, formatNumber, localeFor } from '@/lib/metric-format';
 import { coverageStart, formatCoverageDay } from '@/lib/window-coverage';
 import { formatPercentValue } from '@/lib/utils';
@@ -169,7 +170,7 @@ export function ReportsPage() {
       {report && <PrintHeader siteTitle={report.siteTitle} logo={report.customLogoUrl} lang={lang} />}
 
       <PageHeader
-        title={t('reports.title', 'SLA Výkazy')}
+        title={t('reports.title', 'Výkazy SLA')}
         subtitle={t(
           'reports.subtitle',
           'Reálná data z monitorovací databáze — uptime, výpadky, doba obnovení (MTTR) a důvody výpadků.'
@@ -341,18 +342,17 @@ function PrintHeader({ siteTitle, logo, lang }: { siteTitle?: string; logo?: str
   return (
     <div className="border-primary/80 mb-4 hidden items-center justify-between border-b-2 pb-4 print:flex">
       <div className="flex items-center gap-3">
-        {/* The custom logo from settings wins; otherwise the repo's logo (the
-            dark-text variant - PDFs print on white). */}
-        <img src={logo || '/status/assets/bk-logo.svg'} alt={title} className="h-12 max-w-[240px] object-contain" />
+        {/* The custom logo from settings wins, otherwise ours for light grounds: PDFs print on white. */}
+        <img src={logo || LOGO_ON_LIGHT} alt={title} className="h-12 max-w-[240px] object-contain" />
         <div>
           <h2 className="text-foreground text-2xl font-extrabold tracking-tight">{title}</h2>
           <p className="text-muted-foreground mt-0.5 text-xs font-medium">
-            {t('reports.pdf_header_subtitle', 'Oficiální Garance Uptime, Výpadky & SLA Auditní Výkaz')}
+            {t('reports.pdf_header_subtitle', 'Oficiální garance dostupnosti, výpadky a auditní výkaz SLA')}
           </p>
         </div>
       </div>
       <div className="text-muted-foreground ml-4 shrink-0 space-y-0.5 text-right text-xs">
-        <p className="text-foreground text-sm font-semibold">{t('reports.pdf_audit_report', 'SLA Audit Report')}</p>
+        <p className="text-foreground text-sm font-semibold">{t('reports.pdf_audit_report', 'Auditní výkaz SLA')}</p>
         <p className="text-2xs whitespace-nowrap tabular-nums">
           {t('reports.pdf_generated_at', { date, time }, `Vygenerováno: ${date} ${time}`)}
         </p>

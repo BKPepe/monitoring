@@ -96,7 +96,7 @@ export function SlaDetail({ item, days }: { item: MonitorSla; days: number }) {
       <div className={`${cell} space-y-1`}>
         <div className="flex items-center gap-1.5">
           <p className="text-muted-foreground text-2xs font-semibold">
-            {t('reports.percentile_title', 'Percentilové Rozložení Latence (p50 / p95 / p99)')}
+            {t('reports.percentile_title', 'Percentilové rozložení latence (p50 / p95 / p99)')}
           </p>
           <Tooltip>
             <TooltipTrigger asChild className="print:hidden">

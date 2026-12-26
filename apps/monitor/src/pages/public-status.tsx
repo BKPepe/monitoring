@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import {
   Activity,
   CheckCircle2,
@@ -35,7 +35,7 @@ import { versionCommitUrl } from '@/lib/version';
 import { formatPercentValue } from '@/lib/utils';
 import { LoadingState, ErrorState } from '@/components/ui/states';
 import { pluralForm } from '@/lib/plural';
-import { syncPublicCanonical } from '@/lib/public-head';
+import { publicDocTitle, syncPublicCanonical } from '@/lib/public-head';
 import { localStamp } from '@/lib/local-stamp';
 import { parsePublicHealth, type PublicHealth } from '@/lib/public-health';
 import { outageDurationText, outageEpisode, outageResolutions, type MonitorOutageFacts } from '@/lib/public-events';
@@ -52,6 +52,9 @@ interface PublicEvent extends MonitorOutageFacts {
   type: string | null;
   responseTime: number | null;
 }
+
+// 44 px lines on a phone: the links stand side by side, one finger apart.
+const footerLinkCls = 'hover:text-foreground inline-flex items-center transition-colors max-sm:min-h-11';
 
 /** The periods the day strips can show; 30 is the light default, 90 is asked for. */
 const HISTORY_RANGES = ['30d', '90d'] as const;
@@ -127,8 +130,8 @@ export function PublicStatusPage() {
   // The latest status_page request failed some other way: why is not known,
   // so nothing on the page may say "not found".
   const [pageFailed, setPageFailed] = React.useState(false);
-  // The indexed head (public.html) names the main page; a custom page is its
-  // own canonical address (W1-G4).
+  // The indexed head (public.html) is about the main page. A custom page is
+  // its own canonical address (W1-G4).
   React.useEffect(() => {
     syncPublicCanonical(document, pageSlug);
   }, [pageSlug]);
@@ -229,6 +232,8 @@ export function PublicStatusPage() {
     customLogoUrl: string;
     portalUrl: string;
     customNavLinks: { name: string; url: string }[];
+    /** The operator filled in the privacy page, so it can be linked. */
+    privacy: boolean;
   } | null>(null);
   const [windowsById, setWindowsById] = React.useState<Record<number, UptimeWindows>>({});
   /** First day of the 90-day window, for the "data od" line of a younger monitor (W1-B2). */
@@ -293,6 +298,7 @@ export function PublicStatusPage() {
             customLogoUrl: d.customLogoUrl ?? '',
             portalUrl: d.portalUrl ?? '',
             customNavLinks: Array.isArray(d.customNavLinks) ? d.customNavLinks : [],
+            privacy: Boolean(d.privacy),
           });
       })
       .catch(() => {});
@@ -589,7 +595,7 @@ export function PublicStatusPage() {
           other: t('public.doc_title_down_other', { count: outageCount }, `(${outageCount}) výpadků`),
         }[pluralForm(lang, outageCount)] + ' · '
       : '';
-  const docTitle = `${outagePrefix}${pageName} | Blood Kings`;
+  const docTitle = publicDocTitle(document, outagePrefix + pageName, branding?.siteTitle);
 
   // The count with its noun in the form the count takes, as in the tab title
   // above: one form for every count printed "1 služeb mimo provoz".
@@ -714,7 +720,7 @@ export function PublicStatusPage() {
           <Panel className="text-center">
             <p className="text-sm font-semibold">{t('public.page_not_found', 'Stránka nenalezena')}</p>
             <p className="text-muted-foreground mt-1 text-xs">
-              {t('public.page_not_found_desc', 'Tato status stránka neexistuje nebo není veřejná.')}
+              {t('public.page_not_found_desc', 'Tato stavová stránka neexistuje nebo není veřejná.')}
             </p>
           </Panel>
         )}
@@ -1033,45 +1039,51 @@ export function PublicStatusPage() {
           <ProbeLocations regions={regions} />
         )}
 
-        <SubscribePanel rssHref={rssHref} />
+        <SubscribePanel rssHref={rssHref} privacy={branding?.privacy} />
       </main>
 
       {/* The same footer the legacy page had: © + portal link, custom links
           from the admin settings, and who runs the monitoring. */}
       <footer className="text-muted-foreground mx-auto max-w-6xl space-y-2 px-4 pt-2 pb-8 text-xs sm:px-6">
         <div className="space-y-2 border-t border-border pt-4">
-          {(branding?.customNavLinks ?? []).length > 0 && (
+          {(branding?.privacy || (branding?.customNavLinks ?? []).length > 0) && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               {(branding?.customNavLinks ?? []).map((l) => (
-                <a
-                  key={l.url}
-                  href={l.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hover:text-foreground transition-colors"
-                >
+                <a key={l.url} href={l.url} target="_blank" rel="noopener noreferrer" className={footerLinkCls}>
                   {l.name}
                 </a>
               ))}
+              {branding?.privacy && (
+                <Link to="/privacy" className={footerLinkCls}>
+                  {t('privacy.title', 'Ochrana soukromí')}
+                </Link>
+              )}
             </div>
           )}
           <p>
-            © {new Date().getFullYear()}{' '}
-            {branding?.portalUrl ? (
-              <a href={branding.portalUrl} className="hover:text-foreground transition-colors">
-                {branding.siteTitle || 'Blood Kings'}
-              </a>
-            ) : (
-              (branding?.siteTitle ?? '')
+            {/* An instance with no title has no owner to name: the line used to
+                read "© 2026 . All rights reserved." (outside review, 12/2026). */}
+            {(branding?.portalUrl || branding?.siteTitle) && (
+              <>
+                © {new Date().getFullYear()}{' '}
+                {branding?.portalUrl ? (
+                  <a href={branding.portalUrl} className="hover:text-foreground transition-colors">
+                    {branding.siteTitle || 'Blood Kings'}
+                  </a>
+                ) : (
+                  branding?.siteTitle
+                )}
+                . {t('public.footer_rights', 'Všechna práva vyhrazena.')}{' '}
+              </>
             )}
-            . {t('public.footer_rights', 'Všechna práva vyhrazena.')}{' '}
             {/* Product attribution only where the instance's own title does not
                 already name the product - "© Blood Kings | Status Monitoring ...
                 Poháněno Blood Kings Monitoring" read the same name twice in one
                 line (reported by the user). Foreign deployments keep the credit. */}
             {!(branding?.siteTitle ?? '').toLowerCase().includes('blood kings') && (
               <>
-                · {t('public.powered_by', 'Poháněno')}{' '}
+                {(branding?.portalUrl || branding?.siteTitle) && '· '}
+                {t('public.powered_by', 'Poháněno')}{' '}
                 <a
                   href="https://monitoring.bloodkings.eu"
                   target="_blank"

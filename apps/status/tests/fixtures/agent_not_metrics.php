@@ -23,6 +23,12 @@ return [
     // Machine description - changes rarely, a chart makes no sense
     'hostname', 'os', 'kernel', 'model', 'board_name', 'timezone',
     'virtualization', 'cloud_provider', 'uptime', 'boot_time', 'reboot_required',
+    // The system's waiting updates: one block in last_details (bk_os_updates_read),
+    // read from the package lists once a day, so there is nothing to draw.
+    'updates', 'manager', 'pending', 'security', 'listed_at', 'auto',
+    // The services the server's own settings let be restarted, with the state
+    // each is in now (bk_restart_services_read).
+    'restart_services',
     // States (true/false) - they belong in events, not charts. A line jumping
     // between 0 and 1 says less than a record "WAN dropped at 3:14".
     'wan_up', 'lte_up', 'tailscale_up', 'sqm_enabled', 'sqm_ecn', 'dns_encryption',
@@ -39,7 +45,7 @@ return [
     // Texty a adresy
     'wan_proto', 'wan_ipv4', 'wan_ipv6', 'wan_gateway', 'wan_dns', 'wan_last_reconnect',
     'lan_subnet', 'dns_servers', 'dns_engine', 'ups_status', 'service_name',
-    'lte_device', 'lte_carrier', 'lte_plmn', 'lte_band', 'lte_cell_id', 'lte_pci',
+    'lte_device', 'lte_carrier', 'lte_plmn', 'lte_band', 'lte_pci',
     'lte_bandwidth', 'lte_ipv4', 'mwan3_active_gw', 'port', 'process',
     // Structures (arrays/objects) - their own tables or details
     'interfaces', 'processes', 'ports', 'top_cpu_processes', 'top_ram_processes',

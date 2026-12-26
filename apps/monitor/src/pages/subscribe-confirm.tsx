@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { appApi } from '@/api/app-api';
 import { Link, useSearchParams } from 'react-router';
 import { BellRing, CheckCircle2 } from 'lucide-react';
 import { Panel } from '@/components/ui/panel';
@@ -24,13 +25,7 @@ export function SubscribeConfirmPage() {
     setState('busy');
     setError(null);
     try {
-      const res = await fetch('/status/api.php?action=public_subscribe_confirm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await appApi.publicSubscription('public_subscribe_confirm', { token });
       setState('done');
     } catch (err) {
       setState('error');

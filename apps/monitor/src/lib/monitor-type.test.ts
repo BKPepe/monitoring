@@ -56,13 +56,28 @@ describe('monitorTypeProfile', () => {
     }
   });
 
-  it('gives a vps and an openwrt router the full machine', () => {
+  it('gives a vps and an openwrt router the full machine, a response only to the router', () => {
     for (const type of ['vps', 'openwrt']) {
       const p = monitorTypeProfile(type);
-      // Both read their latency from the agent's own wan_latency_ms.
-      expect([p.latency, p.cpu, p.ram, p.disk, p.temperature], type).toEqual([true, true, 'percent', true, true]);
+      // The router's agent measures its line (wan_latency_ms), a server's measures nothing like it.
+      expect([p.latency, p.cpu, p.ram, p.disk, p.temperature], type).toEqual([
+        type === 'openwrt',
+        true,
+        'percent',
+        true,
+        true,
+      ]);
       expect(p.processes, type).toBe('own');
     }
+  });
+
+  it('the types without a response are the ones the server keeps no limit for', () => {
+    const php = readFileSync(join(__dirname, '../../../status/functions.php'), 'utf8');
+    const server = php.match(/const BK_TYPES_WITHOUT_RESPONSE = \[([^\]]*)\];/)?.[1] ?? '';
+    const types = ['web', 'port', 'dns', 'teamspeak', 'minecraft', 'discord', 'openwrt', 'vps', 'agent_service'];
+    expect([...types, 'heartbeat'].filter((type) => !monitorTypeProfile(type).latency)).toEqual(
+      [...server.matchAll(/'([a-z_]+)'/g)].map((x) => x[1])
+    );
   });
 
   it('leaves a heartbeat with no measurement at all', () => {

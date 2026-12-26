@@ -3,6 +3,7 @@ import { Check } from 'lucide-react';
 import { Panel } from '@/components/ui/panel';
 import { ErrorState, LoadingState } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
+import { LOGO_ON_DARK, LOGO_ON_LIGHT } from '@/lib/brand';
 import { useTheme } from '@/lib/use-theme';
 import { cn } from '@/lib/utils';
 import { isInstallStep, readInstallAnswer, type InstallStatus } from './setup-api';
@@ -93,14 +94,11 @@ export function SetupPage() {
     <main className="bg-background text-foreground flex min-h-dvh items-center justify-center p-4">
       {/* The NetPulse sign-in card: the panel with its sheen and soft shadow, alone on the page. */}
       <Panel className="w-full max-w-md" bodyClassName="space-y-5 sm:p-8">
-        {/* Two logo files: dark text for the light theme, white for the dark one. */}
-        <div className="flex justify-center">
-          <img src="/status/assets/bk-logo.svg" alt="Blood Kings Monitoring" className="w-56 max-w-[80%] dark:hidden" />
-          <img
-            src="/status/assets/bk-logo-white.svg"
-            alt="Blood Kings Monitoring"
-            className="hidden w-56 max-w-[80%] dark:block"
-          />
+        {/* Two files of the logo, one for each theme. It does not say what the program is, the line under it does. */}
+        <div className="flex flex-col items-center gap-3">
+          <img src={LOGO_ON_LIGHT} alt="" className="w-40 dark:hidden" />
+          <img src={LOGO_ON_DARK} alt="" className="hidden w-40 dark:block" />
+          <p className="text-sm font-semibold">Blood Kings Monitoring</p>
         </div>
         {phase && (
           <>

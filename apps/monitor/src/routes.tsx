@@ -25,6 +25,7 @@ const SubscribeConfirmPage = React.lazy(() =>
   import('@/pages/subscribe-confirm').then((m) => ({ default: m.SubscribeConfirmPage }))
 );
 const UnsubscribePage = React.lazy(() => import('@/pages/unsubscribe').then((m) => ({ default: m.UnsubscribePage })));
+const PrivacyPage = React.lazy(() => import('@/pages/privacy').then((m) => ({ default: m.PrivacyPage })));
 const SetupPage = React.lazy(() => import('@/pages/setup').then((m) => ({ default: m.SetupPage })));
 const WebsitesPage = React.lazy(() => import('@/pages/websites').then((m) => ({ default: m.WebsitesPage })));
 const StatusPagesPage = React.lazy(() => import('@/pages/status-pages').then((m) => ({ default: m.StatusPagesPage })));
@@ -39,6 +40,7 @@ const OutgoingMessagesPage = React.lazy(() =>
 );
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { LoadingState } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
 
 // Class components can't use hooks, so the fallback UI is a small
@@ -141,7 +143,16 @@ class ErrorBoundaryInner extends React.Component<
 /** Class components cannot read the location, so the wrapper hands it down. */
 export function GlobalErrorBoundary({ children }: { children: React.ReactNode }) {
   const location = useLocation();
-  return <ErrorBoundaryInner resetKey={location.pathname + location.search}>{children}</ErrorBoundaryInner>;
+  const { t } = useLanguage();
+  return (
+    <ErrorBoundaryInner resetKey={location.pathname + location.search}>
+      {/* A page outside the shell loads on visit too. Without a boundary of
+          its own the screen stayed empty until its code arrived. */}
+      <React.Suspense fallback={<LoadingState size="page" label={t('shell.loading_page', 'Načítám stránku…')} />}>
+        {children}
+      </React.Suspense>
+    </ErrorBoundaryInner>
+  );
 }
 
 export function RouteErrorFallback() {
@@ -204,6 +215,17 @@ export const routes: RouteObject[] = [
     element: (
       <GlobalErrorBoundary>
         <UnsubscribePage />
+      </GlobalErrorBoundary>
+    ),
+    errorElement: <RouteErrorFallback />,
+  },
+  {
+    // What is stored about people: for a visitor, a subscriber and somebody
+    // with an account alike, so it needs no account either.
+    path: 'privacy',
+    element: (
+      <GlobalErrorBoundary>
+        <PrivacyPage />
       </GlobalErrorBoundary>
     ),
     errorElement: <RouteErrorFallback />,

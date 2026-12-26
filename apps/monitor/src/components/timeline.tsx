@@ -99,7 +99,7 @@ function EventRow({ event, last, inRun = false }: { event: TimelineEvent; last: 
                 {event.method && (
                   <span className="inline-flex items-center gap-1">
                     <Globe aria-hidden="true" className="size-3 shrink-0" />
-                    {t('timeline.method_label', 'Metoda / Test:')} <span className="font-mono">{event.method}</span>
+                    {t('timeline.method_label', 'Metoda / test:')} <span className="font-mono">{event.method}</span>
                   </span>
                 )}
                 {event.location && (

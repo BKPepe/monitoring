@@ -13,19 +13,28 @@ $request_scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? '
 $host = $_SERVER['HTTP_HOST'] ?? 'bloodkings.eu';
 $default_origin = $request_scheme . '://' . $host;
 
+/**
+ * The origins whose pages may read an answer of this API: the site's own, with
+ * and without the port. The http one only while the site itself was asked over
+ * http. Whoever sits between the visitor and the server can put any script
+ * into an http page, and on a site that runs on https nobody needs it.
+ */
+function bk_cors_origins(string $scheme, string $host): array {
+    $name = strtolower(explode(':', $host)[0]);
+    $origins = [$scheme . '://' . $host, 'https://' . $name];
+    if ($scheme === 'http') {
+        $origins[] = 'http://' . $name;
+    }
+    return $origins;
+}
+
 // CORS: ANY Origin used to be reflected here, with Allow-Credentials: true -
 // the confidentiality of every authenticated response then rested solely on
 // the cookie's SameSite=Lax attribute. Only the site's own origin is allowed
 // (the SPA and the legacy pages run on the same domain as the API); a foreign
 // origin gets no headers at all and the browser withholds the response from it.
 $origin = (string)($_SERVER['HTTP_ORIGIN'] ?? '');
-$bk_host_no_port = strtolower(explode(':', (string)$host)[0]);
-$bk_allowed_origins = [
-    $default_origin,
-    'https://' . $bk_host_no_port,
-    'http://' . $bk_host_no_port,
-];
-if ($origin === '' || in_array($origin, $bk_allowed_origins, true)) {
+if ($origin === '' || in_array($origin, bk_cors_origins($request_scheme, (string)$host), true)) {
     header('Access-Control-Allow-Origin: ' . ($origin !== '' ? $origin : $default_origin));
     header('Access-Control-Allow-Credentials: true');
 }
@@ -53,6 +62,15 @@ $action = $_GET['action'] ?? $_POST['action'] ?? '';
 if ($action === 'install_status' || $action === 'install_test_db' || $action === 'install_write_config'
     || $action === 'install_import_schema' || $action === 'install_cron') {
     define('BK_INSTALL_REQUEST', true);
+}
+
+// The actions that write the session. Every other request keeps the session it
+// brought, read only (the lock is released further down), and gets none if it
+// brought none: a visitor of the public page has nothing to keep in it.
+// run_session_lock_lint.php re-derives this list from the code.
+$bk_session_writers = ['login', 'login_2fa', 'oauth_start', 'oauth_link_start', 'oauth_callback', 'logout', 'setup', 'totp_setup', 'totp_confirm', 'reauth'];
+if (defined('BK_INSTALL_REQUEST') || in_array($action, $bk_session_writers, true)) {
+    define('BK_STARTS_SESSION', true);
 }
 
 // db.php loads config.php itself, after it has set the session cookie flags.
@@ -209,11 +227,11 @@ function bk_api_password_or_window(PDO $pdo, array $user, string $password): boo
  *
  * $_SESSION stays readable after this call - only writes stop being persisted.
  * That is why every action that logs in, logs out or otherwise changes the
- * session has to be listed here, or its changes would be silently thrown away.
+ * session has to be in $bk_session_writers (above, before db.php is loaded), or
+ * its changes would be silently thrown away.
  * Keeping that list correct is not left to memory - run_session_lock_lint.php
  * re-derives it from the code and fails the build when the two disagree.
  */
-$bk_session_writers = ['login', 'login_2fa', 'oauth_start', 'oauth_link_start', 'oauth_callback', 'logout', 'setup', 'totp_setup', 'totp_confirm', 'reauth'];
 if (!in_array($action, $bk_session_writers, true) && session_status() === PHP_SESSION_ACTIVE) {
     session_write_close();
 }
@@ -239,6 +257,9 @@ $bk_post_only_actions = [
     'save_status_page', 'delete_status_page', 'send_digest', 'save_subscriptions',
     'save_annotation', 'delete_annotation', 'save_user', 'delete_user',
     'router_recommendation_mute', 'wan_settings_save',
+    'hosting_link_save', 'hosting_link_test', 'hosting_link_delete', 'hosting_start', 'hosting_auto_start',
+    'hosting_start_allow', 'server_power_on',
+    'service_restart_now', 'service_restart_rule', 'domain_save',
     'delete_public_subscriber',
     // these establish the session / authenticate by other means than the cookie - POST yes, CSRF no
     'login', 'login_2fa', 'logout', 'setup', 'forgot_password', 'set_password',
@@ -330,6 +351,9 @@ if ($action === 'session') {
         // provider) and waits for the 2FA code: the login page asks for the
         // code alone and sends it to action=login_2fa.
         'pending2fa' => !$is_logged_in && !empty($_SESSION['pending_2fa_user_id']),
+        // Whether the privacy page is filled in: the sign-in form and the
+        // app's footer link it, and an empty page is not worth a link.
+        'privacy' => bk_privacy_notice() !== null,
     ], JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -595,7 +619,7 @@ if ($action === 'monitors') {
                     WHERE l.monitor_id = m.id AND l.response_time > 0
                       AND (l.source IS NULL OR l.source <> 'probe')
                     ORDER BY l.id DESC LIMIT 1) AS response_time,
-                   vm.cpu_usage, vm.ram_usage, vm.hdd_usage
+                   vm.cpu_usage, vm.ram_usage, vm.hdd_usage, vm.checked_at AS load_at
             FROM monitors m
             LEFT JOIN vps_metrics vm
                    ON vm.id = (SELECT vm2.id FROM vps_metrics vm2
@@ -623,6 +647,10 @@ if ($action === 'monitors') {
                 }
             }
             $last_change_ts = $r['last_status_change'] ? strtotime($r['last_status_change']) : null;
+            // A silent agent's load is from whenever it last spoke, and so is
+            // that of a cPanel exporter which stopped answering.
+            $load = fn (string $col): ?float => $r[$col] !== null
+                && time() - (int)strtotime((string)$r['load_at']) <= bk_agent_figures_max_age() ? (float)$r[$col] : null;
             $monitors[(int)$r['id']] = [
                 'id' => (int)$r['id'],
                 'name' => $r['name'],
@@ -648,10 +676,9 @@ if ($action === 'monitors') {
                 // From the last check only. The stored one is from whichever check last
                 // measured it: a card read "Výpadek" and "Odezva 42 ms" side by side.
                 'responseMs' => ($r['response_time'] !== null && in_array(strtolower($r['status'] ?? ''), ['up', 'warning'], true)) ? (int)$r['response_time'] : null,
-                // And a silent agent's load is from whenever it last spoke.
-                'cpu' => ($r['cpu_usage'] !== null && bk_agent_is_silent($details) !== true) ? (float)$r['cpu_usage'] : null,
-                'ram' => ($r['ram_usage'] !== null && bk_agent_is_silent($details) !== true) ? (float)$r['ram_usage'] : null,
-                'hdd' => ($r['hdd_usage'] !== null && bk_agent_is_silent($details) !== true) ? (float)$r['hdd_usage'] : null,
+                'cpu' => $load('cpu_usage'),
+                'ram' => $load('ram_usage'),
+                'hdd' => $load('hdd_usage'),
                 // Time since the last status change. uptimeSeconds is only an
                 // uptime while the monitor is UP - it used to be 0 for a monitor
                 // that was down ("uptime 0 s", not "down for 3 h"), and 0 before
@@ -691,6 +718,23 @@ if ($action === 'monitors') {
         // An empty list here read as "no monitors" on the public page and as
         // "all online" on the dashboard.
         bk_api_fail('monitors_unavailable', 500, $e, 'Seznam monitorů se nepodařilo načíst.');
+    }
+
+    // Whether this user may switch the server on (server_power_on). By itself,
+    // like the fields below: without it the list is still the list.
+    if (!$public_view && !$is_admin && !$mon_archived) {
+        try {
+            $stmt_start = $pdo->prepare("SELECT s.asset_id FROM hosting_starters s JOIN hosting_links l ON l.asset_id = s.asset_id WHERE s.user_id = ?");
+            $stmt_start->execute([$viewer['user_id']]);
+            $start_assets = array_map('intval', $stmt_start->fetchAll(PDO::FETCH_COLUMN));
+            foreach ($monitors as $mid => $m) {
+                if (in_array($m['assetId'], $start_assets, true)) {
+                    $monitors[$mid]['canStartServer'] = true;
+                }
+            }
+        } catch (PDOException $e) {
+            error_log('[api] hosting_starters unavailable: ' . $e->getMessage());
+        }
     }
 
     // Configuration fields (may contain internals like the ServerQuery user,
@@ -821,16 +865,18 @@ if ($action === 'monitors') {
         } catch (Throwable $t) {
             error_log('[api.php action=monitors] Extended fields query failed: ' . $t->getMessage());
         }
-        // Two switches of the monitor dialog, in a query of their own so a
-        // pending migration costs these two fields and nothing else.
+        // Four switches of the monitor dialog, in a query of their own so a
+        // pending migration costs these fields and nothing else.
         // isPublic is the effective answer (the owner's choice, or the type's
         // default when never chosen), so the switch shows what the public page does.
         try {
-            foreach ($pdo->query("SELECT id, type, is_public, log_lines_enabled FROM monitors")->fetchAll() as $r) {
+            foreach ($pdo->query("SELECT id, type, is_public, log_lines_enabled, restart_wan, cert_check FROM monitors")->fetchAll() as $r) {
                 $mid = (int)$r['id'];
                 if (!isset($monitors[$mid])) continue;
                 $monitors[$mid]['isPublic'] = bk_monitor_is_public($r['is_public'], (string)$r['type']);
                 $monitors[$mid]['logLinesEnabled'] = (int)$r['log_lines_enabled'] === 1;
+                $monitors[$mid]['restartWan'] = (int)$r['restart_wan'] === 1;
+                $monitors[$mid]['certCheck'] = (int)$r['cert_check'] === 1;
             }
         } catch (Throwable $t) {
             error_log('[api.php action=monitors] public/log-lines switches not read: ' . $t->getMessage());
@@ -857,6 +903,7 @@ if ($action === 'monitors') {
 // 2b. Insert or update a monitor directly in the MySQL database
 if ($action === 'save_monitor') {
     bk_require_admin();
+    require_once __DIR__ . '/hosting_panel.php';
     $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
     $id = isset($input['id']) ? (int)$input['id'] : 0;
     bk_refuse_archived_write($pdo, $id);
@@ -923,7 +970,8 @@ if ($action === 'save_monitor') {
     $preset_id = isset($input['preset_id']) && $input['preset_id'] !== null && $input['preset_id'] !== ''
         ? (int)$input['preset_id']
         : null;
-    $latency_threshold_ms = isset($input['latency_threshold_ms']) && $input['latency_threshold_ms'] !== null && $input['latency_threshold_ms'] !== ''
+    $latency_threshold_ms = isset($input['latency_threshold_ms']) && $input['latency_threshold_ms'] !== ''
+        && !in_array($type, BK_TYPES_WITHOUT_RESPONSE, true)
         ? max(1, (int)$input['latency_threshold_ms'])
         : null;
     $latency_threshold_mins = isset($input['latency_threshold_mins']) && $input['latency_threshold_mins'] !== ''
@@ -1004,12 +1052,14 @@ if ($action === 'save_monitor') {
         $target .= ':' . $voice_port;
     }
 
-    // Two switches of the dialog: on the public status page (W1-G3) and the
-    // router's masked log lines (W1-C3). A key the request leaves out keeps
-    // what is stored, so an older form cannot flip either of them by omission.
+    // Four switches of the dialog: on the public status page (W1-G3), the
+    // router's masked log lines (W1-C3), the restart of its WAN by itself
+    // (service_restart.php) and the check of the website's certificate. A key
+    // the request leaves out keeps what is stored, so an older form cannot
+    // flip any of them by omission.
     // is_public = null hands the choice back to the type's default.
     $mon_switches = [];
-    foreach (['is_public' => true, 'log_lines_enabled' => false] as $sw_key => $sw_nullable) {
+    foreach (['is_public' => true, 'log_lines_enabled' => false, 'restart_wan' => false, 'cert_check' => false] as $sw_key => $sw_nullable) {
         if (!array_key_exists($sw_key, $input)) {
             continue;
         }
@@ -1030,14 +1080,25 @@ if ($action === 'save_monitor') {
             ], 400);
         }
     }
+    // The restart of the WAN by itself goes with the permission to restart it.
+    if (!in_array('restart_wan', explode(',', (string)$allowed_actions), true)) {
+        $mon_switches['restart_wan'] = 0;
+    }
     $mon_save_switches = function (int $monitor_id) use ($pdo, $mon_switches): void {
-        foreach ($mon_switches as $sw_key => $sw_val) {
-            $column = $sw_key === 'is_public' ? 'is_public' : 'log_lines_enabled';
+        foreach ($mon_switches as $column => $sw_val) {
             $pdo->prepare("UPDATE monitors SET {$column} = ? WHERE id = ?")->execute([$sw_val, $monitor_id]);
         }
     };
 
     try {
+        // Only the password switches the restart of the WAN by itself on.
+        $stmt_wan = $pdo->prepare("SELECT restart_wan FROM monitors WHERE id = ?");
+        $stmt_wan->execute([$id]);
+        $mon_wan_changed = isset($mon_switches['restart_wan']) && $mon_switches['restart_wan'] !== (int)$stmt_wan->fetchColumn();
+        if ($mon_wan_changed && $mon_switches['restart_wan'] === 1) {
+            bk_require_recent_password();
+        }
+
         if ($id > 0) {
             // A new device and the move to it are one write.
             $pdo->beginTransaction();
@@ -1062,10 +1123,14 @@ if ($action === 'save_monitor') {
             $mon_save_switches($id);
             if ($prev_asset_id !== false && $prev_asset_id !== null && (int)$prev_asset_id !== $asset_id) {
                 bk_asset_drop_if_empty($pdo, (int)$prev_asset_id);
+                bk_hosting_tidy_users($pdo);
             }
             $pdo->commit();
             log_monitor_event($pdo, $id, $name, $type, 'config_changed', 'Nastavení monitoru bylo upraveno');
             bk_audit_log($pdo, 'monitor_updated', $name, 'monitor', $id);
+            if ($mon_wan_changed) {
+                bk_audit_log($pdo, $mon_switches['restart_wan'] === 1 ? 'wan_restart_on' : 'wan_restart_off', $name, 'monitor', $id);
+            }
             echo json_encode(['success' => true, 'id' => $id, 'message' => 'Monitor úspěšně upraven'], JSON_UNESCAPED_UNICODE);
         } else {
             // The device (a new one by that name, or one of its own named
@@ -1089,6 +1154,9 @@ if ($action === 'save_monitor') {
             ] + $mon_switches, $new_asset_name !== '' ? null : $asset_id, $new_asset_name !== '' ? $new_asset_name : null);
             log_monitor_event($pdo, $created['id'], $name, $type, 'monitor_added', "Přidán nový monitor ({$type})");
             bk_audit_log($pdo, 'monitor_created', $name, 'monitor', $created['id']);
+            if ($mon_wan_changed) {
+                bk_audit_log($pdo, 'wan_restart_on', $name, 'monitor', $created['id']);
+            }
             echo json_encode(['success' => true, 'id' => $created['id'], 'message' => 'Monitor úspěšně vytvořen'], JSON_UNESCAPED_UNICODE);
         }
     } catch (Throwable $e) {
@@ -1176,6 +1244,7 @@ if ($action === 'heartbeat_info') {
 // 2b2. Delete a monitor from the MySQL database
 if ($action === 'delete_monitor') {
     bk_require_admin();
+    require_once __DIR__ . '/hosting_panel.php';
     $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
     $del_id = (int)($input['id'] ?? 0);
     if ($del_id > 0) {
@@ -1196,6 +1265,7 @@ if ($action === 'delete_monitor') {
             if ($del_asset_id !== null) {
                 bk_asset_drop_if_empty($pdo, (int)$del_asset_id);
             }
+            bk_hosting_tidy_users($pdo);
             $pdo->commit();
             if ($del_row) {
                 log_monitor_event($pdo, null, $del_row['name'], $del_row['type'], 'monitor_removed', "Monitor odebrán ({$del_row['type']})");
@@ -1220,6 +1290,7 @@ if ($action === 'delete_monitor') {
 // A detail by id stays readable, and restoring brings it back as it was.
 if ($action === 'archive_monitor' || $action === 'unarchive_monitor') {
     bk_require_admin();
+    require_once __DIR__ . '/hosting_panel.php';
     $am_input = json_decode((string)file_get_contents('php://input'), true) ?: [];
     $am_id = (int)($am_input['id'] ?? 0);
     $am_archive = $action === 'archive_monitor';
@@ -1247,6 +1318,7 @@ if ($action === 'archive_monitor' || $action === 'unarchive_monitor') {
                     ->execute([(int)$am_incident]);
                 $am_closed++;
             }
+            bk_hosting_tidy_users($pdo);
             // Remote actions still waiting for this agent would never be picked up.
             $pdo->prepare("UPDATE agent_actions SET status = 'failed', result_message = 'Monitor byl archivován.' WHERE monitor_id = ? AND status IN ('pending', 'sent')")
                 ->execute([$am_id]);
@@ -1621,6 +1693,9 @@ if ($action === 'ui_config') {
         // The accent of buttons and highlights in /app and on the public page,
         // null for the design's own (R119). /app fits it to each theme.
         'accentColor' => bk_accent_color((string)get_setting('custom_color_theme', '')),
+        // Who answers for the data and how long it is kept, for the privacy
+        // page. null = not filled in, and nothing links to the page.
+        'privacy' => bk_privacy_notice(),
     ], JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -1645,7 +1720,7 @@ if ($action === 'trigger_remote_action') {
         $ra_monitor_allowed = $ra_monitor ? array_filter(explode(',', (string)($ra_monitor['allowed_actions'] ?? ''))) : [];
 
         if (!$ra_monitor || empty($ra_monitor['remote_actions_enabled'])) {
-            bk_api_error(400, 'Remote Actions nejsou pro tento monitor povolené - nejdřív je zapněte v jeho nastavení.');
+            bk_api_error(400, 'Vzdálené akce nejsou pro tento monitor povolené - nejdřív je zapněte v jeho nastavení.');
         }
         if (!in_array($ra_action, $ra_allowed_types, true) || !in_array($ra_action, $ra_monitor_allowed, true)) {
             bk_api_error(400, "Akce '{$ra_action}' není pro tento monitor v seznamu povolených akcí.");
@@ -2240,9 +2315,13 @@ if ($action === 'notification_log') {
 
     $nl_where = [];
     $nl_params = [];
+    $nl_about = '';
     if ($nl_monitor > 0) {
-        $nl_where[] = 'n.monitor_id = ?';
-        $nl_params[] = $nl_monitor;
+        // Its own messages and those about several monitors, each by its
+        // index. A join: with IN, MySQL would run the union for every row.
+        $nl_about = 'JOIN (SELECT id FROM notification_log WHERE monitor_id = ?
+                UNION SELECT log_id FROM notification_log_monitors WHERE monitor_id = ?) a ON a.id = n.id';
+        array_push($nl_params, $nl_monitor, $nl_monitor);
     }
     if ($nl_kind !== '') {
         $nl_where[] = 'n.kind = ?';
@@ -2290,6 +2369,7 @@ if ($action === 'notification_log') {
                    {$nl_delivery_sql} AS delivery_read, n.delivery AS delivery_stored, n.provider_reply,
                    m.name AS monitor_name
             FROM notification_log n
+            {$nl_about}
             LEFT JOIN monitors m ON m.id = n.monitor_id
             {$where}
             ORDER BY n.id DESC
@@ -2301,6 +2381,16 @@ if ($action === 'notification_log') {
         if ($nl_has_more) {
             array_pop($nl_fetched);
         }
+        // The monitors of the messages about several of them.
+        $nl_groups = [];
+        $nl_shared = array_column(array_filter($nl_fetched, fn (array $r): bool => $r['monitor_id'] === null), 'id');
+        if ($nl_shared !== []) {
+            $nl_members = $pdo->query('SELECT g.log_id, m.id, m.name FROM notification_log_monitors g JOIN monitors m ON m.id = g.monitor_id
+                WHERE g.log_id IN (' . implode(',', array_map('intval', $nl_shared)) . ') ORDER BY m.name, m.id');
+            foreach ($nl_members->fetchAll() as $r) {
+                $nl_groups[(int)$r['log_id']][] = ['id' => (int)$r['id'], 'name' => $r['name']];
+            }
+        }
         $rows = [];
         foreach ($nl_fetched as $r) {
             $nl_row_kind = (string)($r['kind'] ?? 'other');
@@ -2308,6 +2398,8 @@ if ($action === 'notification_log') {
                 'id' => (int)$r['id'],
                 'monitorId' => $r['monitor_id'] !== null ? (int)$r['monitor_id'] : null,
                 'monitorName' => $r['monitor_name'],
+                // One message about several monitors. monitorId is null then.
+                'monitors' => $nl_groups[(int)$r['id']] ?? [],
                 'kind' => $nl_row_kind,
                 // Every status change is stored as kind 'alert', recoveries
                 // included, so the kind alone labelled a recovery "Outage
@@ -2351,6 +2443,8 @@ if ($action === 'notification_log') {
                 'last24h' => bk_notification_summary($pdo, 24),
                 'last7d' => bk_notification_summary($pdo, 24 * 7),
             ] : null,
+            // What is held until the quiet hours end, null when nothing is.
+            'held' => $nl_want_summary ? bk_alerts_held($pdo) : null,
         ], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
         error_log('[api.php action=notification_log] ' . $e->getMessage());
@@ -2400,42 +2494,8 @@ if ($action === 'site_health') {
 // even masked, it says who is not being notified.
 if ($action === 'notification_health') {
     bk_require_admin();
-    $nh_limit = 5000;
     try {
-        // The messages that exist to reach a person about the monitoring.
-        // Invitations, resets and tests are one-offs, not a channel's health.
-        $nh_kinds = bk_notification_kinds(true);
-        $nh_in = implode(',', array_fill(0, count($nh_kinds), '?'));
-        $nh_delivery = bk_notification_delivery_sql('n');
-        $stmt = $pdo->prepare("
-            SELECT n.id, n.channel, n.recipient, n.error_message, n.provider_reply, n.created_at,
-                   {$nh_delivery} AS delivery_read, n.delivery AS delivery_stored
-            FROM notification_log n
-            WHERE n.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
-              AND n.kind IN ({$nh_in})
-              AND {$nh_delivery} <> 'skipped'
-            ORDER BY n.id DESC
-            LIMIT " . ($nh_limit + 1));
-        $stmt->execute($nh_kinds);
-        $nh_fetched = $stmt->fetchAll();
-        // Newest first, so a cut drops the oldest rows - never the latest
-        // attempt, which is the one that decides.
-        $nh_truncated = count($nh_fetched) > $nh_limit;
-        if ($nh_truncated) {
-            array_pop($nh_fetched);
-        }
-        $nh_rows = [];
-        foreach (array_reverse($nh_fetched) as $r) {
-            $nh_rows[] = [
-                'channel' => (string)$r['channel'],
-                'recipient' => $r['recipient'],
-                'delivery' => (string)$r['delivery_read'],
-                'recorded' => $r['delivery_stored'] !== null,
-                'reply' => $r['provider_reply'],
-                'reason' => $r['error_message'],
-                'at' => (string)$r['created_at'],
-            ];
-        }
+        ['rows' => $nh_rows, 'truncated' => $nh_truncated] = bk_notification_health_rows($pdo);
         $nh_users = $pdo->query("SELECT username, email, phone FROM users")->fetchAll();
         $nh_out = [];
         foreach (bk_notification_problems($nh_rows) as $p) {
@@ -2532,6 +2592,36 @@ if ($action === 'save_settings') {
         $bk_after = trim((string)$input['settings']['escalation_after_mins']);
         if (!ctype_digit($bk_after) || (int)$bk_after < 1) {
             bk_api_error(400, 'Lhůta na převzetí musí být celý počet minut, alespoň 1.', ['invalidKeys' => ['escalation_after_mins']]);
+        }
+    }
+
+    // Quiet hours that cannot be used are off (bk_quiet_until), and nobody
+    // would know why the night was loud. What is not in this save counts as it
+    // is, a value fixed in config.php cannot be corrected here.
+    $bk_quiet = $bk_quiet_sent = [];
+    foreach (['quiet_hours_enabled', 'quiet_hours_from', 'quiet_hours_to'] as $bk_key) {
+        $bk_quiet[$bk_key] = (string)get_setting($bk_key);
+        if (array_key_exists($bk_key, $input['settings']) && !is_setting_env_defined($bk_key)) {
+            $bk_quiet[$bk_key] = $bk_quiet_sent[$bk_key] = trim((string)$input['settings'][$bk_key]);
+            if ($bk_key !== 'quiet_hours_enabled' && bk_setting_hour($bk_quiet[$bk_key]) === null) {
+                bk_api_error(400, 'Tiché hodiny musí začínat a končit celou hodinou od 0 do 23.', ['invalidKeys' => [$bk_key]]);
+            }
+        }
+    }
+    if ($bk_quiet_sent !== [] && $bk_quiet['quiet_hours_enabled'] === '1' && (int)$bk_quiet['quiet_hours_from'] === (int)$bk_quiet['quiet_hours_to']) {
+        bk_api_error(400, 'Tiché hodiny nemohou začínat a končit ve stejnou hodinu.', ['invalidKeys' => ['quiet_hours_from', 'quiet_hours_to']]);
+    }
+
+    // The privacy page prints both for visitors, so a contact nobody can use
+    // and a link that is not a web address are refused, not hidden. Empty
+    // takes the page down.
+    foreach ([
+        'privacy_contact' => [bk_privacy_contact_ok(...), 'Kontakt pro soukromí musí být e-mail nebo webová adresa (https://…).'],
+        'privacy_policy_url' => [bk_is_web_url(...), 'Odkaz na vlastní zásady musí být webová adresa (https://…).'],
+    ] as $bk_key => [$bk_valid, $bk_message]) {
+        $bk_val = trim((string)($input['settings'][$bk_key] ?? ''));
+        if ($bk_val !== '' && !is_setting_env_defined($bk_key) && !$bk_valid($bk_val)) {
+            bk_api_error(400, $bk_message, ['invalidKeys' => [$bk_key]]);
         }
     }
 
@@ -3039,7 +3129,7 @@ if ($action === 'findings') {
         $fd_limit = min(500, max(1, (int)($_GET['limit'] ?? 50)));
         $fd_offset = max(0, (int)($_GET['offset'] ?? 0));
         $fd_stmt = $pdo->prepare("
-            SELECT m.*, vm.cpu_usage, vm.ram_usage, vm.hdd_usage
+            SELECT m.*, vm.cpu_usage, vm.ram_usage, vm.hdd_usage, vm.checked_at AS load_at
             FROM monitors m
             LEFT JOIN vps_metrics vm
                    ON vm.id = (SELECT vm2.id FROM vps_metrics vm2 WHERE vm2.monitor_id = m.id ORDER BY vm2.id DESC LIMIT 1)
@@ -3075,8 +3165,32 @@ if ($action === 'findings') {
             'monitorType' => strtolower((string)$row['type']),
         ];
         $fd_source_of = ['status_down' => 'status', 'status_warning' => 'status', 'status_unknown_stale' => 'status',
-            'unreachable' => 'check', 'ssl_expired' => 'certificate', 'ssl_expiring' => 'certificate',
-            'metric_high' => 'metric', 'agent_update' => 'agent'];
+            'unreachable' => 'check', 'ssl_expired' => 'certificate', 'ssl_expiring' => 'certificate', 'ssl_invalid' => 'certificate',
+            'metric_high' => 'metric', 'agent_update' => 'agent', 'reboot_pending' => 'update', 'os_updates_off' => 'update',
+            'os_lists_stale' => 'update', 'os_security_waiting' => 'update', 'os_security_stuck' => 'update', 'router_packages' => 'update',
+            'hosting_link_broken' => 'check', 'hosting_link_mismatch' => 'check', 'service_restart_broken' => 'check',
+            'domain_unknown' => 'domain', 'domain_ending' => 'domain', 'domain_ended' => 'domain', 'domain_expired' => 'domain',
+            'domain_renewing' => 'domain', 'domain_deleted' => 'domain', 'domain_gone' => 'domain'];
+        // A link to the hosting's panel belongs to a device, so what is wrong
+        // with it is listed once, at the first of the device's monitors here.
+        // The service a monitor has restarted belongs to that monitor alone.
+        // A domain is listed at the first of its websites. Only an
+        // administrator can type its day in, so only they hear it is missing.
+        require_once __DIR__ . '/hosting_panel.php';
+        require_once __DIR__ . '/service_restart.php';
+        require_once __DIR__ . '/domains.php';
+        $fd_hosting = [];
+        $fd_restarts = [];
+        $fd_domains = [];
+        try {
+            $fd_hosting = bk_hosting_reasons($pdo, time());
+            $fd_restarts = bk_restart_reasons($pdo, time());
+            $fd_domains = array_filter(bk_domain_reasons(bk_domains($pdo, time())),
+                fn (array $r): bool => $r[0]['kind'] !== 'domain_unknown' || bk_viewer()['is_admin']);
+        } catch (Throwable $fd_e) {
+            error_log('[api.php action=findings] hosting links, restarts and domains: ' . $fd_e->getMessage());
+            $fd_errors[] = ['source' => 'attention', 'monitorId' => null, 'error' => 'attention_unavailable'];
+        }
 
         foreach ($fd_rows as $fd_row) {
             $fd_mid = (int)$fd_row['id'];
@@ -3087,31 +3201,38 @@ if ($action === 'findings') {
             try {
                 $fd_limits = bk_monitor_thresholds($pdo, $fd_row);
                 $fd_metrics = [];
+                // The list of monitors shows an old load as unmeasured, so it is no finding either.
+                $fd_load_now = time() - (int)strtotime((string)$fd_row['load_at']) <= bk_agent_figures_max_age();
                 foreach (['cpu' => 'cpu_usage', 'ram' => 'ram_usage', 'hdd' => 'hdd_usage'] as $fd_key => $fd_col) {
                     $fd_metrics[$fd_key] = [
-                        'value' => $fd_row[$fd_col] !== null ? (float)$fd_row[$fd_col] : null,
+                        'value' => $fd_load_now && $fd_row[$fd_col] !== null ? (float)$fd_row[$fd_col] : null,
                         'limit' => $fd_limits[$fd_key] ?? BK_DEFAULT_THRESHOLDS[$fd_key],
                     ];
                 }
                 $fd_agent_type = $fd_details['agent_type'] ?? null;
-                $fd_reasons = bk_attention_reasons([
+                $fd_reasons = array_merge(bk_attention_reasons([
                     'status' => (string)($fd_row['status'] ?? ''),
                     'has_reported' => bk_monitor_has_reported($fd_row, $fd_details),
                     'type' => strtolower((string)($fd_row['type'] ?? '')),
                     'target' => (string)($fd_row['target'] ?? ''),
                     'ssl_days' => is_numeric($fd_details['ssl_days_remaining'] ?? null) ? (int)$fd_details['ssl_days_remaining'] : null,
                     'ssl_alert_days' => $fd_ssl_days_limit,
+                    'cert' => $fd_details,
                     'agent_version' => is_string($fd_details['agent_version'] ?? null) ? $fd_details['agent_version'] : null,
                     'agent_latest' => is_string($fd_agent_type) ? bk_get_agent_latest_version($fd_agent_type) : null,
                     'metrics' => $fd_metrics,
-                ]);
+                ]), bk_update_reasons($fd_details, time()), $fd_restarts[$fd_mid] ?? [], $fd_hosting[(int)$fd_row['asset_id']] ?? []);
+                unset($fd_hosting[(int)$fd_row['asset_id']]);
+                $fd_domain = strtolower((string)$fd_row['type']) === 'web' ? (string)bk_domain_name((string)$fd_row['target']) : '';
+                $fd_reasons = array_merge($fd_reasons, $fd_domains[$fd_domain] ?? []);
+                unset($fd_domains[$fd_domain]);
                 foreach ($fd_reasons as $fd_r) {
                     $fd_f = $fd_base($fd_row, $fd_source_of[$fd_r['kind']] ?? 'status', $fd_r['kind'], $fd_r['severity']);
                     $fd_text = bk_attention_reason_text($fd_r);
                     $fd_f['title'] = $fd_text['title'];
                     $fd_f['detail'] = $fd_text['detail'];
                     $fd_f['action'] = null;
-                    $fd_f['since'] = null;
+                    $fd_f['since'] = isset($fd_r['since']) ? date('c', $fd_r['since']) : null;
                     if (str_starts_with($fd_r['kind'], 'status_')) {
                         // Since when, and in the words of the newest check
                         // that found this state.
@@ -3250,9 +3371,9 @@ if ($action === 'findings') {
         // Critical first, then the cause before its symptoms (a status before
         // a metric, a metric before a trend), then the device by name.
         $fd_sev = ['critical' => 0, 'warning' => 1, 'info' => 2];
-        $fd_src = ['status' => 0, 'certificate' => 1, 'check' => 2, 'router' => 3, 'metric' => 4, 'tip' => 5, 'insight' => 6, 'agent' => 7];
-        $fd_cmp = fn (array $a, array $b): int => [$fd_sev[$a['severity']] ?? 3, $fd_src[$a['source']] ?? 9, $a['monitorName'], $a['key']]
-            <=> [$fd_sev[$b['severity']] ?? 3, $fd_src[$b['source']] ?? 9, $b['monitorName'], $b['key']];
+        $fd_src = ['status' => 0, 'certificate' => 1, 'domain' => 2, 'check' => 3, 'router' => 4, 'metric' => 5, 'tip' => 6, 'insight' => 7, 'agent' => 8, 'update' => 9];
+        $fd_cmp = fn (array $a, array $b): int => [$fd_sev[$a['severity']] ?? 3, $fd_src[$a['source']] ?? 10, $a['monitorName'], $a['key']]
+            <=> [$fd_sev[$b['severity']] ?? 3, $fd_src[$b['source']] ?? 10, $b['monitorName'], $b['key']];
         usort($fd_findings, $fd_cmp);
         usort($fd_muted, $fd_cmp);
 
@@ -4223,6 +4344,7 @@ if ($action === 'export_config') {
             'monitors' => [],
             'presets' => [],
             'statusPages' => [],
+            'domains' => [],
             'settings' => [],
         ];
 
@@ -4231,8 +4353,8 @@ if ($action === 'export_config') {
                    email_notifications, sms_notifications,
                    monitored_processes, cpu_threshold, ram_threshold, hdd_threshold,
                    latency_threshold_ms, latency_threshold_mins,
-                   body_keyword, cpanel_stats_url, enabled_metrics,
-                   remote_actions_enabled, allowed_actions
+                   body_keyword, cert_check, cpanel_stats_url, enabled_metrics,
+                   remote_actions_enabled, allowed_actions, restart_service, restart_wan
             FROM monitors ORDER BY id
         ");
         $export['monitors'] = $stmt->fetchAll();
@@ -4261,6 +4383,9 @@ if ($action === 'export_config') {
             error_log('[api.php action=export_config] status pages skipped: ' . $e->getMessage());
             $export['statusPages'] = null;
         }
+        // What somebody typed in or switched off. The other days come back from the registries.
+        $export['domains'] = $pdo->query("SELECT name, IF(answered_at IS NULL, ends_on, NULL) AS ends_on, watched FROM domains
+            WHERE watched = 0 OR (answered_at IS NULL AND ends_on IS NOT NULL) ORDER BY name")->fetchAll();
 
         // The stored settings the form shows in full: bk_settings_keys()
         // minus bk_settings_secret_keys(), the list the form masks. A name
@@ -4578,7 +4703,7 @@ if ($action === 'status_page') {
     } catch (Throwable $e) {
         // A failed query is not a missing page. Its 404 made /app/public say
         // "Stránka nenalezena", noindex the page and judge the whole fleet.
-        bk_api_fail('status_page_unavailable', 500, $e, 'Status stránku se nepodařilo načíst.');
+        bk_api_fail('status_page_unavailable', 500, $e, 'Stavovou stránku se nepodařilo načíst.');
     }
     exit;
 }
@@ -4617,7 +4742,7 @@ if ($action === 'status_pages') {
         }
         echo json_encode(['pages' => $pages], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
-        bk_api_error(500, 'Status stránky se nepodařilo načíst.');
+        bk_api_error(500, 'Stavové stránky se nepodařilo načíst.');
     }
     exit;
 }
@@ -4628,7 +4753,7 @@ if ($action === 'save_status_page' || $action === 'delete_status_page') {
     try {
         if ($action === 'delete_status_page') {
             $pdo->prepare("DELETE FROM status_pages WHERE id = ?")->execute([(int)($input['id'] ?? 0)]);
-            bk_audit_log($pdo, 'status_page_deleted', 'Status stránka smazána', 'status_page', (int)($input['id'] ?? 0));
+            bk_audit_log($pdo, 'status_page_deleted', 'Stavová stránka smazána', 'status_page', (int)($input['id'] ?? 0));
             echo json_encode(['success' => true], JSON_UNESCAPED_UNICODE);
             exit;
         }
@@ -4688,12 +4813,12 @@ if ($action === 'save_status_page' || $action === 'delete_status_page') {
         if ($id > 0) {
             $stmt = $pdo->prepare("UPDATE status_pages SET title = ?, slug = ?, description = ?, is_public = ?, monitor_ids = ?, display_options = ? WHERE id = ?");
             $stmt->execute(array_merge($params, [$id]));
-            bk_audit_log($pdo, 'status_page_updated', "Status stránka '{$title}' upravena", 'status_page', $id);
+            bk_audit_log($pdo, 'status_page_updated', "Stavová stránka '{$title}' upravena", 'status_page', $id);
         } else {
             $stmt = $pdo->prepare("INSERT INTO status_pages (title, slug, description, is_public, monitor_ids, display_options) VALUES (?, ?, ?, ?, ?, ?)");
             $stmt->execute($params);
             $id = (int)$pdo->lastInsertId();
-            bk_audit_log($pdo, 'status_page_created', "Status stránka '{$title}' vytvořena", 'status_page', $id);
+            bk_audit_log($pdo, 'status_page_created', "Stavová stránka '{$title}' vytvořena", 'status_page', $id);
         }
         echo json_encode(['success' => true, 'id' => $id, 'slug' => $slug], JSON_UNESCAPED_UNICODE);
     } catch (PDOException $e) {
@@ -4701,9 +4826,9 @@ if ($action === 'save_status_page' || $action === 'delete_status_page') {
         $duplicate = str_contains($e->getMessage(), 'uniq_status_page_slug') || $e->getCode() === '23000';
         bk_api_error($duplicate ? 400 : 500, $duplicate
             ? 'Stránka s tímto slugem už existuje — zvolte jiný.'
-            : 'Status stránku se nepodařilo uložit.');
+            : 'Stavovou stránku se nepodařilo uložit.');
     } catch (Throwable $e) {
-        bk_api_error(500, 'Status stránku se nepodařilo uložit.');
+        bk_api_error(500, 'Stavovou stránku se nepodařilo uložit.');
     }
     exit;
 }
@@ -6454,6 +6579,7 @@ if ($action === 'save_user' || $action === 'delete_user') {
     // Any account's e-mail, password and role, the admin's own included: the
     // proof R337 asks of the profile, asked here too (R356).
     bk_require_recent_password();
+    require_once __DIR__ . '/hosting_panel.php';
     $su_input = json_decode(file_get_contents('php://input'), true) ?: [];
 
     if ($action === 'delete_user') {
@@ -6470,11 +6596,17 @@ if ($action === 'save_user' || $action === 'delete_user') {
             }
             // Explicitly, not only through the foreign key: an install whose
             // table was created without it must not keep access rows of a deleted account.
+            $pdo->beginTransaction();
             $pdo->prepare("DELETE FROM monitor_users WHERE user_id = ?")->execute([$du_id]);
             $pdo->prepare("DELETE FROM users WHERE id = ?")->execute([$du_id]);
+            bk_hosting_tidy_users($pdo);
+            $pdo->commit();
             bk_audit_log($pdo, 'user_deleted', (string)$du_username, 'user', $du_id);
             echo json_encode(['success' => true], JSON_UNESCAPED_UNICODE);
         } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
             error_log('[delete_user] ' . $e->getMessage());
             bk_api_error(500, 'Uživatele se nepodařilo smazat.');
         }
@@ -6547,6 +6679,7 @@ if ($action === 'save_user' || $action === 'delete_user') {
                     ->execute([$su_username, $su_email, $su_phone, $su_role, $su_id]);
             }
             $su_assigned = $su_assign($su_id);
+            bk_hosting_tidy_users($pdo);
             $pdo->commit();
             $su_changes = [];
             if ($su_old['username'] !== $su_username) $su_changes[] = "jméno {$su_old['username']} -> {$su_username}";
@@ -7437,6 +7570,239 @@ if ($action === 'wan_settings_save') {
 }
 
 /**
+ * A device's link to the control panel of its hosting (hosting_panel.php).
+ * hosting_link reads it, hosting_link_save stores it, hosting_link_test asks
+ * the panel whether the server is on and hosting_link_delete forgets it.
+ * hosting_start switches on a server the panel says is off, hosting_auto_start
+ * lets cron do that or stops it, hosting_start_allow does the same for a user.
+ * Each answers with the link as it is now, never with its key or hash.
+ */
+if ($action === 'hosting_link' || $action === 'hosting_link_save'
+    || $action === 'hosting_link_test' || $action === 'hosting_link_delete'
+    || $action === 'hosting_start' || $action === 'hosting_auto_start' || $action === 'hosting_start_allow') {
+    bk_require_admin();
+    require_once __DIR__ . '/hosting_panel.php';
+    $hl_input = $action === 'hosting_link' ? $_GET : json_decode((string)file_get_contents('php://input'), true);
+    $hl_field = fn (string $name): string => is_array($hl_input) && is_scalar($hl_input[$name] ?? null) ? (string)$hl_input[$name] : '';
+    $hl_asset_id = (int)$hl_field('asset_id');
+    $hl_auto = $hl_field('enabled') === '1';
+    $hl_allow = $hl_field('allowed') === '1';
+    if ($action === 'hosting_link_save' || ($action === 'hosting_auto_start' && $hl_auto) || ($action === 'hosting_start_allow' && $hl_allow)) {
+        bk_require_recent_password();
+    }
+
+    try {
+        $stmt_hl = $pdo->prepare("SELECT name FROM assets WHERE id = ?");
+        $stmt_hl->execute([$hl_asset_id]);
+        $hl_name = $stmt_hl->fetchColumn();
+        if ($hl_name === false) {
+            bk_api_error(404, 'Zařízení nenalezeno.');
+        }
+
+        if ($action === 'hosting_link_save') {
+            $hl_wrong = bk_hosting_link_save($pdo, $hl_asset_id, $hl_field('panel'), $hl_field('key'), $hl_field('hash'));
+            if ($hl_wrong !== []) {
+                bk_api_error(400, 'Neplatná hodnota: ' . implode(', ', $hl_wrong), ['invalidKeys' => $hl_wrong]);
+            }
+            bk_audit_log($pdo, 'hosting_link_saved', $hl_name . ': ' . bk_panel_origin($hl_field('panel')), 'asset', $hl_asset_id);
+        }
+        $hl_link = bk_hosting_link($pdo, $hl_asset_id);
+        if ($hl_link === null && in_array($action, ['hosting_link_test', 'hosting_start', 'hosting_auto_start', 'hosting_start_allow'], true)) {
+            bk_api_error(404, 'Zařízení nemá propojení s panelem hostingu.');
+        }
+        if ($hl_link !== null && ($action === 'hosting_link_test' || $action === 'hosting_start')) {
+            $hl_verdict = bk_hosting_ask($pdo, $hl_link);
+            if ($action === 'hosting_link_test') {
+                bk_audit_log($pdo, 'hosting_link_tested', $hl_name . ': ' . ($hl_verdict['state'] ?? $hl_verdict['error']), 'asset', $hl_asset_id);
+            }
+            // Only a server that is off is switched on. Otherwise the answer says what the panel said.
+            $hl_device = bk_hosting_device($pdo, $hl_asset_id, time());
+            if ($action === 'hosting_start' && $hl_verdict['state'] === 'offline' && $hl_device !== null) {
+                $hl_result = bk_hosting_start($pdo, $hl_link, $hl_device, 'admin');
+                if ($hl_result === 'wait') {
+                    bk_api_error(409, 'Příkaz k zapnutí odešel před chvílí. Další půjde poslat za minutu.');
+                }
+                bk_hosting_tell($pdo, $hl_result === 'accepted' ? 'manual' : 'manual_failed', $hl_device,
+                    ['error' => $hl_result === 'accepted' ? null : $hl_result], null);
+            }
+            $hl_link = bk_hosting_link($pdo, $hl_asset_id);
+        }
+        if ($hl_link !== null && $action === 'hosting_auto_start') {
+            if ($hl_auto && $hl_link['state'] === null) {
+                bk_api_error(409, 'Nejdřív musí projít zkouška spojení s panelem.');
+            }
+            // Switched on again also after cron gave up: somebody has looked at the server.
+            $pdo->prepare("UPDATE hosting_links SET auto_start = ?, told = '' WHERE asset_id = ?")->execute([(int)$hl_auto, $hl_asset_id]);
+            bk_audit_log($pdo, $hl_auto ? 'hosting_auto_start_on' : 'hosting_auto_start_off', $hl_name, 'asset', $hl_asset_id);
+            $hl_link = bk_hosting_link($pdo, $hl_asset_id);
+        }
+        if ($hl_link !== null && $action === 'hosting_start_allow') {
+            $hl_user_id = (int)$hl_field('user_id');
+            $hl_user = array_column(bk_hosting_people($pdo, $hl_asset_id), 'name', 'id')[$hl_user_id] ?? null;
+            if ($hl_allow && $hl_user === null) {
+                bk_api_error(404, 'Uživatel s přístupem k tomuhle zařízení nenalezen.');
+            }
+            if ($hl_allow && $hl_link['state'] === null) {
+                bk_api_error(409, 'Nejdřív musí projít zkouška spojení s panelem.');
+            }
+            $stmt_hl = $pdo->prepare($hl_allow ? "INSERT IGNORE INTO hosting_starters (asset_id, user_id) VALUES (?, ?)"
+                : "DELETE FROM hosting_starters WHERE asset_id = ? AND user_id = ?");
+            $stmt_hl->execute([$hl_asset_id, $hl_user_id]);
+            if ($stmt_hl->rowCount() > 0) {
+                bk_audit_log($pdo, $hl_allow ? 'hosting_start_allowed' : 'hosting_start_forbidden', "{$hl_name}: {$hl_user}", 'asset', $hl_asset_id);
+            }
+        }
+        if ($hl_link !== null && $action === 'hosting_link_delete') {
+            // Whoever sets up another link decides again who may use it.
+            $pdo->prepare("DELETE FROM hosting_starters WHERE asset_id = ?")->execute([$hl_asset_id]);
+            $pdo->prepare("DELETE FROM hosting_links WHERE asset_id = ?")->execute([$hl_asset_id]);
+            bk_audit_log($pdo, 'hosting_link_deleted', $hl_name . ': ' . $hl_link['panel_origin'], 'asset', $hl_asset_id);
+            $hl_link = null;
+        }
+        bk_api_json(['link' => bk_hosting_link_out($hl_link, bk_hosting_starts($pdo, $hl_asset_id, time(), 30 * 86400),
+            bk_hosting_people($pdo, $hl_asset_id))]);
+    } catch (PDOException $e) {
+        bk_api_fail('hosting_link_failed', 500, $e, 'Propojení s panelem hostingu se nepodařilo načíst nebo uložit.');
+    }
+}
+
+/**
+ * The same server for a user whom an administrator allowed to switch it on
+ * (hosting_start_allow). server_power says how it is and whether a command
+ * would go out now, server_power_on sends it. Nothing switches a server off.
+ *
+ * Without the permission it is the same 404 as for a device that does not
+ * exist. An administrator has the actions above.
+ */
+if ($action === 'server_power' || $action === 'server_power_on') {
+    bk_require_login();
+    require_once __DIR__ . '/hosting_panel.php';
+    $sp_input = $action === 'server_power' ? $_GET : json_decode((string)file_get_contents('php://input'), true);
+    $sp_asset_id = is_array($sp_input) && is_scalar($sp_input['asset_id'] ?? null) ? (int)$sp_input['asset_id'] : 0;
+    $sp_user_id = bk_viewer()['user_id'];
+    try {
+        $sp_refused = $action === 'server_power_on' ? bk_hosting_user_start($pdo, $sp_asset_id, $sp_user_id) : null;
+        // Read after the command: the permission may have ended meanwhile.
+        $sp_link = bk_hosting_user_may($pdo, $sp_asset_id, $sp_user_id) ? bk_hosting_link($pdo, $sp_asset_id) : null;
+        $sp_now = time();
+        $sp_device = bk_hosting_device($pdo, $sp_asset_id, $sp_now);
+        if ($sp_link === null || $sp_device === null) {
+            bk_api_error(404, 'Zařízení nenalezeno.');
+        }
+        if ($sp_refused !== null) {
+            bk_api_error(409, match ($sp_refused) {
+                'maintenance' => 'Server je v údržbě, teď ho zapnout nejde.',
+                'fine' => 'Monitoring na serveru žádnou potíž nevidí, není co zapínat.',
+                'answers' => 'Ze serveru se před chvílí něco ozvalo, zapnout ho zatím nejde.',
+                'gave_up' => 'Za 24 hodin jde server zapnout nejvýš třikrát. Ozvěte se správci.',
+                default => 'Příkaz k zapnutí odešel před chvílí. Další půjde poslat čtvrt hodiny po něm.',
+            });
+        }
+        bk_api_json(['link' => bk_hosting_power_out($sp_link, $sp_device, bk_hosting_starts($pdo, $sp_asset_id, $sp_now, 30 * 86400), $sp_user_id, $sp_now)]);
+    } catch (PDOException $e) {
+        bk_api_fail('server_power_failed', 500, $e, 'Stav serveru se nepodařilo načíst.');
+    }
+}
+
+/**
+ * The domains of the websites the account may see, and when their
+ * registration ends (domains.php). domain_save stores the day an
+ * administrator typed in, unless endsOn is left out, and whether anybody is to
+ * be warned, and answers with the same list.
+ */
+if ($action === 'domains' || $action === 'domain_save') {
+    bk_require_login();
+    require_once __DIR__ . '/domains.php';
+    try {
+        if ($action === 'domain_save') {
+            bk_require_admin();
+            $dm_input = json_decode((string)file_get_contents('php://input'), true);
+            $dm_field = fn (string $name): string => is_array($dm_input) && is_scalar($dm_input[$name] ?? null) ? trim((string)$dm_input[$name]) : '';
+            $dm_name = $dm_field('name');
+            $dm_ends = is_array($dm_input) && array_key_exists('endsOn', $dm_input) ? $dm_field('endsOn') : null;
+            $dm_watched = $dm_field('watched') === '1';
+            $dm_wrong = bk_domain_save($pdo, $dm_name, $dm_ends, $dm_watched, time());
+            if ($dm_wrong !== null) {
+                bk_api_error($dm_wrong === 'unknown_domain' ? 404 : 400, match ($dm_wrong) {
+                    'unknown_domain' => 'Na téhle doméně žádný sledovaný web není.',
+                    'past' => 'Tohle datum už uplynulo.',
+                    'too_far' => 'Zkontrolujte rok, registrace domény trvá nejvýš deset let.',
+                    default => 'Datum není platné.',
+                });
+            }
+            bk_audit_log($pdo, 'domain_saved', $dm_name . ($dm_ends === null ? '' : ': ' . ($dm_ends ?: '-')) . ($dm_watched ? '' : ' (nehlídá se)'), 'system');
+        }
+        $dm_visible = bk_visible_monitor_ids($pdo);
+        $dm_out = [];
+        foreach (bk_domains($pdo, time()) as $dm) {
+            $dm_ids = array_column($dm['monitors'], 'id');
+            $dm_ids = array_values($dm_visible === null ? $dm_ids : array_intersect($dm_ids, $dm_visible));
+            if ($dm_ids !== []) {
+                $dm_out[] = ['name' => $dm['name'], 'monitorIds' => $dm_ids, 'state' => $dm['state'], 'endsOn' => $dm['endsOn'],
+                    'daysLeft' => $dm['days'], 'watched' => $dm['watched'], 'registry' => $dm['registry'], 'yearly' => $dm['yearly']];
+            }
+        }
+        bk_api_json(['alertDays' => bk_domain_alert_days(), 'domains' => $dm_out]);
+    } catch (PDOException $e) {
+        bk_api_fail('domains_failed', 500, $e, 'Domény se nepodařilo načíst nebo uložit.');
+    }
+}
+
+/**
+ * The services a server lets be restarted (service_restart.php), at one of
+ * its monitors. service_restart reads them, service_restart_now restarts one,
+ * service_restart_rule sets the one that is restarted by itself when this
+ * monitor is down (an empty service means none). Each answers with the same.
+ */
+if ($action === 'service_restart' || $action === 'service_restart_now' || $action === 'service_restart_rule') {
+    bk_require_admin();
+    require_once __DIR__ . '/service_restart.php';
+    $sr_input = $action === 'service_restart' ? $_GET : json_decode((string)file_get_contents('php://input'), true);
+    $sr_field = fn (string $name): string => is_array($sr_input) && is_scalar($sr_input[$name] ?? null) ? trim((string)$sr_input[$name]) : '';
+    $sr_id = (int)$sr_field('monitor_id');
+    $sr_service = $sr_field('service');
+    if ($action === 'service_restart_rule' && $sr_service !== '') {
+        bk_require_recent_password();
+    }
+
+    try {
+        $stmt_sr = $pdo->prepare("SELECT name FROM monitors WHERE id = ?");
+        $stmt_sr->execute([$sr_id]);
+        $sr_name = $stmt_sr->fetchColumn();
+        if ($sr_name === false) {
+            bk_api_error(404, 'Monitor nenalezen.');
+        }
+        if ($action !== 'service_restart') {
+            bk_refuse_archived_write($pdo, $sr_id);
+        }
+
+        $sr_agent = bk_restart_agent(bk_restart_device($pdo, $sr_id)['monitors']);
+        if ($action === 'service_restart_now') {
+            $sr_refused = bk_restart_queue($pdo, $sr_agent, $sr_service, time());
+            if ($sr_refused !== null) {
+                bk_api_error($sr_refused === 'not_offered' ? 400 : 409, match ($sr_refused) {
+                    'not_offered' => 'Tuhle službu server restartovat nepovoluje.',
+                    'silent' => 'Agent na serveru se neozývá, takže by se k němu pokyn nedostal.',
+                    default => 'Restart téhle služby už běží nebo čeká na agenta.',
+                });
+            }
+            bk_audit_log($pdo, 'service_restart_requested', $sr_name . ': ' . $sr_service, 'monitor', $sr_id);
+        }
+        if ($action === 'service_restart_rule') {
+            if ($sr_service !== '' && !in_array($sr_service, array_column($sr_agent['services'] ?? [], 'name'), true)) {
+                bk_api_error(400, 'Tuhle službu server restartovat nepovoluje.');
+            }
+            $pdo->prepare("UPDATE monitors SET restart_service = ? WHERE id = ?")->execute([$sr_service !== '' ? $sr_service : null, $sr_id]);
+            bk_audit_log($pdo, $sr_service !== '' ? 'service_restart_on' : 'service_restart_off',
+                $sr_name . ($sr_service !== '' ? ': ' . $sr_service : ''), 'monitor', $sr_id);
+        }
+        bk_api_json(bk_restart_out($pdo, $sr_id, time()));
+    } catch (PDOException $e) {
+        bk_api_fail('service_restart_failed', 500, $e, 'Služby serveru se nepodařilo načíst nebo uložit.');
+    }
+}
+
+/**
  * The real audit trail - who signed in, who changed what.
  *
  * The `audit_log` table is filled from 62 places and the legacy admin has
@@ -7512,8 +7878,9 @@ if ($action === 'public_subscribe') {
     $ps_ip = bk_client_ip();
     try {
         // Sign-up rate limit per IP: the form must not become a mail cannon.
-        $stmt_rl = $pdo->prepare("SELECT COUNT(*) FROM public_subscribers WHERE created_ip = ? AND created_at > DATE_SUB(NOW(), INTERVAL 1 HOUR)");
-        $stmt_rl->execute([$ps_ip]);
+        // It counts for as long as the IP is kept.
+        $stmt_rl = $pdo->prepare("SELECT COUNT(*) FROM public_subscribers WHERE created_ip = ? AND created_at > DATE_SUB(NOW(), INTERVAL ? HOUR)");
+        $stmt_rl->execute([$ps_ip, bk_personal_data_limits()['signup_ip_hours']]);
         if ((int)$stmt_rl->fetchColumn() >= 5) {
             bk_api_error(429, 'Příliš mnoho pokusů. Zkuste to později.');
         }
@@ -7550,11 +7917,13 @@ if ($action === 'public_subscribe_confirm') {
         bk_api_error(400, 'Chybí token.');
     }
     try {
-        $stmt_psc = $pdo->prepare("SELECT id FROM public_subscribers WHERE confirm_token_hash = ? AND confirmed_at IS NULL LIMIT 1");
-        $stmt_psc->execute([hash('sha256', $psc_token)]);
+        // The link expires when cron may delete the row (bk_prune_public_subscribers).
+        $stmt_psc = $pdo->prepare("SELECT id FROM public_subscribers WHERE confirm_token_hash = ? AND confirmed_at IS NULL
+            AND COALESCE(confirm_sent_at, created_at) >= DATE_SUB(NOW(), INTERVAL ? DAY) LIMIT 1");
+        $stmt_psc->execute([hash('sha256', $psc_token), bk_personal_data_limits()['unconfirmed_days']]);
         $psc_row = $stmt_psc->fetch();
         if (!$psc_row) {
-            bk_api_error(400, 'Odkaz je neplatný nebo už byl použit.');
+            bk_api_error(400, 'Odkaz je neplatný, vypršel, nebo už byl použit.');
         }
         $pdo->prepare("UPDATE public_subscribers SET confirmed_at = NOW(), confirm_token_hash = NULL WHERE id = ?")
             ->execute([(int)$psc_row['id']]);
@@ -7573,10 +7942,9 @@ if ($action === 'public_unsubscribe') {
         bk_api_error(400, 'Chybí token.');
     }
     try {
-        $stmt_pu = $pdo->prepare("DELETE FROM public_subscribers WHERE unsubscribe_token = ?");
-        $stmt_pu->execute([$pu_token]);
         // Deleting an already-deleted row is still a successful unsubscribe -
         // the link in an old mail must never show the visitor an error.
+        bk_remove_public_subscriber($pdo, 'token', $pu_token);
         echo json_encode(['success' => true], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
         error_log('[public_unsubscribe] ' . $e->getMessage());
@@ -7592,7 +7960,7 @@ if ($action === 'public_subscribers' || $action === 'delete_public_subscriber') 
     try {
         if ($action === 'delete_public_subscriber') {
             $dps_input = json_decode(file_get_contents('php://input'), true) ?: [];
-            $pdo->prepare("DELETE FROM public_subscribers WHERE id = ?")->execute([(int)($dps_input['id'] ?? 0)]);
+            bk_remove_public_subscriber($pdo, 'id', (int)($dps_input['id'] ?? 0));
             bk_audit_log($pdo, 'public_subscriber_deleted', '', 'subscriber', (int)($dps_input['id'] ?? 0));
             echo json_encode(['success' => true], JSON_UNESCAPED_UNICODE);
             exit;

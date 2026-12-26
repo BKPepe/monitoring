@@ -22,7 +22,10 @@ if (file_exists(__DIR__ . '/cpanel_config.php')) {
 $configured_key = getenv('STATS_KEY') ?: (defined('STATS_KEY') ? STATS_KEY : 'YOUR_SECURE_TOKEN_HERE');
 
 // Deny unauthorised access without the right key in the URL (?key=...)
-if (!isset($_GET['key']) || $_GET['key'] !== $configured_key || $configured_key === 'YOUR_SECURE_TOKEN_HERE') {
+// hash_equals: a plain !== stops at the first differing byte, and the time of
+// the answer tells how much of the key matched.
+$given_key = $_GET['key'] ?? null;
+if (!is_string($given_key) || $configured_key === 'YOUR_SECURE_TOKEN_HERE' || !hash_equals((string)$configured_key, $given_key)) {
     http_response_code(403);
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode([
@@ -56,7 +59,7 @@ function parse_cpanel_value($val, $default_unit = '') {
     $val = str_replace(array(' ', "\xc2\xa0", "\xa0", "\t", "\r", "\n", ','), '', $val);
     
     if ($val === 'unlimited') return -1;
-    if ($val === 'none' || $val === '0' || $val === '0bytes' || $val === '0bytes') return 0;
+    if ($val === 'none' || $val === '0' || $val === '0bytes') return 0;
     
     if (!preg_match('/[a-z]$/', $val) && !empty($default_unit)) {
         $val .= strtolower(trim($default_unit));

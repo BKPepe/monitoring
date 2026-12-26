@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { DashboardPage } from './dashboard';
+// The page loads the panels on demand. Imported here, they are ready when it asks.
+import './dashboard-panels';
 import { HealthDonut } from '@/components/health-donut';
 
 /**
@@ -90,7 +92,7 @@ afterEach(() => {
 function renderPage() {
   return render(
     <LanguageProvider>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/?view=panels']}>
         <DashboardPage />
       </MemoryRouter>
     </LanguageProvider>

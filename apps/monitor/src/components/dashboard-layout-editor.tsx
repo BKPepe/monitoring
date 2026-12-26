@@ -13,6 +13,7 @@ import { useLanguage } from '@/context/language-context';
 import { cn } from '@/lib/utils';
 import { LoadingState, ErrorState } from '@/components/ui/states';
 import { withNewTiles, type CatalogEntry, type DashboardTile } from '@/components/dashboard-layout';
+import { apiBody } from '@/api/app-api';
 
 /**
  * Dashboard layout editor.
@@ -105,7 +106,7 @@ export function DashboardLayoutEditor({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tiles }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       onSaved(tiles);
       onClose();

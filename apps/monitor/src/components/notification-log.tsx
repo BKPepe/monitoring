@@ -28,6 +28,8 @@ interface Entry {
   /** Missing from an older server; `ok` is then read as unknown or failed, never as sent. */
   delivery?: Delivery;
   error: string | null;
+  /** All the monitors of a message that is not about this one alone. */
+  monitors?: { id: number; name: string }[];
   atIso: string;
 }
 
@@ -124,6 +126,15 @@ export function NotificationLog({ monitorId }: { monitorId: number }) {
                   {e.status}
                   {e.recipient ? <span className="text-muted-foreground font-mono"> · {e.recipient}</span> : null}
                 </span>
+                {(e.monitors?.length ?? 0) > 1 && (
+                  <span className="text-muted-foreground text-2xs">
+                    {t(
+                      'notif.grouped',
+                      { n: e.monitors!.length },
+                      `společná zpráva o ${e.monitors!.length} monitorech`
+                    )}
+                  </span>
+                )}
                 {d === 'failed' && (
                   <span className="text-down text-2xs">
                     {e.error ?? t('notif.not_delivered', 'kanál zprávu nepřijal')}

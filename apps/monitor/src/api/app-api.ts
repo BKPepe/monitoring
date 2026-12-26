@@ -3,7 +3,11 @@ import { STATUS_API } from './http-source';
 import { requestSessionRecheck } from './session-recheck';
 import { uiText } from './ui-text';
 import type {
+  DomainsResponse,
   FindingsResponse,
+  HostingLinkResponse,
+  ServerPowerResponse,
+  ServiceRestarts,
   OutgoingMessagePage,
   RouterRecommendationMuteResponse,
   RouterRecommendationsResponse,
@@ -29,6 +33,8 @@ export interface SessionInfo {
   loginUrl: string;
   /** The OAuth providers this server has a client ID for (bk_oauth_providers() keys). */
   oauthProviders?: string[];
+  /** The operator filled in the privacy page (/privacy). Absent on an older server. */
+  privacy?: boolean;
 }
 
 export interface ApiMonitor {
@@ -63,6 +69,8 @@ export interface ApiMonitor {
   agentLastSeen: number | null;
   /** true = the agent has reported before and is now silent past agent_offline_timeout; null = never reported. */
   agentSilent?: boolean | null;
+  /** The signed-in user may switch the rented server it runs on on (getServerPower). Left out when not. */
+  canStartServer?: boolean;
   hostname: string | null;
   os: string | null;
   details?: Record<string, any>;
@@ -121,6 +129,10 @@ export interface ApiMonitor {
   remoteActionsEnabled?: boolean;
   /** The router's masked log lines are collected and stored (W1-C3); admin view only, absent on an older server. */
   logLinesEnabled?: boolean;
+  /** A router's WAN is restarted by itself when it is lost (service_restart.php). */
+  restartWan?: boolean;
+  /** A website's certificate that does not pass is told about (bk_cert_state). */
+  certCheck?: boolean;
   /**
    * On the public status page (W1-G3): the owner's choice, or the type's
    * default when nobody chose. Admin view only, absent on an older server.
@@ -158,7 +170,9 @@ export interface ApiUser {
 export class ApiError extends Error {
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    /** The fields a 400 named as wrong, for a form that marks them. */
+    readonly invalidKeys: string[] = []
   ) {
     super(message);
   }
@@ -202,11 +216,35 @@ async function request<T>(action: string, init?: RequestInit): Promise<T> {
       (data as { error?: string; message?: string } | undefined)?.message ??
         (data as { error?: string } | undefined)?.error ??
         `HTTP ${res.status}`,
-      res.status
+      res.status,
+      (data as { invalidKeys?: string[] } | undefined)?.invalidKeys
     );
   }
 
   return data as T;
+}
+
+/**
+ * The JSON object of an api.php answer read by a component's own fetch().
+ *
+ * It replaces `res.json().catch(() => ({}))`. With that fallback a hosting's
+ * own page in place of api.php (maintenance, a web server error, a login
+ * wall) arrived as `{}` with HTTP 200, so it had no `error` and the page
+ * reported a save, a delete or an unsubscribe that never happened. Now a 200
+ * without a JSON object throws. A failed status still gives `{}`, so the
+ * caller's own `!res.ok` branch names the status as before.
+ */
+export async function apiBody(res: Response): Promise<any> {
+  const data: unknown = await res.json().catch(() => undefined);
+  if (data !== null && typeof data === 'object') return data;
+  if (!res.ok) return {};
+  throw new ApiError(
+    uiText(
+      `Server neposlal čitelnou odpověď (HTTP ${res.status}).`,
+      `The server sent no readable answer (HTTP ${res.status}).`
+    ),
+    res.status
+  );
 }
 
 function mutate<T>(action: string, body: unknown): Promise<T> {
@@ -244,6 +282,26 @@ function fetchMonitorList(): Promise<{ monitors: ApiMonitor[]; sslAlertDays: num
 }
 
 export const appApi = {
+  /** Only a positive API acknowledgement completes a public subscription step. */
+  async publicSubscription(
+    action: 'public_subscribe' | 'public_subscribe_confirm' | 'public_unsubscribe',
+    body: { email: string; lang: string } | { token: string }
+  ): Promise<void> {
+    const data = await request<{ success?: unknown; error?: unknown } | null>(action, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (data?.success !== true || data.error) {
+      throw new Error(
+        uiText(
+          'Server operaci nepotvrdil. Zkuste to znovu.',
+          'The server did not confirm the action. Please try again.'
+        )
+      );
+    }
+  },
+
   /**
    * Sends a real test message through one notification channel and returns
    * the server's verdict. The settings page used to flash "Test OK" without
@@ -410,6 +468,54 @@ export const appApi = {
    * classifier stay silent about the line, so it is sent as null, never as 0.
    */
   saveWanSettings: (body: WanSettingsSaveRequest) => mutate<WanSettingsSaveResponse>('wan_settings_save', body),
+
+  /** The device's link to the control panel of its hosting (admin only). */
+  getHostingLink: (assetId: number) => request<HostingLinkResponse>('hosting_link' + `&asset_id=${assetId}`),
+
+  /** Stores the link. An empty key or hash keeps the stored one while the panel stays the same. */
+  saveHostingLink: (assetId: number, link: { panel: string; key: string; hash: string }) =>
+    mutate<HostingLinkResponse>('hosting_link_save', { asset_id: assetId, ...link }),
+
+  /** Asks the panel whether the server is on. Takes up to 15 s when the panel is silent. */
+  testHostingLink: (assetId: number) => mutate<HostingLinkResponse>('hosting_link_test', { asset_id: assetId }),
+
+  /** Asks the same and switches the server on when it is off. The command takes up to 30 s more. */
+  startHostedServer: (assetId: number) => mutate<HostingLinkResponse>('hosting_start', { asset_id: assetId }),
+
+  /** Lets cron switch the server on, or stops it. */
+  setHostingAutoStart: (assetId: number, enabled: boolean) =>
+    mutate<HostingLinkResponse>('hosting_auto_start', { asset_id: assetId, enabled }),
+
+  /** Lets a user who sees the device switch the server on, or takes it back. */
+  allowServerStart: (assetId: number, userId: number, allowed: boolean) =>
+    mutate<HostingLinkResponse>('hosting_start_allow', { asset_id: assetId, user_id: userId, allowed }),
+
+  /** Forgets the link and its key. */
+  deleteHostingLink: (assetId: number) => mutate<HostingLinkResponse>('hosting_link_delete', { asset_id: assetId }),
+
+  /** The rented server for a user who may switch it on, a 404 for everybody else. */
+  getServerPower: (assetId: number) => request<ServerPowerResponse>('server_power' + `&asset_id=${assetId}`),
+
+  /** Their click. As with startHostedServer, the panel is asked first and may take up to 45 s in all. */
+  switchServerOn: (assetId: number) => mutate<ServerPowerResponse>('server_power_on', { asset_id: assetId }),
+
+  /** The services that a monitor's server lets be restarted (admin only). */
+  getServiceRestarts: (monitorId: number) => request<ServiceRestarts>('service_restart' + `&monitor_id=${monitorId}`),
+
+  /** Asks for a restart. The agent comes for it with its next report. */
+  restartService: (monitorId: number, service: string) =>
+    mutate<ServiceRestarts>('service_restart_now', { monitor_id: monitorId, service }),
+
+  /** The service to restart by itself when this monitor is down, '' for none. */
+  setServiceRestartRule: (monitorId: number, service: string) =>
+    mutate<ServiceRestarts>('service_restart_rule', { monitor_id: monitorId, service }),
+
+  /** When the registrations of the websites' domains end. */
+  getDomains: () => request<DomainsResponse>('domains'),
+
+  /** Stores the day a registration ends ('' = not known, left out = as it is) and whether to warn about it (admin only). */
+  saveDomain: (domain: { name: string; endsOn?: string; watched: boolean }) =>
+    mutate<DomainsResponse>('domain_save', domain),
 
   /**
    * The outgoing message log (admin only): what was sent, through which

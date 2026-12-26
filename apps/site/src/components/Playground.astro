@@ -18,7 +18,7 @@ const t =
   lang === 'cs'
     ? {
         title: 'Pošlete jeden skutečný požadavek z našeho Cloudflare Workeru',
-        desc: 'Zadejte veřejnou adresu http(s). Worker ji jednou načte a vrátí stavový kód HTTP a celkovou dobu odezvy, kterou naměřil. Přesměrování ohlásí, ale nenásleduje; soukromé a lokální adresy odmítne.',
+        desc: 'Zadejte veřejnou adresu http(s) bez osobních údajů a soukromých parametrů. Worker ji jednou načte a vrátí stavový kód HTTP a celkovou dobu odezvy, kterou naměřil. Přesměrování ohlásí, ale nenásleduje. Soukromé a lokální adresy odmítne.',
         address: 'Adresa k otestování',
         send: 'Odeslat požadavek',
         sending: 'Odesílám…',
@@ -37,7 +37,7 @@ const t =
       }
     : {
         title: 'Send one real request from our Cloudflare Worker',
-        desc: 'Enter a public http(s) address. The worker requests it once and returns the HTTP status and the total round trip it measured. Redirects are reported, not followed; private and local addresses are refused.',
+        desc: 'Enter a public http(s) address without personal data or private parameters. The worker requests it once and returns the HTTP status and the total round trip it measured. Redirects are reported, not followed. Private and local addresses are refused.',
         address: 'Address to test',
         send: 'Send request',
         sending: 'Sending…',
@@ -218,6 +218,7 @@ const locale = lang === 'cs' ? 'cs-CZ' : 'en-GB';
 <style>
   .probe {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: 1.1rem;
     padding: clamp(1.25rem, 1rem + 1vw, 1.75rem);
@@ -244,6 +245,7 @@ const locale = lang === 'cs' ? 'cs-CZ' : 'en-GB';
 
   .probe-field {
     flex: 1 1 14rem;
+    min-width: 0;
     display: flex;
     align-items: center;
     min-height: 2.9rem;
@@ -277,6 +279,16 @@ const locale = lang === 'cs' ? 'cs-CZ' : 'en-GB';
 
   .probe-form .btn {
     min-height: 2.9rem;
+  }
+
+  /* Safari on a phone zooms the page into a field with text under 16 px. */
+  @media (pointer: coarse) {
+    .probe-field {
+      font-size: 1rem;
+    }
+    .probe-field input {
+      align-self: stretch;
+    }
   }
 
   .probe-out {

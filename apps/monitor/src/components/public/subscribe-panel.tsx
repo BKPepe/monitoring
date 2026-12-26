@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { Link } from 'react-router';
+import { appApi } from '@/api/app-api';
 import { BellRing, Rss } from 'lucide-react';
 import { Panel } from '@/components/ui/panel';
 import { ErrorState } from '@/components/ui/states';
@@ -8,7 +10,14 @@ import { useLanguage } from '@/context/language-context';
  * How a visitor without an account hears about the next outage: e-mail with
  * double opt-in, or the RSS feed of the same events.
  */
-export function SubscribePanel({ rssHref }: { rssHref: string }) {
+export function SubscribePanel({
+  rssHref,
+  privacy = false,
+}: {
+  rssHref: string;
+  /** There is a privacy page to link, right where the address is asked for. */
+  privacy?: boolean;
+}) {
   const { t, lang } = useLanguage();
   const [email, setEmail] = React.useState('');
   const [state, setState] = React.useState<'idle' | 'busy' | 'done'>('idle');
@@ -16,19 +25,7 @@ export function SubscribePanel({ rssHref }: { rssHref: string }) {
   const hintId = React.useId();
 
   return (
-    <Panel
-      icon={BellRing}
-      title={t('pubsub.box_title', 'Upozornění na výpadky e-mailem')}
-      action={
-        <a
-          href={rssHref}
-          className="text-muted-foreground hover:text-foreground hover:bg-raised focus-visible:ring-ring inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none"
-        >
-          <Rss aria-hidden="true" className="size-3.5" />
-          {t('public.rss', 'RSS kanál výpadků')}
-        </a>
-      }
-    >
+    <Panel icon={BellRing} title={t('pubsub.box_title', 'Upozornění na výpadky e-mailem')}>
       <div className="space-y-2.5">
         {state === 'done' ? (
           // One message for every outcome. The server deliberately no longer
@@ -40,7 +37,7 @@ export function SubscribePanel({ rssHref }: { rssHref: string }) {
           <p className="text-up text-xs font-medium" role="status">
             {t(
               'pubsub.box_check_inbox',
-              'Hotovo. Pokud adresa ještě odběr nemá, přišel na ni potvrzovací e-mail - odběr začne až po kliknutí na odkaz v něm.'
+              'Žádost jsme přijali. Pokud vám přijde e-mail, otevřete odkaz a na stránce potvrďte odběr.'
             )}
           </p>
         ) : (
@@ -51,13 +48,7 @@ export function SubscribePanel({ rssHref }: { rssHref: string }) {
               setState('busy');
               setError(null);
               try {
-                const res = await fetch('/status/api.php?action=public_subscribe', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ email, lang }),
-                });
-                const data = await res.json().catch(() => ({}));
-                if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+                await appApi.publicSubscription('public_subscribe', { email, lang });
                 setState('done');
               } catch (err) {
                 setState('idle');
@@ -87,8 +78,30 @@ export function SubscribePanel({ rssHref }: { rssHref: string }) {
         )}
         {error && <ErrorState size="inline" message={error} />}
         <p id={hintId} className="text-muted-foreground text-2xs">
-          {t('pubsub.box_hint', 'Pošleme jen výpadky a jejich obnovení. Odhlášení jedním klikem v každém e-mailu.')}
+          {t(
+            'pubsub.box_hint',
+            'Upozorníme vás na výpadky a obnovení služeb. Odkaz pro odhlášení najdete v každém upozornění.'
+          )}
+          {privacy && (
+            <>
+              {' '}
+              {/* On a phone a line of its own, a finger high. */}
+              <Link
+                to="/privacy"
+                className="text-link underline underline-offset-2 max-sm:flex max-sm:min-h-11 max-sm:w-fit max-sm:items-center"
+              >
+                {t('privacy.title', 'Ochrana soukromí')}
+              </Link>
+            </>
+          )}
         </p>
+        <a
+          href={rssHref}
+          className="text-muted-foreground hover:text-foreground hover:bg-raised focus-visible:ring-ring inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs font-medium transition-colors max-sm:h-11 focus-visible:ring-2 focus-visible:outline-none"
+        >
+          <Rss aria-hidden="true" className="size-3.5" />
+          {t('public.rss', 'RSS kanál výpadků')}
+        </a>
       </div>
     </Panel>
   );

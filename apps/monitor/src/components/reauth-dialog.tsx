@@ -64,11 +64,13 @@ export function ReauthDialog() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
-      if (res.ok) {
+      // Only the server's own yes opens the window. A hosting's page with a
+      // 200 closed the dialog as if the password had been right.
+      const data = (await res.json().catch(() => null)) as { success?: unknown; error?: string } | null;
+      if (res.ok && data?.success === true) {
         finish(true);
         return;
       }
-      const data = (await res.json().catch(() => null)) as { error?: string } | null;
       setError(
         res.status === 400
           ? t('reauth.wrong', 'Nesprávné heslo.')

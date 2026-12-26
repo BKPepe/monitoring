@@ -139,6 +139,7 @@ describe('UserMenu sign-out', () => {
 
   it('an administrator reaches the outgoing message log from every page', () => {
     renderMenu();
+    expect(screen.getByText('Administrátor')).toBeTruthy();
     const link = screen.getByRole('link', { name: /odchozí zprávy|outgoing messages/i });
     expect(link.getAttribute('href')).toBe('/outgoing-messages');
   });
@@ -151,6 +152,8 @@ describe('UserMenu sign-out', () => {
         </MemoryRouter>
       </LanguageProvider>
     );
+    // The role in the reader's language, not the word the database keeps.
+    expect(screen.getByText('Uživatel')).toBeTruthy();
     expect(screen.queryByRole('link', { name: /odchozí zprávy|outgoing messages/i })).toBeNull();
   });
 });

@@ -1,0 +1,18 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import Privacy from '../../components/Privacy.astro';
+import { HAS_PRIVACY_PAGE } from '../../lib/site-facts.js';
+
+// A route with a parameter only because it may produce no page at all: until
+// site-facts.js names the operator, there is no /cs/privacy/ (site-facts.js says why).
+export function getStaticPaths() {
+  return HAS_PRIVACY_PAGE ? [{ params: { privacy: 'privacy' } }] : [];
+}
+---
+
+<Layout
+  title="Ochrana soukromí | Blood Kings Monitoring"
+  description="Co web monitoring.bloodkings.eu ví o svých návštěvnících, co dělá zkušební požadavek s vaší adresou a kdo za údaje odpovídá."
+>
+  <Privacy lang="cs" />
+</Layout>

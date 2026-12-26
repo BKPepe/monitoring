@@ -38,7 +38,7 @@ Aplikace nemá API tokeny pro třetí strany. Rozlišují se čtyři režimy:
 
 | Režim | Jak se prokazuje | Kdo ho používá |
 |---|---|---|
-| **Veřejné** | nijak | status stránka, hlídač |
+| **Veřejné** | nijak | stavová stránka, hlídač |
 | **Přihlášený** | session cookie (`action=login`) | React SPA |
 | **Administrátor** | session cookie + role `admin` | správa konfigurace |
 | **Klíč zařízení** | `agent_key` / `token` v těle nebo URL | agenti, sondy, heartbeat |
@@ -106,19 +106,21 @@ adresáře `/status`, takže instalace v podadresáři v něm zůstane. Starý o
 Monitor patří účtům, které jsou k němu přiřazené, a jeden monitor jich může mít
 víc. Administrátor vidí a mění všechny monitory. Účet s rolí `user` vidí jen
 přiřazené monitory, jen pro čtení, spolu s vlastním profilem a odběrem
-upozornění pro tyto monitory. Monitor, který volající vidět nesmí, odpoví 404
+upozornění pro tyto monitory. Se zařízením smí udělat jediné, zapnout jeho
+pronajatý server, když mu to administrátor dovolí (`hosting_start_allow`).
+Monitor, který volající vidět nesmí, odpoví 404
 stejně jako neexistující, takže id nejde osahávat. Řádky označené **přiřazený
 monitor** se řídí tímto pravidlem a seznamy vracejí jen viditelné monitory.
 
 `scope=public` si u `public_status`, `monitors`, `daily_uptime`, `uptime_windows`, `regions`,
-`events` a `incidents` řekne o pohled veřejné status stránky. Zahrnuje
+`events` a `incidents` řekne o pohled veřejné stavové stránky. Zahrnuje
 veřejnou sadu (níž), je stejný pro každého - i pro přihlášeného
 administrátora - a nenese cíle, hostname, procesy ani názvy rozhraní.
 Nepřihlášený volající dostane vždy tento pohled.
 
 ### Které monitory jsou veřejné
 
-Veřejnou status stránku indexují vyhledávače, takže ukazuje vybranou sadu:
+Veřejnou stavovou stránku indexují vyhledávače, takže ukazuje vybranou sadu:
 weby a herní služby. Servery (`vps`), domácí router (`openwrt`) a služby
 hlídané agentem (`agent_service`) na ní nejsou, dokud je tam vlastník nedá.
 Přepínač je `monitors.is_public`: `1`/`0` je volba vlastníka, `NULL` (nikdy
@@ -293,7 +295,8 @@ kam alert poslat. `GET /api/watchdog` proto vrací dvě další pole:
 
 Ověřuje se dotazem GET na adresu webhooku (Discord na ni vrací objekt
 webhooku), takže do kanálu nic nechodí. Výsledek se hodinu cachuje - jinak by
-stačilo tlouct na `/api/watchdog` a worker by tím tloukl na Discord.
+stačilo tlouct na `/api/watchdog` a worker by tím tloukl na Discord. Celá
+odpověď se drží minutu a `checkedAt` říká, z kdy je.
 
 ### `POST /api/watchdog/test`
 
@@ -384,7 +387,7 @@ záloha dávno neběží.
 
 **Veřejné.** RSS 2.0 kanál s výpadky a jejich vyřešením. Bez parametru pokrývá
 veřejnou sadu (viz „Které monitory jsou veřejné"), s `page` jen ty monitory
-dané status stránky, které jsou ve veřejné sadě. Incidenty nenavázané na žádný
+dané stavové stránky, které jsou ve veřejné sadě. Incidenty nenavázané na žádný
 monitor jsou v každém kanálu.
 
 Skrytá stránka vrací **404** stejně jako neexistující slug - přes RSS nelze
@@ -398,9 +401,85 @@ k původní položce, čtečka by ho odběrateli nikdy neukázala - jednou zobra
 Položka o vyřešení vzniká jen tehdy, když je `resolved_at` opravdu vyplněné.
 U probíhajícího incidentu se nedopočítává z „teď".
 
-Kanál je odkazovaný z hlavičky status stránky (`<link rel="alternate">`), takže
+Kanál je odkazovaný z hlavičky stavové stránky (`<link rel="alternate">`), takže
 ho čtečky najdou samy. Jeho `<link>`, kanálu i každé položky, je tahle status
 stránka: `/app/public`, u kanálu stránky s `?page=slug`.
+
+### Jedna zpráva o změnách, které přijdou spolu
+
+Není to endpoint, ale chování cronu a `agent_api.php`. Monitory, které v jednom
+běhu kontrol změní stav stejně, jsou jedna zpráva. Hosting s pěti weby, který
+spadne a vrátí se, jsou dvě zprávy, ne deset.
+
+Incident se otevře nebo uzavře ve chvíli, kdy se stav změní, a upozornění se
+zapíše do `alert_queue`. Cron odešle, co zapsal, po poslední kontrole, nebo když
+nejstarší čeká minutu. Hlášení agenta odešle svoje, než dostane odpověď. Proces
+si své řádky vyzvedne a každý po odeslání smaže. Když přitom skončí, převezme je
+další běh cronu (nevyzvednuté po dvou minutách, rozdělané po deseti), takže
+zpráva může přijít dvakrát, ale neztratí se. Skončí-li odeslání třikrát chybou,
+řádek se smaže a protokol odchozích zpráv to řekne (`channel` `none`, `failed`).
+
+Ve zprávě je jen to, co má příjemce na tom kanálu slyšet:
+
+- účet dostane monitory, u kterých má ten kanál zapnutý, a je-li to jediný
+  z nich, zpráva je stejná jako o jednom monitoru
+- Discord, Slack a Telegram monitory, které posílají na tu adresu, ať je
+  společná nebo jejich vlastní
+- veřejní odběratelé monitory z veřejné stránky, bez důvodu
+- PagerDuty každý monitor zvlášť, protože incident tam patří jednomu
+
+Zpráva o návratu více monitorů vyjmenuje i ty, které dál nejdou. Seznam, který
+se do kanálu nevejde, řekne, kolik jich chybí.
+
+`alert_grouping` (administrace → Notifikace) nastavené na `0` pošle každé
+upozornění hned a zvlášť. Výchozí je `1`.
+
+Co z ohlášeného výpadku jen vyplývá, svoji zprávu nemá, ať je přepínač jakkoli.
+Že mlčí i agent na stejném stroji, stojí v důvodu výpadku. `agent_offline`
+přijde, až když je služba jedenáct minut zpátky a agent ne. Agent, který zmlkne,
+když služba běží, se hlásí jako dřív, a stejně tak ten, který po jejím pádu
+ještě hlásil.
+
+### Tiché hodiny
+
+Není to endpoint, ale chování cronu a `agent_api.php`. V tichých hodinách odejde
+jen to, co nepočká, zbytek do jejich konce drží `alert_queue`. Jsou stejné pro
+všechny příjemce a kanály.
+
+Nastavení (administrace → Notifikace):
+
+| Klíč | Význam |
+|---|---|
+| `quiet_hours_enabled` | `1` je zapne, výchozí je vypnuto |
+| `quiet_hours_from` | Hodina, kdy začínají, 0-23 podle hodin serveru, výchozí 22 |
+| `quiet_hours_to` | Hodina, kdy končí, výchozí 7. Může být až další den |
+
+Co čeká, je vyjmenované (`BK_ALERT_QUIET_STATUSES`): varování, konec varování
+a plánovaná údržba. To je pomalá odezva, certifikát před koncem platnosti nebo
+takový, který neprošel ověřením, CPU, RAM nebo disk nad limitem, varování
+úložiště, pomalejší port WAN, plná tabulka spojení, mlčící DNS resolver,
+ztracená veřejná adresa, restart serveru a server, kterému došla paměť. Všechno
+ostatní jde hned, i stav, na který zatím nikdo nemyslel:
+
+- výpadek a návrat, i veřejným odběratelům
+- agent, který zmlkl, ztracené připojení nebo LTE záloha a jejich návrat
+- disk, který selhává, router bez pravidel firewallu, spadlá služba serveru
+  a stroj, který běží na baterii
+- eskalace a oznámení o serveru zapnutém z panelu hostingu, o restartu služby
+  a o kontrole vlastního API webu
+
+Oznámení o končící doméně a o nefunkčním kanálu se napíšou až po konci tichých
+hodin. Denní připomínka a přehledy mají svůj vlastní čas.
+
+Co čekalo, pošle cron v prvním běhu po jejich konci, až za upozorněními z toho
+běhu. Je to jedna zpráva, i když je `alert_grouping` vypnuté: každé upozornění
+má řádek s časem, monitorem a stavem, v SMS jsou jen názvy a počet. V protokolu
+odchozích zpráv má `status` `quiet_hours`. Kdo má z nich slyšet jediné, dostane
+ho, jako by nic nečekalo. Pustí je i vypnutí tichých hodin.
+
+Co zrovna čeká, je v `held` u `action=notification_log`. Dvakrát stejná hodina
+nebo hodnota, která hodinou není, znamená žádné tiché hodiny: `save_settings`
+obojí odmítne s 400 a hodnota napevno v `config.php` nic nezadrží.
 
 ### Eskalace nepřevzatých výpadků
 
@@ -500,7 +579,9 @@ bez ohledu na to, kdo je přihlášený. `oauthProviders` vyjmenuje klíče
 poskytovatelů OAuth, kteří mají nastavené client ID (`github`, `google`,
 `discord`, `gitlab`; `[]` = žádný), takže přihlašovací stránka kreslí jen
 funkční tlačítka. Samotné client ID se nikdy neposílá. `pending2fa` je
-`true`, dokud přihlášení čeká na kód 2FA (`action=login_2fa`).
+`true`, dokud přihlášení čeká na kód 2FA (`action=login_2fa`). `privacy` je
+`true`, když stránka o soukromí uvádí provozovatele a kontakt, takže má smysl
+na ni odkázat.
 
 ---
 
@@ -517,8 +598,10 @@ veřejnou sadu (viz „Které monitory jsou veřejné") s `target`, `port`,
 `details`.
 
 Seznam pro administrátora nese navíc `isPublic` (platná odpověď: volba
-vlastníka, nebo výchozí hodnota typu, když nikdy nezvolil) a `logLinesEnabled`
-(jestli router smí posílat své maskované řádky logu, viz `agent_api.php`) a
+vlastníka, nebo výchozí hodnota typu, když nikdy nezvolil), `logLinesEnabled`
+(jestli router smí posílat své maskované řádky logu, viz `agent_api.php`),
+`restartWan` (jestli se spadlá WAN routeru restartuje sama), `certCheck`
+(jestli se u webu ověřuje certifikát) a
 `heartbeatIntervalSecs` / `heartbeatGraceSecs` (interval a tolerance heartbeatu
 v sekundách, `null`, když nejsou nastavené), aby formulář úprav uložil zpět to,
 co je uložené.
@@ -545,6 +628,8 @@ varování).
 vlastní id monitoru, které je z jiné řady. `unreachableTarget: true` pro
 administrátora označí kontrolu cíle v privátní síti, jejíž zařízení má živého
 agenta (`vps`/`openwrt`), kterému ji `convert_to_agent_check` může předat.
+`canStartServer: true` u běžného účtu označí monitory serveru, který smí zapnout
+(`server_power_on`).
 
 ### `POST api.php?action=save_monitor`
 
@@ -571,8 +656,10 @@ Vybrané parametry:
 | `preset_id` | vše | `null` = monitor si drží vlastní nastavení metrik |
 | `enabled_metrics` | vše | Pole klíčů; prázdné = doporučené výchozí |
 | `allowed_actions` | `openwrt` | Jen s `remote_actions_enabled` |
-| `is_public` | vše | Na veřejné status stránce: `true`/`false` (nebo `1`/`0`); `null` vrátí volbu výchozí hodnotě typu. Vynechaný = beze změny. Cokoli jiného je `400 {"error": "invalid_switch", "invalidKeys": ["is_public"]}` |
+| `is_public` | vše | Na veřejné stavové stránce: `true`/`false` (nebo `1`/`0`), `null` vrátí volbu výchozí hodnotě typu. Vynechaný = beze změny. Cokoli jiného je `400 {"error": "invalid_switch", "invalidKeys": ["is_public"]}` |
 | `log_lines_enabled` | `openwrt` | Jestli router smí posílat své maskované řádky logu (výchozí zapnuto). Vynechaný = beze změny; ne-boolean = `400 invalid_switch` |
+| `restart_wan` | `openwrt` | Jestli se spadlá WAN restartuje sama, když router jede po záloze (výchozí vypnuto, viz `pending_action`). Vypne se, když v `allowed_actions` není `restart_wan`. Zapnutí chce heslo z posledních deseti minut. Vynechaný = beze změny, ne-boolean = `400 invalid_switch` |
+| `cert_check` | `web` | Jestli upozornit na certifikát, přes který prohlížeč nepustí (výchozí zapnuto, viz `check_stages`). Výpadek z toho nikdy není a konec platnosti se hlídá tak jako tak. Vynechaný = beze změny, ne-boolean = `400 invalid_switch` |
 
 `asset_id` jmenuje existující zařízení; id, které v `assets` nemá řádek, je `400`.
 `null` nebo vynechané `asset_id` dá novému monitoru (`id: 0`) vlastní zařízení
@@ -630,15 +717,15 @@ nálezů, postřehy, veřejné skóre zdraví, místa měření, přehled SLA), 
 | `action=speedtest_history&monitor_id=&limit=` | přiřazený monitor | Měření rychlosti routeru (nejnovější první, `limit` 1-200) a průměry za 7 / 30 / 365 dní, rozdělené podle linky, po které test běžel. Viz „Zdraví routeru" níž |
 | `action=daily_uptime&days=` | veřejný stav / přiřazené | Denní dostupnost v čase (viz „Dostupnost se měří v čase" níž): dnešek živě, uzavřené dny z `uptime_daily`. Den, kdy agent mlčel, je `down` a jeho `detail` říká, jak dlouho. Každý den nese své pokrytí (C-7): `status` je `up`, `warning`, `down`, `maintenance`, `partial` (nic horšího, ale změřeno méně než 90 % času dne) nebo `nodata` (nic nezměřeno) - nikdy `paused`. `warning` se počítá jako dostupnost: `uptimePct` je (up + warning) / změřeno a vedle něj `degradedMin`; dále `downMin`, `maintenanceMin`, `measuredSecs` a `expectedSecs` (čas, po který monitor ten den existoval, dnes do teď) a `coveragePct` (`null` u dne dopočítaného z počtů kontrol, jehož čas nikdo nezná). `day` je datum jako `Y-m-d`. `avgMs` a počty kontrol uzavřeného dne jdou také z `uptime_daily`, která přežije 30denní mazání logů, takže `days=90` drží křivku odezvy i větu o kontrolách i u dnů 31-90; surové logy se čtou jen pro dnešek a dny, kam souhrn ještě nedošel |
 | `action=uptime_windows` | veřejný stav / přiřazené | Dostupnost monitorů za 24 h / 7 d / 30 d / 90 d v čase; `d1` je posledních 24 hodin, ostatní jsou kalendářní dny včetně dneška. Nezměřené okno je `null`, nikdy 100. Každý řádek nese `since`, první den s daty v 90denním okně, a odpověď nese `windowStart` (`d7`, `d30`, `d90`: první den každého okna); obojí je místní `Y-m-d` serveru, takže „90 dní" nad šesti týdny historie řekne, odkud jeho data jsou |
-| `action=check_stages&monitor_id=` | přiřazený monitor | Rozpad kontroly (DNS/TCP/TLS/HTTP, ServerQuery) |
+| `action=check_stages&monitor_id=` | přiřazený monitor | Rozpad kontroly (DNS/TCP/TLS/HTTP, ServerQuery). `tls.state` říká, jestli certifikát projde: `ok`, `off`, když se na to nikdo neptá (`cert_check`), `null`, když se to nepodařilo zjistit, nebo co je na něm špatně: `name` (vystavený na jiné jméno), `expired`, `not_yet`, `self_signed`, `unknown_ca`, `issuer` (vydavatele se nepodařilo ověřit, nejčastěji chybí mezilehlý certifikát) a `other`. `tls.host` je server, který ho má, a může to být i ten, který jen přesměruje. První čtyři pošlou zprávu po dvou kontrolách v řadě, poslední tři závisí na seznamu autorit hostingu a jsou jen mezi zjištěními |
 | `action=regions&days=` | veřejný stav / přiřazené | Dostupnost podle místa měření (`checked_from`). Každé místo nese `country`, kód ISO 3166-1 alpha-2 přečtený z popisku (starý popisek Cloudflaru se nejdřív opraví), `null`, když popisek zemi neuvádí - veřejná stránka podle něj kreslí vlastní vlajku, nikdy odhadnutou; veřejná projekce drží `location`, `country` a `successRate` |
 | `action=health` | veřejný stav / přiřazené | Skóre zdraví 0-100 sítě (`network` s pojmenovanými srážkami `deductions`) a v aplikaci i každého monitoru, který uživatel smí vidět (`assets`: `monitorId` a celé skóre monitoru se `components` a `deductions`), viz „Skóre zdraví“ níž. Veřejný pohled vrací jen skóre veřejné sady na úrovni sítě, bez hardwarových složek a bez skóre po monitorech |
 | `action=public_status` | veřejný stav / přiřazené | Souhrn pro veřejnou stránku: `status` je celkový verdikt (viz „Jeden celkový verdikt"), s `totalMonitors`, `downMonitors`, `warningMonitors`, `unknownMonitors`, `unmeasuredMonitors`, `maintenanceMonitors` a průměrnou dostupností. `lastUpdated` je nejnovější skutečná kontrola, `null`, když se nic neměřilo. `nodes` jsou jen monitory agentů a hostitelů (`online`, `warning`, `offline`, `maintenance`, `unknown`); `latencyMs` je nejnovější odezva uzlu naměřená od jeho poslední změny stavu (včetně kontroly, která změnu provedla; uzel bez zaznamenané změny omezený není), a jen dokud je `online` nebo `warning`; jinak, nebo když od změny nic naměřeno nebylo, `null`. V aplikaci dostane účet `user` součty jen za přiřazené monitory |
 | `action=badge[&monitor_id=][&type=uptime][&lang=en]` | veřejné | Vložitelný SVG odznak (cache 60 s): živý stav, s `type=uptime` 30denní dostupnost; bez `monitor_id` tiskne celkový verdikt veřejné sady. Neznámý monitor, nebo monitor mimo veřejnou stránku pro volajícího, který ho nesmí vidět, je 404 |
 | `action=websites_overview` | přiřazený monitor | Weby s certifikáty a dostupností v okně (`sla7` / `sla30` / `sla365` v čase, kalendářní dny včetně dneška; `null` = nic nenaměřeno). `sslAlertDays` je hranice, u které cron upozorňuje (`ssl_alert_days`). Webový monitor navíc nese `httpStatusCode`, kód HTTP, který zaznamenala poslední kontrola cronu (řádek vzdálené sondy žádný nemá; čte se čerstvě, ne z cache; `null` = ta kontrola žádný nezaznamenala), a `httpCheckedAt` |
 | `action=monitor_insights&monitor_id=` | přiřazený monitor | Odvozená pozorování k jednomu monitoru; `status` je stav monitoru ve sdíleném slovníku (`key`, `label`, `tone`, `icon`) a věta shrnutí je formulovaná podle stavu - údržba, pozastavení ani čekání na data už nejsou „aktuálně nedostupný“. `statusSentence` je totéž shrnutí bez hlavní starosti a bez „vše v pořádku“ (jen stav a věta o zátěži): stránka zařízení vypisuje zjištění hned pod ním. `health` je skóre zdraví monitoru s rozpadem (viz „Skóre zdraví“ níž; `null` = nešlo spočítat, `score` `null` = málo dat). Věta shrnutí TeamSpeaku cituje `health.score`; staré `healthScore` je vlastní skóre oblastí TeamSpeaku a zůstává jen kvůli starším klientům |
-| `action=findings&monitor_id=&limit=&offset=&lang=` (nebo `&summary=1`) | přiřazený monitor | Jeden seznam zjištění (C-12): důvody k pozornosti (výpadek, varování, mlčící agent, privátní cíl, certifikát, metrika nad limitem, nový agent), tipy, postřehy a doporučení pro router v jednom seznamu. Tip, který opakuje důvod k pozornosti téhož monitoru (tip o CPU/RAM/disku vedle jeho metriky, tip o certifikátu), se vynechá. Každé zjištění: `key`, `source` (`status`, `certificate`, `check`, `metric`, `tip`, `agent`, `insight`, `router`), `kind`, `severity` (`critical`, `warning`, `info`), `monitorId` / `monitorName` / `monitorType`, `title`, `detail`, `action`, `since` a u doporučení pro router celá položka v `rec`. U zjištění o stavu je `detail` zpráva nejnovější kontroly, která monitor v jeho současném stavu našla od chvíle, kdy do něj vstoupil (`last_status_change`, o 120 s dřív kvůli řádku, který stav nastavil; null, když taková není), ne novějšího řádku s jiným stavem, dřívějšího období téhož stavu ani řádku vzdálené sondy (`monitor_logs.source = 'probe'`). Seřazené od kritických. Stránkované přes `limit` (1-500, výchozí 50) a `offset`; `total`, `counts` podle závažnosti, `devices` (po zařízeních: `worst` a počty, přes celý seznam), `monitorsChecked`, `muted` (položky routeru, které vlastník ztlumil), `canMute`. `monitor_id` = jedno zařízení. Zdroj, který selhal, jmenuje `sourceErrors` - seznam pak není úplný, ne čistý. Položka v něm nese `source`, `monitorId` a `error`, jeden z kódů `attention_unavailable`, `tips_unavailable`, `insights_unavailable` a `router_recommendations_unavailable`. `summary=1` vrátí jen `total`, `counts`, `devicesWithFindings`, `monitorsChecked`, `sourceErrors` a `generatedAt`, pro zvonek nebo odznak, který se ptá opakovaně; počty celé flotily se drží minutu pro každý rozsah uživatele (`cachedAt`, když přišly odtud) a smaže je ztlumení nebo archivace. Plný seznam je vždy čerstvý |
-| `action=ui_config` | veřejné | Nastavení vzhledu pro frontend (logo, názvy, akcentová barva jako `#rrggbb` nebo null) |
+| `action=findings&monitor_id=&limit=&offset=&lang=` (nebo `&summary=1`) | přiřazený monitor | Jeden seznam zjištění (C-12): důvody k pozornosti (výpadek, varování, mlčící agent, privátní cíl, certifikát, metrika nad limitem, nový agent, čekající aktualizace systému nebo restart, propojení s hostingem, na které se automatické zapnutí nemůže spolehnout, doména, které končí registrace), tipy, postřehy a doporučení pro router v jednom seznamu. Tip, který opakuje důvod k pozornosti téhož monitoru (tip o CPU/RAM/disku vedle jeho metriky, tip o certifikátu), se vynechá. Každé zjištění: `key`, `source` (`status`, `certificate`, `domain`, `check`, `metric`, `tip`, `agent`, `update`, `insight`, `router`), `kind`, `severity` (`critical`, `warning`, `info`), `monitorId` / `monitorName` / `monitorType`, `title`, `detail`, `action`, `since` a u doporučení pro router celá položka v `rec`. U zjištění o stavu je `detail` zpráva nejnovější kontroly, která monitor v jeho současném stavu našla od chvíle, kdy do něj vstoupil (`last_status_change`, o 120 s dřív kvůli řádku, který stav nastavil, null, když taková není), ne novějšího řádku s jiným stavem, dřívějšího období téhož stavu ani řádku vzdálené sondy (`monitor_logs.source = 'probe'`). Seřazené od kritických. Stránkované přes `limit` (1-500, výchozí 50) a `offset`. Vedle seznamu: `total`, `counts` podle závažnosti, `devices` (po zařízeních: `worst` a počty, přes celý seznam), `monitorsChecked`, `muted` (položky routeru, které vlastník ztlumil), `canMute`. `monitor_id` = jedno zařízení. Zdroj, který selhal, jmenuje `sourceErrors` - seznam pak není úplný, ne čistý. Položka v něm nese `source`, `monitorId` a `error`, jeden z kódů `attention_unavailable`, `tips_unavailable`, `insights_unavailable` a `router_recommendations_unavailable`. `summary=1` vrátí jen `total`, `counts`, `devicesWithFindings`, `monitorsChecked`, `sourceErrors` a `generatedAt`, pro zvonek nebo odznak, který se ptá opakovaně. Počty celé flotily se drží minutu pro každý rozsah uživatele (`cachedAt`, když přišly odtud) a smaže je ztlumení nebo archivace. Plný seznam je vždy čerstvý |
+| `action=ui_config` | veřejné | Nastavení vzhledu pro frontend (logo, názvy, akcentová barva jako `#rrggbb` nebo null) a `privacy` pro stránku `/app/privacy`: `operator`, `contact`, `policyUrl` (nebo null) a `keeps`, tedy lhůty, podle kterých cron maže osobní údaje. `privacy` je null, dokud je prázdný provozovatel nebo kontakt |
 | `action=alerts_read_state` | přihlášený | Meze přečtených upozornění (`readUpToId`) |
 | `action=convert_to_agent_check` | admin | Převede proces hlídaný agentem na samostatný monitor |
 
@@ -980,9 +1067,9 @@ LTE zálohu; to číslo je skutečné, jen to není rychlost linky.
 
 | Endpoint | Přístup | Popis |
 |---|---|---|
-| `action=get_settings` / `save_settings` | admin | Globální nastavení. Klíč s dokumentovanou výchozí hodnotou (`bk_settings_defaults()` v db.php: přepínače upozornění, lhůty, cíl SLA, ...) se čte jako ta výchozí hodnota, dokud není uložený nebo je uložený prázdný, nikdy jako `''`. Tajemství (`bk_settings_secret_keys()`: hesla, tokeny, adresy webhooků) se čte jako `••••••` a jeho poslední čtyři znaky a takto maskovaná hodnota poslaná zpět se neuloží. Přepínače (`agent_notifications_enabled`, `agent_notify_admin_only`, `daily_reminder_enabled`, `escalation_enabled`) berou přesně `'1'` nebo `'0'`: jiná hodnota, hlavně `''`, udělá z celého uložení 400, které nic nezapíše a vypíše klíče v `invalidKeys` |
+| `action=get_settings` / `save_settings` | admin | Globální nastavení. Klíč s dokumentovanou výchozí hodnotou (`bk_settings_defaults()` v db.php: přepínače upozornění, lhůty, cíl SLA, ...) se čte jako ta výchozí hodnota, dokud není uložený nebo je uložený prázdný, nikdy jako `''`. Tajemství (`bk_settings_secret_keys()`: hesla, tokeny, adresy webhooků) se čte jako `••••••` a jeho poslední čtyři znaky a takto maskovaná hodnota poslaná zpět se neuloží. Přepínače (`agent_notifications_enabled`, `agent_notify_admin_only`, `alert_grouping`, `quiet_hours_enabled`, `daily_reminder_enabled`, `escalation_enabled`) berou přesně `'1'` nebo `'0'`: jiná hodnota, hlavně `''`, udělá z celého uložení 400, které nic nezapíše a vypíše klíče v `invalidKeys`. Stejně dopadne `privacy_contact`, který není e-mail ani webová adresa, a `privacy_policy_url`, který není webová adresa. Tiché hodiny potřebují dvě různé celé hodiny od 0 do 23 |
 | `action=test_notification` | admin | POST `{channel}` (email/discord/telegram/slack): pošle jednu skutečnou testovací zprávu s uloženým nastavením, vrací `{ok, message}` |
-| `action=notification_log&monitor_id=&kind=&channel=&ok=&delivery=&from=&to=&q=&before_id=&limit=&summary=1` | admin | Co se odeslalo, komu, kterým kanálem a jestli to prošlo. Řádek vzniká i u neúspěchu - to je ta zajímavější půlka. Od chvíle, kdy protokoluje přímo `send_email()`, jsou tu všechny druhy zpráv, ne jen výstrahy: `kind` je filtruje (`alert`, `daily_reminder`, `digest`, `invitation`, …), `channel` vybírá cestu, `ok=0` jen neúspěchy, `q` je část adresy příjemce. `from`/`to` berou datum i datum s časem; holé datum v `to` znamená celý ten den a hodnota, která se nedá přečíst, je 400, ne tiše širší odpověď. Stránkuje se kurzorem - vrácený `nextCursor` se pošle jako `before_id` - protože během čtení přibývají řádky a stránkování přes offset by jeden řádek zopakovalo a jiný přeskočilo. `kinds` a `channels` v odpovědi vypisují hodnoty z CELÉHO protokolu, takže filtr nikdy nevezme možnost, která by ho zrušila. `ok` znamená jen „neodmítnuto“. Co se ví víc, říká `delivery`: `sent` = poskytovatel potvrdil, že zprávu převzal (SMTP 250 s číslem ve frontě, „Message queued“ od CallMeBotu, 2xx webhooku; doručení do telefonu či schránky to nepotvrzuje), `failed` = odmítnuto nebo nedosažitelné, `unknown` = nikdo nic nepotvrdil (PHP `mail()` vrátilo true, CallMeBot 210, vypršení po odeslání požadavku), `skipped` = tichý den denní připomínky. `error` nese důvod u `failed` i `unknown`, `providerReply` vlastní slova poskytovatele bez textu zprávy, telefonních čísel a klíčů. Řádky starší než záznam výsledku mají `deliveryRecorded: false` a odvozené `delivery`, nikdy lepší, než co tehdy prokázaly: `ok=1` u WhatsAppu nebo u e-mailu bez SMTP se čte jako `unknown`. `delivery=failed,unknown` filtruje čárkami oddělený seznam těch čtyř hodnot; cokoli jiného je 400. `summary=1` přidá `last24h` a `last7d` (`total` pokusů bez přeskočených řádků, `sent`, `unknown`, `failed` a totéž po kanálech), rovněž přes celý protokol a nikdy zúžené filtry: živí pruh „něco neodešlo" a pruh, kterému filtr dokáže výpadek rozmluvit, je horší než žádný. Každá změna stavu se ukládá jako druh `alert`, obnovení nevyjímaje, proto řádek `alert` nese i `alertTone` (`good` = obnovení, `warn` = varování, `bad` = výpadek; stejná třída jako u e-mailové výstrahy, odvozená ze `status` při čtení, takže ji mají i starší řádky; u ostatních druhů `null`). Obsah zprávy se neukládá nikdy, řádky se mažou po 180 dnech |
+| `action=notification_log&monitor_id=&kind=&channel=&ok=&delivery=&from=&to=&q=&before_id=&limit=&summary=1` | admin | Co se odeslalo, komu, kterým kanálem a jestli to prošlo. Řádek vzniká i u neúspěchu - to je ta zajímavější půlka. Od chvíle, kdy protokoluje přímo `send_email()`, jsou tu všechny druhy zpráv, ne jen výstrahy: `kind` je filtruje (`alert`, `daily_reminder`, `digest`, `invitation`, …), `channel` vybírá cestu, `ok=0` jen neúspěchy, `q` je část adresy příjemce. `from`/`to` berou datum i datum s časem. Holé datum v `to` znamená celý ten den a hodnota, která se nedá přečíst, je 400, ne tiše širší odpověď. Stránkuje se kurzorem - vrácený `nextCursor` se pošle jako `before_id` - protože během čtení přibývají řádky a stránkování přes offset by jeden řádek zopakovalo a jiný přeskočilo. `kinds` a `channels` v odpovědi vypisují hodnoty z CELÉHO protokolu, takže filtr nikdy nevezme možnost, která by ho zrušila. `ok` znamená jen „neodmítnuto“. Co se ví víc, říká `delivery`: `sent` = poskytovatel potvrdil, že zprávu převzal (SMTP 250 s číslem ve frontě, „Message queued“ od CallMeBotu, 2xx webhooku, doručení do telefonu či schránky tím potvrzené není), `failed` = odmítnuto nebo nedosažitelné, `unknown` = nikdo nic nepotvrdil (PHP `mail()` vrátilo true, CallMeBot 210, vypršení po odeslání požadavku), `skipped` = tichý den denní připomínky. `error` nese důvod u `failed` i `unknown`, `providerReply` vlastní slova poskytovatele bez textu zprávy, telefonních čísel a klíčů. Řádky starší než záznam výsledku mají `deliveryRecorded: false` a odvozené `delivery`, nikdy lepší, než co tehdy prokázaly: `ok=1` u WhatsAppu nebo u e-mailu bez SMTP se čte jako `unknown`. `delivery=failed,unknown` filtruje čárkami oddělený seznam těch čtyř hodnot, cokoli jiného je 400. `summary=1` přidá `last24h` a `last7d` (`total` pokusů bez přeskočených řádků, `sent`, `unknown`, `failed` a totéž po kanálech), rovněž přes celý protokol a nikdy zúžené filtry: živí pruh „něco neodešlo" a pruh, kterému filtr dokáže výpadek rozmluvit, je horší než žádný. Přidá i `held`, co drží tiché hodiny: `count` upozornění, `monitors`, kterých se týkají, a `untilIso`, nebo `null`, když nic nečeká. `untilIso` je `null`, když tiché hodiny skončily a pošle to další běh cronu. Jedna zpráva o více monitorech je jeden řádek: `monitorId` má null, `monitors` je vyjmenuje (`id`, `name`) a `monitor_id=` ji najde u každého z nich. Každá změna stavu se ukládá jako druh `alert`, obnovení nevyjímaje, proto řádek `alert` nese i `alertTone` (`good` = obnovení, `warn` = varování, `bad` = výpadek, u ostatních druhů `null`). Je to stejná třída jako u e-mailové výstrahy, odvozená ze `status` při čtení, takže ji mají i starší řádky. Obsah zprávy se neukládá nikdy, řádky se mažou po 180 dnech |
 | `action=site_health` | admin | Chyby webu samotného, které žádná datová cesta nehlásí - pro varování na přehledu. `configOutput` je `null`, nebo co config.php vypsal při načtení: `bytes`, `where` (`before_open_tag` = text nebo BOM před `<?php`, `after_close_tag` = text za posledním `?>` nad rámec jednoho konce řádku, který PHP spolkne, `inside` = echo nebo zobrazené hlášení PHP) a `excerpt` (prvních 16 bajtů jako tisknutelné ASCII, řídicí bajty escapované, co vypadá jako heslo nebo token, zamaskované). db.php takové bajty ze všech odpovědí vynechává, takže API dál vrací čistý JSON, i když je soubor špatně; `health.php` po celou tu dobu neprojde kontrolou `config.php output`. `selfCheck` je `null` před prvním během cronu, jinak poslední kontrola vlastního veřejného API webu: každé 4 minuty (dokud selhává nebo se zotavuje, v každém běhu) cron přečte přes HTTP `action=public_status` z původu nastavení `site_url` plus `/status/api.php`, stejně jako /app, a chce 200 s JSON objektem s klíči `status`, `totalMonitors`, `downMonitors`, `uptimePercent`, `lastUpdated` a `nodes`; kontrolou neprojde ani výstup config.php (`configOutput` výše), protože do API už neproleze. Nese `state` (`ok`, `failed`, `recovering` po prvním úspěchu, který následuje po ohlášeném selhání, nebo `unconfigured`, když `site_url` chybí), `url`, `checkedAt`, `failures` za sebou, `since`, `reason` (například `2 bytes before the JSON: "Ah"`), `lastOkAt`, `alertAttemptAt` a `alertResult` (`sent`, `unknown`, `failed`, `no_channel`, nebo `null`, dokud první selhání čeká na druhé). Druhé selhání za sebou se jednou ohlásí všem administrátorům e-mailem a WhatsAppem a do sdílených kanálů Discord, Slack, Telegram a Pushover (druh `admin_notice`, stav `self_check_failed`, každý pokus v protokolu odchozích zpráv s vlastním výsledkem); upozornění, které žádný kanál nepřevzal, se zkusí znovu za hodinu, a obnova (`self_check_restored`) se ohlásí jen po ohlášeném selhání, až kontrola projde dvakrát za sebou. Trvalé HTTP 403 obvykle znamená, že ochrana proti botům na proxy blokuje vlastní adresu hostingu |
 | `action=notification_health` | admin | Kterým kanálem a komu přestaly zprávy docházet - pro varování na přehledu a na stránce odchozích zpráv. Čte posledních 7 dní řádků `alert`, `daily_reminder`, `digest`, `admin_notice` a `escalation` (bez přeskočených, nanejvýš nejnovějších 5000; `truncated` řekne, že se narazilo na strop). Pro každý kanál a příjemce rozhoduje poslední pokus: `failed` nebo `unknown` je problém, a stejně tak přijetí WhatsAppem, v jehož odpovědi stojí „0 messages left“ (kvóta je vyčerpaná). Pozdější potvrzené odeslání ho ruší. `problems[]` nese `channel`, zamaskovaného `recipient` (`•••` a poslední tři číslice čísla, první písmeno a doménu adresy; u webhooku `null`), `username` účtu, pokud adresa nějakému patří, `state`, `sinceIso` (první pokus po posledním potvrzeném), `lastAtIso`, `count`, `lastReason`, `lastSentAtIso` (`null` = v okně nic potvrzeno) a `legacy` (odvozeno z řádků bez uložené odpovědi poskytovatele). Chyba databáze je 500, nikdy prázdný seznam |
 | `action=interface_traffic_daily&monitor_id=&days=` | přiřazený monitor | Provoz po dnech a rozhraních, seřazený od nejvytíženějšího. Chybějící den = ten den se nehlásilo, ne nulový provoz. Den nad rychlostí linky rozhraní × 24 h (z `lan_ports`, jinak 10 Gbit/s) je artefakt počítadla: ta hodnota je `null` a `rejected` ji jmenuje (`rx`, `tx`). První čtení rozhraní je jeho základ a bajty přes mezeru přes půlnoc se nepřipíšou žádnému dni |
@@ -992,17 +1079,31 @@ LTE zálohu; to číslo je skutečné, jen to není rychlost linky.
 | `action=redetect_location` | admin | Vynutí nový dotaz na geolokaci serveru a uloží ji do `ip_loc_local` |
 | `action=router_recommendation_mute` | admin | POST `{monitor_id, key, muted, reason?}`: ztlumí jedno doporučení routeru (nebo ztlumení vezme zpět). Závažnost se vyhodnotí na serveru, nikdy se nebere z těla požadavku – ztlumení tak umlčí nález v dnešní podobě, ne jeho horší verzi. Neznámé id pravidla je 400, archivovaný monitor se odmítne a každá změna zapíše řádek do `audit_log` |
 | `action=wan_settings_save` | admin | POST `{monitor_id, plan_down_mbit?, plan_up_mbit?, plan_ok_pct?}`: tarif routeru. `null` nebo prázdný řetězec hodnotu smaže; číslo mimo 1-100000 (30-100 u procent) je 400 a nikdy se neořízne, protože oříznutý tarif je tarif, který majitel nezadal. Chybějící klíč `probe_enabled` nechá uložený souhlas být |
+| `action=hosting_link&asset_id=` | admin | Propojení zařízení s ovládacím panelem jeho hostingu (SolusVM 1): `{"link": null}`, nebo `link` s klíči `panel` (schéma, jméno a port jeho adresy), `state` (`online`, `offline` nebo `disabled`, `null`, když ho poslední dotaz nepřinesl nebo se nikdo neptal), `error` (proč ho nepřinesl: `unreachable`, `certificate`, `http`, `not_solusvm`, `refused` nebo `unexpected`), `detail` (slovy panelu nebo curlu), `checkedAt`, `autoStart` (cron smí server zapnout), `people` (účty s rolí `user`, které vidí některý monitor zařízení: `id`, `name` a `mayStart`) a `starts`, poslední tři příkazy k zapnutí za 30 dní od nejnovějšího: `at`, `by` (`cron`, `admin` nebo `user`), `user` (jméno takového uživatele, `null` u ostatních a po smazání účtu), `error` (proč neprošel, `null`, když ho panel přijal), `detail` a `backAt` (kdy se server zase ozval, do té doby `null`). Žádná odpověď nenese klíč ani hash. Neznámé zařízení je 404, tady i u šesti následujících |
+| `action=hosting_link_save` | admin | POST `{asset_id, panel, key?, hash?}`: uloží propojení, s heslem z posledních deseti minut. Bere se jen `https`. Chybějící `key` nebo `hash` nechá uloženou hodnotu, ale jen dokud adresa panelu zůstává stejná. Chybné pole je 400 s jeho jménem v `invalidKeys`. Nový klíč zapomene stav, který přinesl ten starý |
+| `action=hosting_link_test` | admin | POST `{asset_id}`: zeptá se panelu na stav serveru, uloží, co řekl, a vrátí propojení. Certifikát se ověřuje a přesměrování se nenásleduje, protože stejný klíč umí server i vypnout. To se odsud nikdy neposílá, ani restart. Zařízení bez propojení je 404, tady i u všech tří akcí se zapínáním |
+| `action=hosting_link_delete` | admin | POST `{asset_id}`: zapomene propojení i s klíčem a s tím, kdo další směl server zapnout |
+| `action=hosting_start` | admin | POST `{asset_id}`: zeptá se panelu na stav, a když je `offline`, pošle příkaz k zapnutí serveru. Každý jiný stav se jen uloží a vrátí. Druhý příkaz do minuty je 409 |
+| `action=hosting_auto_start` | admin | POST `{asset_id, enabled}`: dovolí cronu server zapnout, nebo mu to zakáže. Povolení chce heslo z posledních deseti minut a propojení, které už přineslo stav, jinak je 409. Cron se panelu zeptá, jakmile některý monitor zařízení selže nebo jeho agent zmlkne. Příkaz pošle, když panel pět minut říká `offline` a na zařízení se šest minut nic neozvalo. Zkusí to nejvýš třikrát za 24 hodin, vždy po čtvrthodině. Zařízení v údržbě, server zablokovaný poskytovatelem a server, který pořád odpovídá, nechá být. Každý pokus je v historii. Správci dostanou zprávu o prvním, o návratu a o tom, že pokusy došly, a jednou za výpadek i to, proč se nic neděje |
+| `action=hosting_start_allow` | admin | POST `{asset_id, user_id, allowed}`: dovolí uživateli server zapnout, nebo mu to zakáže. Povolení chce heslo z posledních deseti minut, propojení, které už přineslo stav, jinak je 409, a účet z `people`, jinak je 404. Právo skončí natrvalo, jakmile účet nevidí žádný monitor zařízení nebo se stane správcem |
+| `action=server_power&asset_id=` | uživatel s právem z `hosting_start_allow` | Server zařízení, jak ho takový uživatel vidí, v klíči `link`: `next` říká, jak by teď příkaz dopadl: `start` (odešel by k panelu), `wait` (předchozí odešel před méně než čtvrthodinou), `gave_up` (uživatelé poslali za 24 hodin tři), `answers` (něco se na zařízení ozvalo v posledních dvou minutách), `fine` (monitoring tam nic nepostrádá) nebo `maintenance`. `nextAt` je čas, kdy `wait` nebo `gave_up` skončí. `state` a `error` je to, co panel řekl od chvíle, kdy se zařízení ozvalo naposledy a kdy panel přijal poslední příkaz, `null`, když se od té doby nikdo neptal. V `error` je vždycky jen `unavailable` a `checkedAt` je čas odpovědi. `starts` jsou poslední tři příkazy: `at`, `by` (`you`, `user`, `admin` nebo `cron`), `error` a `backAt`. Všichni ostatní dostanou stejné 404 jako u neznámého zařízení, i správce, který má `hosting_link` |
+| `action=server_power_on` | uživatel s právem z `hosting_start_allow` | POST `{asset_id}`: udělá totéž co `hosting_start` a odpoví jako `server_power`. Když je `next` cokoliv jiného než `start`, je to 409 a panelu se nikdo neptá. Jiná odpověď než `offline` platí minutu, takže se panelu nikdo neptá častěji. Příkaz je v historii zařízení beze jména, v auditu se jménem a správci dostanou zprávu. Vypnout server odsud nemůže nikdo |
+| `action=service_restart&monitor_id=` | admin | Služby, které server monitoru dovolí restartovat, tedy názvy z `RESTART_SERVICES` v jeho `agent.cfg`: `agent` (`monitorId`, `name` a `seenAt` monitoru zařízení, jehož agent je nabízí, `null`, když to není žádný), `services` (`name` a `state`: slovy systemd `active`, `reloading`, `inactive`, `failed`, `activating` nebo `deactivating`, `masked` nebo `missing` u služby, kterou nejde spustit, `null`, když to agent nezjistí), `rule` (služba, která se restartuje sama, když je tenhle monitor dole, `null` pro žádnou) a `restarts`, poslední tři za 30 dní od nejnovějšího: `service`, `automatic` (`false` u restartu od správce), `at`, `stage` (`waiting` čeká na další hlášení agenta, `running`, `done`, `failed`, nebo `silent`, když si pro něj agent nepřišel nebo neodpověděl) a `message`, slova agenta. Neznámý monitor je 404, tady i u obou následujících |
+| `action=service_restart_now` | admin | POST `{monitor_id, service}`: zařadí restart, který agent dostane v odpovědi na své další hlášení. Služba, kterou server nenabízí, je 400. Agent, který jedenáct minut mlčí, je 409 a restart téže služby, který ještě neskončil, taky |
+| `action=service_restart_rule` | admin | POST `{monitor_id, service}`: nastaví službu, která se restartuje sama, když je tenhle monitor dole, s heslem z posledních deseti minut. Prázdná `service` to vypne. Restart odejde v odpovědi na hlášení, podle kterého je služba `inactive` nebo `failed`, jakmile je monitor dvě minuty dole a stroj běží aspoň pět. Zkusí se nejvýš třikrát za 24 hodin, vždy po čtvrthodině, a nikdy, když je některý monitor zařízení v údržbě. Správci dostanou zprávu, jak každý pokus dopadl, a jednou za výpadek i to, že další už nebude |
+| `action=domains` | přiřazený monitor | Registrovaná jména webů a den, kdy která registrace končí. Cron se registru každé z nich ptá jednou denně, jedné za běh: přes RDAP na adrese ze seznamu IANA, a když v něm její koncovka není, přes WHOIS, pokud tam registr den říká (`.sk`, `.io`, `.it`). Kde ho neříká nebo jméno nezná, ptá se ještě DNS, jestli tam doména je. `alertDays` je nastavení `domain_alert_days`: tolik dní předem dostanou správci první zprávu, 0 = žádnou. `domains` začíná těmi, které registr ruší nebo které zmizely, a pak tou, která končí nejdřív. Každá má `name` (`example.cz` z `https://www.example.cz/shop`), `monitorIds` (její weby, které tenhle účet vidí), `state` (`off`, když ji nikdo nehlídá, `unknown` bez data, `ok`, `ending` ve lhůtě a po tom dni `ended`, `expired`, když ho registr potvrdil, `renewing`, když ji registr sám prodloužil a firma, přes kterou je koupená, to ještě může vzít zpátky, a kterýkoli den `deleted`, když ji registr ruší nebo už ji nemá, nebo `gone`, když doména, u které registr den neříká, zmizela z DNS a žádný její web neběží), `endsOn` (den, `null` = neví se), `daysLeft` (po konci pod nulou), `watched`, `yearly` (`.eu`: registr den nezveřejňuje a registraci každý rok sám prodlouží, takže se zadaný den po konci posune o rok, dokud je doména v DNS) a `registry`, jak dopadla poslední otázka: `ok`, `renewing`, `deleted`, `not_found`, `no_date`, `no_answer` (zeptá se znovu za hodinu), `no_service`, když se není koho zeptat (`.eu`, `.de`, `.at`), `gone` jako ve `state`, `null` = ještě se neptal. Na nehlídanou doménu se nikdo neptá. Web na IP adrese, na místním jméně nebo na jméně sdílené služby (`pages.dev`, `github.io`) žádnou nemá |
+| `action=domain_save` | admin | POST `{name, endsOn, watched}`: uloží den, kdy registrace končí, a jestli na konec upozornit. Prázdné `endsOn` den zapomene a bez `endsOn` zůstane, jaký je. Nahradí ho den, který příště řekne registr, jen u registrace, kterou registr sám prodloužil, platí dál pozdější den, který někdo zadal. Odpověď je stejná jako u `action=domains`. Jméno, na kterém žádný web není, je 404. Co není datum, už uplynulo nebo je dál než jedenáct let, je 400. Zprávy odcházejí od hodiny denní připomínky, až jsou registry obvolané: ve lhůtě, dva týdny, týden a den předem, jednou po konci a jednou, když je `deleted` nebo `gone` |
 | `action=presets` / `save_preset` / `delete_preset` | veřejné čtení, admin zápis | Profily metrik; monitoru ho přiřadí `save_monitor` (`preset_id`) |
-| `action=status_pages` / `save_status_page` / `delete_status_page` | seznam veřejný, skryté stránky a zápis admin | Veřejné status stránky |
-| `action=status_page&slug=` | veřejná, skrytá stránka admin | Jedna status stránka podle slugu pro veřejnou stránku: `title`, `description`, `monitorIds` (prázdné = všechny veřejné monitory) a `displayOptions` s doplněnými výchozími hodnotami. Skrytá stránka vrací každému kromě administrátora 404, stejně jako stránka, která neexistuje, takže slugy nejde zkoušet. Chybějící `slug` je 400; selhané čtení je `500 {"error": "status_page_unavailable"}`, nikdy 404 |
+| `action=status_pages` / `save_status_page` / `delete_status_page` | seznam veřejný, skryté stránky a zápis admin | Veřejné stavové stránky |
+| `action=status_page&slug=` | veřejná, skrytá stránka admin | Jedna stavová stránka podle slugu pro veřejnou stránku: `title`, `description`, `monitorIds` (prázdné = všechny veřejné monitory) a `displayOptions` s doplněnými výchozími hodnotami. Skrytá stránka vrací každému kromě administrátora 404, stejně jako stránka, která neexistuje, takže slugy nejde zkoušet. Chybějící `slug` je 400 a selhané čtení `500 {"error": "status_page_unavailable"}`, nikdy 404 |
 | `action=dashboard_layout` | přihlášený | Pořadí a viditelnost dlaždic |
 | `action=users` | admin | Seznam uživatelů, každý účet se svými `monitorIds` |
 | `action=export_config` | admin | Export konfigurace bez tajemství, která stránka nastavení maskuje (viz níže) |
 | `action=generate_metrics_token` | admin | Token pro Prometheus exporter |
-| `action=upload_logo` | admin | Logo status stránky |
+| `action=upload_logo` | admin | Logo stavové stránky |
 | `action=send_digest&period=` | admin | Ruční odeslání souhrnu |
 | `action=digest_preview&period=` | admin | Týdenní (`period=weekly`) nebo měsíční (`period=monthly`) souhrn jako `text/html`, přesně ta stránka, kterou nese e-mail, v e-mailovém jazyce prohlížejícího admina (jinak v globálním). Nic se neodešle a snímek, se kterým příští ostrý souhrn srovnává trendy, zůstane, jak byl. Jiné `period`, i chybějící, je 400, ne týdenní souhrn. Aplikace otevírá tento náhled; dvojník v admin.php odešel se starou administrací (D1) |
-| `action=trigger_remote_action` | admin | Akce na routeru (jen povolené) |
+| `action=trigger_remote_action` | admin | Akce na routeru (jen povolené). Čeká na další hlášení agenta, a když čeká čtvrt hodiny, selže a už se nepošle |
 | `action=discovered_services` / `import_discovered_service` | admin | Service Discovery |
 | `action=get_subscriptions` / `save_subscriptions` | přihlášený | Odběr upozornění, jen pro monitory, které účet vidí; hodnoty jsou ty, podle kterých upozornění opravdu chodí (admin bez řádku se řídí přepínači monitoru a profilu). Uložení nahradí všechny řádky účtu: monitor, který v seznamu chybí, o svůj řádek přijde (admin se pak řídí těmi přepínači, `user` o něm upozornění nedostává). Každý řádek může nést `shown`, hodnoty, které formulář načetl, a změní se jen kanály, které se od nich liší; bez `shown` se za zobrazené berou uložené hodnoty, s 0 za NULL i za chybějící řádek (tak je ukazovali klienti před `shown`). Nedotčený kanál si drží uloženou hodnotu (adminovi zůstane NULL a řídí se těmi přepínači). Změněný kanál admina, který se rovná tomu, co dají ty přepínače, se uloží jako NULL, takže se jimi řídí dál. Řádek, který znamená totéž co žádný, se neuchová |
 | `action=public_subscribe` / `public_subscribe_confirm` / `public_unsubscribe` | veřejné | E-mailový odběr pro návštěvníky bez účtu: double opt-in (nic se neposílá, dokud majitel nepotvrdí), IP rate limit na přihlášení, neutrální odpovědi (žádná enumerace), odhlášení jedním klikem v každém e-mailu |
@@ -1022,6 +1123,8 @@ bez hodnot, které stránka nastavení maskuje; provozní řádky (cache, rozlo�
 jednotlivých uživatelů, místa uzlů, `schema_version`) nastavení nejsou a do
 zálohy nepatří. Ani klíč cronu v ní není, i když ho stránka nastavení ukazuje
 celý: autorizuje `node_api.php`, `cron.php?key=` a registraci agentů (viz níže).
+`domains` nese dny, které někdo zadal ručně, a domény, které nikdo nehlídá.
+Ostatní dny se zjistí znovu z registrů.
 
 Seznam klíčů nastavení žije na jediném místě (`bk_settings_keys()` v `db.php`)
 a `run_settings_parity_lint.php` hlídá, že se UI neptá na klíč, o kterém server
@@ -1048,7 +1151,27 @@ pole má strop 8 KB a najednou přibude nejvýš 64 nových klíčů.
 Odděleným lehkým POSTem chodí `action_result` - potvrzení provedené Remote
 Action. Nemá telemetrická pole, proto se zpracovává dřív než jejich validace.
 Jeho `status` je `executed` nebo `failed`, cokoli jiného se uloží jako
-`failed`. Agenti ho do plného hlášení nedávají a server ho tam nečte.
+`failed`. Platí první odpověď na akci, která odešla, a jen ta. Agenti ho do
+plného hlášení nedávají a server ho tam nečte.
+
+`restart_services` (`agent.sh`, `agent.py`) je to, co server dovolí
+z dashboardu restartovat: nejvýš deset služeb, každá se svým `name` a `state`,
+nebo `null`, když `RESTART_SERVICES` v `agent.cfg` žádnou nejmenuje nebo agent
+akce nebere. Nic jiného dashboard nenabídne a agent každý jiný název odmítne.
+
+**Na co hlášení upozorní samo** (`agent_alerts.php`), když to dovolí přepínač
+`agent_notifications_enabled`. Do historie se událost zapíše vždycky:
+
+| Stav | Z čeho | Kdy |
+|---|---|---|
+| `server_rebooted` | `uptime` | Stroj nastartoval až po předchozím hlášení. Jen do historie jde plánovaný restart (odstávka, `reboot_required` v předchozím hlášení), restart při výpadku zařízení, o kterém už přišla zpráva, a šest hodin po posledním takovém upozornění každý další |
+| `oom_kill` | `oom_kills` | Jádro ukončilo proces pro nedostatek paměti, jednou za 24 hodin. Nikdy u kontejneru (`virtualization`), ten vidí počet za celého hostitele. To je událost `oom_kill_host` |
+| `storage_failing`, `storage_recovered` | `smart` | Vlastním testem neprošel disk, o kterém se to ještě neřeklo, a všechny zase prošly |
+| `ups_on_battery`, `ups_power_back` | `ups_status` | `OB` dvě minuty, s `LB` hned, a `OL` dvě minuty. `agent.ps1` je vynechaný, záložní zdroj od baterie notebooku nerozezná |
+| `service_failed`, `service_restored` | `restart_services` | Uvedená služba je dvě minuty `failed`. Služba, kterou restartuje monitor (`restart_service`), má čtvrt hodiny na to, aby si jí všiml on, a dokud je dole, nic se neříká |
+
+U routeru jde restart a nedostatek paměti jen do historie. Dokud je v odstávce
+monitor, pod kterým agent hlásí, nic se neříká, a co je po ní pořád špatně, to ano.
 
 **Životní signál po odmítnutém hlášení** (agent 0.1.15): když server hlášení
 odmítne celé (400, 413 nebo 422), agent za ním pošle
@@ -1076,13 +1199,22 @@ je 403.
 
 **Odpověď je cesta zpět k agentovi, ne jen potvrzení.**
 
-- Čeká-li na monitor Remote Action (Remote Actions zapnuté a akce mezi
-  povolenými), nese odpověď `pending_action`: `action_id`, `action`,
+- Čeká-li na monitor vzdálená akce (vzdálené akce zapnuté a akce mezi
+  povolenými, nebo restart služby na serveru, jehož hlášení nese
+  `restart_services`), nese odpověď `pending_action`: `action_id`, `action`,
   `timestamp`, `nonce` a `signature`, tedy HMAC-SHA256 řetězce
   `action=…|ts=…|nonce=…` s klíčem `agent_key` monitoru. Agent jedná jen
   podle platného podpisu. `service_name` jde mimo podepsaný řetězec, protože
   nasazení agenti podepisují právě ta tři pole. Jedna akce na odpověď, při
   odeslání označená `sent`, takže se nikdy nepodepíše a nepošle dvakrát.
+- Router se zapnutým `restart_wan` dostane `restart_wan`, o který nikdo
+  nežádal, když je jeho WAN pět minut ztracená (`wan_lost`), router běží
+  aspoň pět minut a port WAN má linku. Hlášení musí navíc říkat, že provoz
+  jde jinudy: `wan_up` je `false`, nebo `mwan3_active_gw` jmenuje jiné
+  rozhraní než `wan`. Neúspěšný ping nestačí, protože kde poskytovatel pingy
+  zahazuje, chodí hlášení dál právě po té WAN. Zkusí se to nejvýš třikrát za
+  24 hodin, vždy po čtvrthodině, a nikdy, když je některý monitor zařízení
+  v údržbě.
 - Hlášení se `speedtests[]` (agent 0.1.7, z jednoho hlášení nejvýš 50)
   dostane `speedtests_acked`: časovou značku nejnovější uložené položky
   (i znovu poslané) starší než každá položka, jejíž uložení selhalo. Agent
@@ -1228,7 +1360,8 @@ postranního kanálu); s prázdným `cron_key` je každé volání 403.
 
 Uzel si stáhne seznam monitorů ke kontrole a pošle zpátky výsledky se svou
 `location`, která se u řádku uloží jako `checked_from`. Právě tahle hodnota
-plní `action=regions`.
+plní `action=regions`. `post_results` přijímá jen POST, na cokoli jiného
+odpoví 405.
 
 Poslaný výsledek jen přidá řádek do `monitor_logs`, se `source = 'probe'`
 (nastaví ho server, z poslaných dat se nikdy nebere). Stav monitoru,
@@ -1286,8 +1419,8 @@ dřív, i řádek sondy z té doby, dokud ho 30denní logy nesmažou.
 | `metrics.php?token=…` | Prometheus text 0.0.4 | token | Scrapování externím Prometheem; bez nastaveného tokenu je vypnutý. Token lze poslat i hlavičkou `Authorization: Bearer` |
 | `badge.php?id=&type=` | 302 | veřejné | Zastaralý alias - přesměruje na `action=badge` (staré README embedy fungují dál) |
 | `widget.php?id=` | 302 | veřejné | Zastaralý alias - přesměruje na `action=badge&type=uptime`, tedy na dostupnost za 30 dní, kterou jeho HTML karta nesla jako hlavní číslo. Iframe karty se na cizím webu nikdy neukázal (`X-Frame-Options: SAMEORIGIN`); `<img>` odznaku ano |
-| `health.php` | JSON | admin nebo CLI | Kontrola úplnosti schématu databáze a toho, že config.php nic nevypisuje. `Schema tables` a `Schema columns` jmenují každou tabulku a sloupec ze schema.sql, které databázi chybí (denní samotest cronu zapíše do logu týž seznam); bez čitelného schema.sql neprojde ani jedna. `schema_version` neprojde, dokud uložená verze není ta, kterou čeká db.php: krok migrace skutečně selhal (kontrola ho jmenuje a db.php seznam spustí znovu 10 minut po každém neúspěšném běhu), chybí migrations.php, nebo je nahrání v půlce |
-| `cron.php[?key=…]` | text | CLI nebo `cron_key` | Sběr dat; z webu jen s klíčem |
+| `health.php` | JSON | admin nebo CLI | Kontrola úplnosti schématu databáze, toho, že config.php nic nevypisuje, a toho, že je nastavený `cron_key`. `Schema tables` a `Schema columns` jmenují každou tabulku a sloupec ze schema.sql, které databázi chybí (denní samotest cronu zapíše do logu týž seznam). Bez čitelného schema.sql neprojde ani jedna. `schema_version` neprojde, dokud uložená verze není ta, kterou čeká db.php: krok migrace skutečně selhal (kontrola ho jmenuje a db.php seznam spustí znovu 10 minut po každém neúspěšném běhu), chybí migrations.php, nebo je nahrání v půlce |
+| `cron.php[?key=…]` | text | CLI nebo `cron_key` | Sběr dat, z webu jen s klíčem. Instalace, která klíč nemá, pustí volání z webu až 45 s po začátku minulého běhu (dřívější dostane 200 a neudělá nic) a `health.php` neprojde kontrolou `Cron key` |
 | `api.php?action=portal_status` | JSON | veřejné | Servery herního portálu: `teamspeak`, `minecraft` a `discord`, každý se `status` (`up` / `down` / `warning` / `maintenance`; `unknown`, když sběr dat stojí; `null`, když hru nepokrývá žádný veřejný monitor), `online` (`up` nebo `warning`, zhoršený server pořád odpovídá), `checkedAt` a `name`, k tomu `clients_online` / `clients_max`, `players_online` / `players_max` / `version` nebo `online_count` / `total_count`. Jeden monitor na hru: první podle id přesně toho typu na veřejné stránce. Počet přijde jen u serveru online a je `null`, když ho nikdo nezměřil; `total_count` je vždy `null` (widget Discordu celkový počet členů nemá). `api.php` bez akce odpovídá stejně s hlavičkou `Deprecation: @1793750400` (4. 11. 2026) a skončí chybou 400 jako každá neznámá akce, až portál bude volat `portal_status`. Selhání je `500 {"error": "overview_unavailable"}` |
 
 ---

@@ -323,9 +323,6 @@
   .pill-partial {
     --pill: var(--warning);
   }
-  .pill-planned {
-    --pill: var(--info);
-  }
 
   .section {
     padding-block: var(--space-section);
@@ -475,6 +472,14 @@
 
   .btn:active {
     transform: translateY(0);
+  }
+
+  /* On a touch screen everything pressed on its own is a finger high. The
+     components do the same for their own links and buttons. */
+  @media (pointer: coarse) {
+    .btn {
+      min-height: 44px;
+    }
   }
 
   /* --- Odznaky --------------------------------------------------------- */
@@ -650,6 +655,16 @@
   .copy-code-btn[data-state='failed'] {
     color: #f87171;
     border-color: #f87171;
+  }
+
+  /* The strip above the code has no room for a taller button, so only the
+     area that takes the touch grows. */
+  @media (pointer: coarse) {
+    .copy-code-btn::after {
+      content: '';
+      position: absolute;
+      inset: -0.55rem;
+    }
   }
 }
 

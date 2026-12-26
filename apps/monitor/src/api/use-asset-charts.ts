@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useLanguage } from '@/context/language-context';
+import { everyWhileVisible } from '@/lib/every-while-visible';
 import { httpMetricsSource } from './http-source';
 import { uiText } from './ui-text';
 import type { ChartData, PublicStatus, TimeRange, PublicStatusScope } from './types';
@@ -95,10 +96,17 @@ export function usePublicStatus(refreshMs?: number, scope: PublicStatusScope = '
         active = false;
       };
     }
-    const id = window.setInterval(load, refreshMs);
+    // The public page counts the outages in its title, for a tab in the background too.
+    let stop: () => void;
+    if (scope === 'public') {
+      const id = window.setInterval(load, refreshMs);
+      stop = () => window.clearInterval(id);
+    } else {
+      stop = everyWhileVisible(load, refreshMs);
+    }
     return () => {
       active = false;
-      window.clearInterval(id);
+      stop();
     };
   }, [refreshMs, scope, attempt]);
 

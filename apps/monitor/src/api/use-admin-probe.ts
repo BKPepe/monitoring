@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { everyWhileVisible } from '@/lib/every-while-visible';
 
 /** Why a diagnostic request gave no usable answer. */
 export type ProbeFailure =
@@ -59,10 +60,10 @@ export function useAdminProbe<T>(
       settle(accept(data) ? { state: 'ok', data } : { state: 'failed', failure: { kind: 'shape' } });
     };
     void load();
-    const id = window.setInterval(() => void load(), intervalMs);
+    const stop = everyWhileVisible(() => void load(), intervalMs);
     return () => {
       active = false;
-      window.clearInterval(id);
+      stop();
     };
   }, [url, enabled, accept, intervalMs]);
 

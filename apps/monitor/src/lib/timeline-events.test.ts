@@ -76,6 +76,49 @@ describe('public address events', () => {
   });
 });
 
+describe('events of the hosting panel', () => {
+  const HOSTING = { server_start: 'info', server_start_failed: 'warning', server_back: 'up', server_online: 'info' };
+
+  it('reads every one of them, with a cs/en pair in the dictionary and its tone', () => {
+    const dictionary = readFileSync(join(__dirname, '../context/language-context.tsx'), 'utf8');
+    for (const [type, tone] of Object.entries(HOSTING)) {
+      expect(timelineTitle(type, t), type).not.toBe(type);
+      expect(dictionary.includes(`'asset.tl_${type}':`), type).toBe(true);
+      expect(timelineSeverity(type), type).toBe(tone);
+    }
+  });
+});
+
+describe('what a machine says of itself, and its disks', () => {
+  const TONES: Record<string, 'down' | 'warning' | 'up' | 'info'> = {
+    server_rebooted: 'info',
+    oom_kill_host: 'info',
+    service_failed: 'down',
+    service_restored: 'up',
+    ups_on_battery: 'warning',
+    ups_power_back: 'up',
+    disk_smart_failed: 'down',
+    disk_smart_ok: 'up',
+    disk_errors_growing: 'warning',
+    disk_wear_high: 'warning',
+    disk_emmc_eol: 'down',
+    disk_temp_critical: 'warning',
+    disk_temp_normal: 'up',
+    disk_replaced: 'info',
+    fs_full: 'warning',
+    fs_freed: 'up',
+  };
+
+  it('has words in both languages and a tone for each', () => {
+    const dictionary = readFileSync(join(__dirname, '../context/language-context.tsx'), 'utf8');
+    for (const [type, tone] of Object.entries(TONES)) {
+      expect(timelineTitle(type, t), type).not.toBe(type);
+      expect(dictionary.includes(`'asset.tl_${type}':`), type).toBe(true);
+      expect(timelineSeverity(type), type).toBe(tone);
+    }
+  });
+});
+
 describe('timelineSeverity', () => {
   it('tones the four notifying failures as warnings', () => {
     // Alert sheet 2.2: their colour class is warn, not down - the monitor

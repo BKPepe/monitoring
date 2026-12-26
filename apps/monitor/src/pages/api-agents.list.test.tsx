@@ -56,7 +56,7 @@ describe('API a agenti: seznam agentů', () => {
     expect(screen.queryByText(/Žádní registrovaní agenti/)).toBeNull();
   });
 
-  it('„Aktuální verze“ jen tehdy, když je s čím porovnat', async () => {
+  it('„aktuální verze“ jen tehdy, když je s čím porovnat', async () => {
     show(() =>
       json({
         monitors: [
@@ -70,9 +70,42 @@ describe('API a agenti: seznam agentů', () => {
         ],
       })
     );
-    expect(await screen.findByText(/v0\.1\.13 \(Aktuální verze\)/)).toBeTruthy();
-    expect(screen.getByText(/v0\.1\.12 \(Neaktuální/)).toBeTruthy();
+    expect(await screen.findByText(/v0\.1\.13 \(aktuální verze\)/)).toBeTruthy();
+    expect(screen.getByText(/v0\.1\.12 \(neaktuální/)).toBeTruthy();
     expect(screen.getByText('v0.1.11')).toBeTruthy();
+  });
+
+  it('vypnutá samočinná aktualizace agenta je volba, ne chyba', async () => {
+    show(() =>
+      json({
+        monitors: [
+          monitor(1, 'Router', 'openwrt', {
+            details: { agent_version: '0.1.15', auto_update: 0 },
+            agentLatestVersion: '0.1.15',
+          }),
+        ],
+      })
+    );
+    expect(await screen.findByText('Všichni agenti aktuální')).toBeTruthy();
+    expect(screen.getByText('Auto-updates: Vypnuto')).toBeTruthy();
+  });
+
+  it('starý agent: kdo se aktualizuje sám, a komu se nová verze stahuje ručně', async () => {
+    const old = (id: number, name: string, auto: unknown) =>
+      monitor(id, name, 'openwrt', {
+        details: { agent_version: '0.1.12', auto_update: auto },
+        agentLatestVersion: '0.1.15',
+        agentUpdateAvailable: '0.1.15',
+      });
+    show(() => json({ monitors: [old(1, 'Sám', 1), old(2, 'Ručně', 0), old(3, 'Neví se', undefined)] }));
+    const text = async (name: string) =>
+      (await screen.findByText(name)).closest('.bg-inset')?.textContent ?? `karta ${name} chybí`;
+    expect(await text('Sám')).toContain('Agent se má aktualizovat sám.');
+    expect(await text('Sám')).not.toContain('Novou verzi stáhněte ručně.');
+    for (const name of ['Ručně', 'Neví se']) {
+      expect(await text(name)).toContain('na serveru je připravená v0.1.15. Novou verzi stáhněte ručně.');
+      expect(await text(name)).not.toContain('Agent se má aktualizovat sám.');
+    }
   });
 
   it('aktivní je agent, který hlásí, ne monitor ve stavu up (R295)', async () => {

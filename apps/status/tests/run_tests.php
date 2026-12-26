@@ -59,14 +59,14 @@ $boot_users = [];
 $lib_users = [];
 foreach (glob(__DIR__ . '/../*.php') ?: [] as $entry) {
     $entry_src = (string)file_get_contents($entry);
-    if (preg_match("~require(_once)?\\s+__DIR__\\s*\\.\\s*'/functions\\.php'~", $entry_src)) {
+    if (preg_match("~require(_once)?\\s+__DIR__\\s*\\.\\s*'/(functions|alerts)\\.php'~", $entry_src)) {
         $lib_users[] = basename($entry);
     }
     if (preg_match("~require(_once)?\\s+__DIR__\\s*\\.\\s*'/bootstrap\\.php'~", $entry_src)) {
         $boot_users[] = basename($entry);
     }
 }
-check('functions.php načítá jen bootstrap.php, žádná stránka napřímo', $lib_users, ['bootstrap.php']);
+check('functions.php a alerts.php načítá jen bootstrap.php, žádná stránka napřímo', $lib_users, ['bootstrap.php']);
 check('každá stránka a endpoint s funkcemi startuje přes bootstrap.php', $boot_users,
     ['admin.php', 'agent_api.php', 'api.php', 'cron.php', 'index.php', 'monitor.php', 'node_api.php', 'rss.php']);
 // heartbeat.php, metrics.php and health.php need the database alone: none may
@@ -401,18 +401,23 @@ $sample = array_fill_keys(['lte_ipv4', 'wan_ipv6', 'public_ip', 'lan_subnet', 'w
     // lan_ports draws the household's own wiring: which socket carries a
     // cable and how many devices sit behind it. Never in the public view.
     'storage_disks', 'agent_tools', 'fs_alerts', 'wifi_radios', 'wan_path', 'wan_counters_prev', 'lan_ports',
+    // Which server has security updates waiting is a hint for an attacker.
+    'updates', 'reboot_required', 'reboot_required_since', 'upgradable_packages',
+    // Who is on Discord, what they play and where they talk.
+    'members', 'voice_channels',
     'version', 'motd', 'players_online', 'players_max', 'clients_online', 'clients_max',
-    'presence_count', 'members', 'voice_channels', 'model', 'os', 'cpanel_stats'], 1);
+    'presence_count', 'model', 'os', 'cpanel_stats'], 1);
 $public_keys = array_keys(bk_public_monitor_details($sample));
 foreach (['lte_ipv4', 'wan_ipv6', 'public_ip', 'lan_subnet', 'wifi_ssid', 'peer_endpoint', 'device_mac',
           'board_serial', 'hostname', 'agent_key', 'api_token', 'top_ram_processes', 'wan_l3_device',
           'mwan3_active_gw', 'net', 'filesystems', 'some_future_agent_key',
           'storage_disks', 'agent_tools', 'fs_alerts', 'wifi_radios', 'wan_path', 'wan_counters_prev',
-          'lan_ports'] as $private_key) {
+          'lan_ports', 'updates', 'reboot_required', 'reboot_required_since', 'upgradable_packages',
+          'members', 'voice_channels'] as $private_key) {
     check_false("anonym neuvidí {$private_key}", in_array($private_key, $public_keys, true));
 }
 foreach (['version', 'motd', 'players_online', 'players_max', 'clients_online', 'clients_max',
-          'presence_count', 'members', 'voice_channels', 'model', 'os', 'cpanel_stats'] as $card_key) {
+          'presence_count', 'model', 'os', 'cpanel_stats'] as $card_key) {
     check_true("veřejná karta dostane {$card_key}", in_array($card_key, $public_keys, true));
 }
 check_true('veřejný pohled seznamu monitorů jde přes allowlist',
@@ -865,7 +870,7 @@ check('výpadek dvěma a obnovení třemi: jeden', $bk_replay($bk_runs_1130, 2, 
 foreach (['up', 'wan_restored', 'lte_backup_restored', 'latency_recovered'] as $s) {
     check("{$s} je zelené", bk_alert_color_class($s), 'good');
 }
-foreach (['maintenance', 'vps_warning', 'latency_degraded', 'ssl_expiring'] as $s) {
+foreach (['maintenance', 'vps_warning', 'latency_degraded', 'ssl_expiring', 'quiet_hours'] as $s) {
     check("{$s} je oranžové", bk_alert_color_class($s), 'warn');
 }
 foreach (['down', 'agent_offline', 'wan_lost', 'lte_backup_lost'] as $s) {
@@ -1003,20 +1008,43 @@ check_true('pole, null a "maybe" = null', bk_agent_bool(['a' => []], 'a') === nu
 // --- Web check verdict (bk_http_verdict) -----------------------------------
 // The body keyword used to be measured and ignored: a suspended-hosting page
 // served with 200 stayed green, although the form promises an outage.
-check('200 bez klíčového slova je up', bk_http_verdict(200, 'cokoli', null)['status'], 'up');
-check('200 s nalezeným textem je up', bk_http_verdict(200, '<h1>Blood Kings</h1>', 'Blood Kings')['status'], 'up');
-$v = bk_http_verdict(200, '<h1>Account suspended</h1>', 'Blood Kings');
+check('200 bez klíčového slova je up', bk_http_verdict(200, true, null)['status'], 'up');
+check('200 s nalezeným textem je up', bk_http_verdict(200, true, 'Blood Kings')['status'], 'up');
+$v = bk_http_verdict(200, false, 'Blood Kings');
 check('200 bez očekávaného textu je výpadek', $v['status'], 'down');
 check_true('chyba jmenuje hledaný text', str_contains((string)$v['error'], 'Blood Kings'));
-check('prázdné tělo s klíčovým slovem je výpadek', bk_http_verdict(200, '', 'Blood Kings')['status'], 'down');
-check('nepřečtené tělo s klíčovým slovem je výpadek', bk_http_verdict(200, false, 'Blood Kings')['status'], 'down');
-check('text se porovnává přesně, jak ho admin zadal', bk_http_verdict(200, 'blood kings', 'Blood Kings')['status'], 'down');
-check('prázdné nebo mezerové slovo se nekontroluje', bk_http_verdict(200, 'x', '  ')['status'], 'up');
-check('3xx s nalezeným textem je up', bk_http_verdict(301, 'Blood Kings', 'Blood Kings')['status'], 'up');
-$v = bk_http_verdict(503, 'Blood Kings', 'Blood Kings');
+check('prázdné nebo mezerové slovo se nekontroluje', bk_http_verdict(200, false, '  ')['status'], 'up');
+check('3xx s nalezeným textem je up', bk_http_verdict(301, true, 'Blood Kings')['status'], 'up');
+$v = bk_http_verdict(503, true, 'Blood Kings');
 check('503 je výpadek i s nalezeným textem', $v['status'], 'down');
 check('503 hlásí HTTP kód, ne chybějící text', $v['error'], 'HTTP status kód: 503');
-check('žádná odpověď je výpadek', bk_http_verdict(0, '', null)['status'], 'down');
+check('žádná odpověď je výpadek', bk_http_verdict(0, true, null)['status'], 'down');
+
+// --- A page is read in pieces and not kept (bk_page_piece) -----------------
+// One endless page used to fill PHP's memory, and every monitor after it in
+// the run went unchecked.
+$pg_read = function (string $text, array $pieces): array {
+    $page = ['text' => $text, 'found' => $text === '', 'read' => 0, 'tail' => ''];
+    $on = [];
+    $kept = 0;
+    foreach ($pieces as $piece) {
+        $on[] = bk_page_piece($page, $piece);
+        $kept = max($kept, strlen($page['tail']));
+    }
+    return [$page['found'], $on, $kept];
+};
+check('text v jednom kusu', $pg_read('Blood Kings', ['<h1>Blood Kings</h1>'])[0], true);
+check('text přes hranici dvou i tří kusů',
+    [$pg_read('Blood Kings', ['<h1>Blood Ki', 'ngs</h1>'])[0], $pg_read('Blood Kings', ['<h1>Blo', 'od K', 'ings</h1>'])[0]], [true, true]);
+check('jednoznakový text a text delší než kusy', [$pg_read('K', ['bloo', 'dK'])[0], $pg_read('abcdef', ['ab', 'cd', 'ef'])[0]], [true, true]);
+check('text se porovnává přesně, jak ho admin zadal', $pg_read('Blood Kings', ['<h1>blood kings</h1>'])[0], false);
+check('kusy, které na sebe nenavazují, text neudělají', $pg_read('Blood Kings', ['Blood', 'x', 'Kings'])[0], false);
+$pg_mb = str_repeat('x', 1048576);
+check('bez hledaného textu se po dvou MB přestane číst', $pg_read('', [$pg_mb, $pg_mb, $pg_mb])[1], [true, false, false]);
+check('nenalezený text se hledá až do konce stránky, ze které se nic nedrží', $pg_read('Kings', [$pg_mb, $pg_mb, $pg_mb]), [false, [true, true, true], 4]);
+check('nalezený text čtení ukončí, jakmile jsou dva MB pryč',
+    $pg_read('Kings', ['Kings', $pg_mb, $pg_mb, $pg_mb])[1], [true, true, false, false]);
+check('a text až za dvěma MB se najde', $pg_read('Kings', [$pg_mb, $pg_mb, $pg_mb, 'Blood Kings']), [true, [true, true, true, false], 4]);
 
 // --- A failed check measured no response time (check_socket) ---------------
 // Every failed check returned response_time 0 and cron logged it: each outage
@@ -1138,8 +1166,58 @@ check_false('chybějící ts3server není up',
     bk_agent_backup_says_up('teamspeak', ['agent_last_seen' => $now - 60, 'ports' => [], 'missing_processes' => ['ts3server']], ['target' => 'ts.x.cz', 'monitored_processes' => 'ts3server'], $now));
 check_false('běžící nginx neručí za TeamSpeak',
     bk_agent_backup_says_up('teamspeak', ['agent_last_seen' => $now - 60, 'ports' => [], 'missing_processes' => []], ['target' => 'ts.x.cz', 'monitored_processes' => 'nginx'], $now));
+$bk_unread = ['agent_last_seen' => $now - 60, 'ports' => [], 'missing_processes' => [], 'processes_unknown_since' => $now - 60];
+check('nepřečtený seznam procesů za TeamSpeak neručí, port ano', [
+    bk_agent_backup_says_up('teamspeak', $bk_unread, ['target' => 'ts.x.cz', 'monitored_processes' => 'ts3server'], $now),
+    bk_agent_backup_says_up('teamspeak', ['ports' => [9987]] + $bk_unread, ['target' => 'ts.x.cz', 'monitored_processes' => 'ts3server'], $now),
+    bk_agent_backup_says_up('teamspeak', ['processes_unknown_since' => null] + $bk_unread, ['target' => 'ts.x.cz', 'monitored_processes' => 'ts3server'], $now),
+], [false, true, true]);
 check_false('rozbitá data agenta nic nedokazují',
     bk_agent_backup_says_up('teamspeak', ['agent_last_seen' => $now - 60, 'ports' => 'x'], ['target' => 'ts.x.cz'], $now));
+
+// --- An unread list of processes is not a list of nothing --------------------
+// `[]` from a failed `ps` counted as "none of the watched processes runs" and
+// took a healthy server DOWN until the next good report.
+check('seznam bez jediného jména je nepřečtený', array_map('bk_agent_process_names', [
+    [], ['processes' => null], ['processes' => []], ['processes' => [null]], ['processes' => ['', ' ']], ['processes' => 'sshd'], ['processes' => [['sshd']]],
+]), array_fill(0, 7, null));
+check('co jméno má, to se čte', bk_agent_process_names(['processes' => ['sshd', null, '', 'tmux: server', 42]]), ['sshd', 'tmux: server', '42']);
+$wp_old = fn (array $missing, ?int $since = null): array => ['missing_processes' => $missing, 'processes_unknown_since' => $since];
+check('přečtený seznam řekne, co chybí, a neznámo skončí', [
+    bk_watched_processes('nginx, mysqld', ['nginx', 'sshd'], $wp_old([], $now - 600), $now),
+    bk_watched_processes('nginx, mysqld', ['nginx', 'mysqld'], $wp_old(['mysqld'], $now - 600), $now),
+], [['missing' => ['mysqld'], 'unknown_since' => null], ['missing' => [], 'unknown_since' => null]]);
+check('nepřečtený seznam nic nemění: co chybělo, chybí, co běželo, za chybějící se neprohlásí', [
+    bk_watched_processes('nginx, mysqld', null, $wp_old(['mysqld']), $now),
+    bk_watched_processes('nginx, mysqld', null, $wp_old([]), $now),
+], [['missing' => ['mysqld'], 'unknown_since' => $now], ['missing' => [], 'unknown_since' => $now]]);
+check('odkdy seznam chybí, se drží', bk_watched_processes('nginx', null, $wp_old([], $now - 600), $now)['unknown_since'], $now - 600);
+check('proces, který už nikdo nehlídá, se nepřenáší', bk_watched_processes('nginx', null, $wp_old(['mysqld']), $now)['missing'], []);
+// Details of an older version do not say whether their list was read.
+check('z údajů starší verze se nepřenáší nic', [
+    bk_watched_processes('nginx', null, ['missing_processes' => ['nginx']], $now),
+    bk_watched_processes('nginx', null, [], $now),
+], array_fill(0, 2, ['missing' => [], 'unknown_since' => $now]));
+check('bez hlídaných procesů není co nevědět', [
+    bk_watched_processes('', null, $wp_old(['nginx'], $now), $now), bk_watched_processes(' , ', null, [], $now),
+], array_fill(0, 2, ['missing' => [], 'unknown_since' => null]));
+check('proces jménem 0 se hlídá taky', bk_watched_processes('0', ['sshd'], [], $now)['missing'], ['0']);
+
+check('služba běží, když je vidět proces nebo port', [
+    bk_agent_service_runs(443, 'nginx', [443], ['sshd']), bk_agent_service_runs(443, 'nginx', [22], ['nginx']),
+    bk_agent_service_runs(443, 'nginx', null, ['nginx']), bk_agent_service_runs(443, 'nginx', [443], null),
+    bk_agent_service_runs(443, '', [443], null), bk_agent_service_runs(null, 'nginx', null, ['nginx']),
+], array_fill(0, 6, true));
+check('delší jméno procesu služby se najde podle 15 znaků z comm', [
+    bk_agent_service_runs(null, 'systemd-resolved', null, ['systemd-resolve']), bk_agent_service_runs(null, 'systemd-resolved', null, ['systemd']),
+], [true, false]);
+check('že neběží, se řekne jen podle všeho, podle čeho se pozná', [
+    bk_agent_service_runs(443, 'nginx', [22], ['sshd']), bk_agent_service_runs(443, '', [], null), bk_agent_service_runs(null, 'nginx', null, ['sshd']),
+], array_fill(0, 3, false));
+check('když se něco z toho nepřečetlo, neví se', [
+    bk_agent_service_runs(443, 'nginx', [22], null), bk_agent_service_runs(443, 'nginx', null, ['sshd']),
+    bk_agent_service_runs(null, 'nginx', [443], null), bk_agent_service_runs(443, '', null, ['nginx']), bk_agent_service_runs(null, '', [443], ['nginx']),
+], array_fill(0, 5, null));
 
 // --- Per-monitor access (bk_viewer, bk_monitor_scope_sql) --------------------
 // Monitors belong to users; an admin sees all, a user the assigned ones, an
@@ -1211,8 +1289,14 @@ $pub = bk_public_monitor_details([
 ]);
 check('veřejné detaily nesou jen hodnoty karty', array_keys($pub), ['version', 'players_online', 'cpanel_stats']);
 check('prázdné detaily zůstanou prázdné', bk_public_monitor_details([]), []);
+check('z Discordu jdou ven jen počty, ne jména, hry ani kdo kde mluví', bk_public_monitor_details([
+    'presence_count' => 37, 'members_listed' => 37,
+    'members' => [['username' => 'Anna', 'status' => 'online', 'game' => 'Chess']],
+    'voice_channels' => [['name' => 'Lobby', 'users' => ['Anna']], ['name' => 'Raid', 'users' => ['Beata']]],
+]), ['presence_count' => 37, 'voice_channels_used' => 2]);
 
 check('HTTP chyba webu zůstane veřejná', bk_public_reason('HTTP status kód: 503', 'web'), 'HTTP status kód: 503');
+check('a co o stroji doplní cron, veřejné není', bk_public_reason('HTTP status kód: 503 | Mlčí i agent na stejném stroji, naposledy se ozval 01.01.2026 10:00.', 'web'), 'HTTP status kód: 503');
 check('chybějící proces agenta se veřejně nejmenuje', bk_public_reason('Chybí běžící proces: nginx', 'vps'), null);
 check('agent-side kontrola nejmenuje proces', bk_public_reason("Agent nehlásí proces 'kresd' ani otevřený port 53.", 'agent_service'), null);
 check('zmínka o procesu u jiného typu se také skryje', bk_public_reason('ts3server restartován (PID 1 -> 2)', 'teamspeak'), null);
@@ -2259,19 +2343,6 @@ check('při výpadku linky se resolver nesoudí a západka se nemění',
 check('odpovídající resolver ohlásí návrat',
     $ra_types($ra_run(['dns_resolver_ok' => true, 'wan_internet' => true], $ra_d2['state'], $ra_now + 120)), ['dns_resolver_restored']);
 
-// Restart and OOM: timeline only, and the cause is never claimed.
-$ra_r = $ra_run(['uptime' => 120], ['uptime' => 400000], $ra_now);
-check('klesající uptime je restart, jen do časové osy a bez příčiny',
-    [$ra_types($ra_r), $ra_r['events'][0]['status'], strpos($ra_r['events'][0]['message'], 'Příčinu router nezaznamenává') !== false],
-    [['router_rebooted'], null, true]);
-check('rostoucí uptime restart není', $ra_types($ra_run(['uptime' => 400060], ['uptime' => 400000], $ra_now)), []);
-$ra_o = $ra_run(['oom_kills' => 3, 'uptime' => 400060], ['oom_kills' => 1, 'uptime' => 400000], $ra_now);
-check('růst OOM čítače je událost a zapíše si čas',
-    [$ra_types($ra_o), $ra_o['events'][0]['message'], $ra_o['state']['oom_kill_at']],
-    [['oom_kill'], 'Jádro ukončilo 2 proces(y) pro nedostatek paměti.', $ra_now]);
-check('po restartu se nulovaný OOM čítač za událost nepovažuje',
-    $ra_types($ra_run(['oom_kills' => 0, 'uptime' => 120], ['oom_kills' => 5, 'uptime' => 400000], $ra_now)), ['router_rebooted']);
-
 // Public addresses (IPv6 first, phase 1): judged only on a working line,
 // and a loss needs the good state seen first.
 check('rozsahy IPv4: veřejná, CGNAT, privátní, speciální, žádná',
@@ -2330,6 +2401,188 @@ check('upozornění na veřejné adresy: ztráta varuje, návrat je dobrá zprá
         bk_alert_color_class('public_ipv4_restored'), bk_alert_color_class('wan_ipv6_restored'),
         bk_pagerduty_action('public_ipv4_lost'), bk_pagerduty_action('wan_ipv6_restored')],
     ['warn', 'warn', 'good', 'good', null, null]);
+
+// --- bk_machine_alert_eval: co o sobě řekne stroj (agent_alerts.php) ---------
+require_once __DIR__ . '/../agent_alerts.php';
+$ma_now = 1789891234;
+$ma_reads = 0;
+// Hlášení serveru, stav z minulého (před pěti minutami) a monitory jeho zařízení.
+$ma_run = function (array $cur, array $state = [], array $monitors = [], bool $window = false, ?int $offline = 3000, int $at = 0) use ($ma_now, &$ma_reads): array {
+    return bk_machine_alert_eval($cur + ['agent_type' => 'bash'], $state + ['agent_last_seen' => $ma_now + $at - 300], $window,
+        function () use ($monitors, &$ma_reads): array {
+            $ma_reads++;
+            return array_map(fn (array $m): array => $m + ['status' => 'up', 'last_status_change' => '2026-01-01 00:00:00', 'start_sent_at' => null, 'restart_service' => null,
+                'maintenance' => 0, 'maintenance_start' => null, 'maintenance_end' => null], $monitors);
+        }, $offline, $ma_now + $at);
+};
+// Co se řekne: typ a stav zprávy, bez stavu jen do historie.
+$ma_said = fn (array $res): array => array_map(fn ($e) => $e['type'] . ($e['status'] !== null ? ' -> ' . $e['status'] : ''), $res['events']);
+$ma_text = fn (array $res): string => implode(' | ', array_map(fn ($e) => $e['message'] . (isset($e['more']) ? ' + ' . $e['more'] : ''), $res['events']));
+
+// Restart.
+$ma_boot = ['uptime' => 180];
+$ma_ran = ['uptime' => 400000];
+$ma_r = $ma_run($ma_boot, $ma_ran);
+check('nečekaný restart serveru se řekne a příčina se netvrdí',
+    [$ma_said($ma_r), $ma_text($ma_r), $ma_r['state']['reboot_told_at'], $ma_r['rebooted']],
+    [['server_rebooted -> server_rebooted'], 'Server se restartoval (předchozí běh 4 d 15 h, nyní 3 min). Příčinu monitoring nezná.'
+        . ' + Další restart v příštích 6 hodinách uvidíte jen v historii.', $ma_now, true]);
+$ma_reads = 0;
+$ma_r = $ma_run(['uptime' => 400300], $ma_ran);
+check('server, který běží dál, se nerestartoval a nikdo se na zařízení neptá', [$ma_said($ma_r), $ma_r['rebooted'], $ma_reads], [[], false, 0]);
+check('Windows v noci s hodinou navíc hlásí o hodinu kratší běh, a restart to není', $ma_said($ma_run(['uptime' => 396700], $ma_ran)), []);
+check('první hlášení nemá s čím srovnat', $ma_said($ma_run($ma_boot)), []);
+check('dvě hlášení krátce po startu nejsou druhý restart', $ma_said($ma_run(['uptime' => 120], ['uptime' => 60, 'agent_last_seen' => $ma_now - 60])), []);
+$ma_r = $ma_run($ma_boot + ['agent_type' => 'openwrt'], $ma_ran);
+check('restart routeru patří jen do historie', [$ma_said($ma_r), $ma_text($ma_r), $ma_r['state']['reboot_told_at']],
+    [['router_rebooted'], 'Router se restartoval (předchozí běh 4 d 15 h, nyní 3 min). Příčinu router nezaznamenává.', null]);
+$ma_r = $ma_run($ma_boot, $ma_ran + ['reboot_told_at' => $ma_now - 21599]);
+check('další restart do šesti hodin je jen v historii a lhůtu neprodlouží', [$ma_said($ma_r), $ma_r['state']['reboot_told_at']],
+    [['server_rebooted'], $ma_now - 21599]);
+check('po šesti hodinách se zase řekne', $ma_said($ma_run($ma_boot, $ma_ran + ['reboot_told_at' => $ma_now - 21600])), ['server_rebooted -> server_rebooted']);
+
+$ma_date = fn (int $ago): string => date('Y-m-d H:i:s', $ma_now - $ago);
+$ma_known = fn (array $state, array $monitors = [], bool $window = false, ?int $offline = 3000): bool
+    => $ma_said($ma_run($ma_boot, $ma_ran + $state, $monitors, $window, $offline)) === ['server_rebooted'];
+check('o čem se ví, to je jen v historii', array_map(fn (array $case): bool => $ma_known(...$case), [
+    'systém si o restart řekl' => [['reboot_required' => true]],
+    'agent mlčel a řeklo se to' => [['agent_alert_sent' => true]],
+    'agent mlčel v odstávce' => [['agent_alert_sent' => 'held']],
+    'minulé hlášení přišlo v odstávce' => [['maintenance_held' => []]],
+    'odstávka serveru běží' => [[], [], true],
+    'odstávka webu na serveru běží' => [[], [[], ['maintenance' => 1]]],
+    'odstávka právě skončila' => [[], [['status' => 'maintenance']]],
+    'web na serveru spadl a řeklo se to' => [[], [[], ['status' => 'down', 'last_status_change' => $ma_date(200)]]],
+    'web spadl a už zase běží' => [[], [['last_status_change' => $ma_date(20)]]],
+    'zapnul ho panel hostingu' => [[], [['start_sent_at' => $ma_date(240)]]],
+    'mlčení nikoho nezajímá' => [['agent_last_seen' => $ma_now - 661], [], false, null],
+]), array_fill_keys(['systém si o restart řekl', 'agent mlčel a řeklo se to', 'agent mlčel v odstávce', 'minulé hlášení přišlo v odstávce',
+    'odstávka serveru běží', 'odstávka webu na serveru běží', 'odstávka právě skončila', 'web na serveru spadl a řeklo se to',
+    'web spadl a už zase běží', 'zapnul ho panel hostingu', 'mlčení nikoho nezajímá'], true));
+check('co s restartem nesouvisí, zprávu nezadrží', array_map(fn (array $case): bool => $ma_known(...$case), [
+    [['reboot_required' => false, 'agent_alert_sent' => false, 'maintenance_held' => null]],
+    [[], [['status' => 'down', 'last_status_change' => $ma_date(86400)]]],
+    [[], [['last_status_change' => $ma_date(298)]]],
+    [[], [['last_status_change' => null]]],
+    [[], [['start_sent_at' => $ma_date(86400)]]],
+    [['agent_last_seen' => $ma_now - 660], [], false, null],
+    [['agent_last_seen' => $ma_now - 2000]],
+]), [false, false, false, false, false, false, false]);
+
+// Memory.
+$ma_oom = fn (int $kills, array $cur = [], array $state = [], bool $window = false): array
+    => $ma_run($cur + ['uptime' => 400300, 'oom_kills' => $kills], $state + ['uptime' => 400000, 'oom_kills' => 1], [], $window);
+$ma_o = $ma_oom(3);
+check('ukončené procesy se řeknou a zapíše se čas', [$ma_said($ma_o), $ma_text($ma_o), $ma_o['state']['oom_kill_at'], $ma_o['state']['oom_told_at']],
+    [['oom_kill -> oom_kill'], 'Jádro ukončilo 2 procesy pro nedostatek paměti. + Další v příštích 24 hodinách uvidíte jen v historii.', $ma_now, $ma_now]);
+check('jeden proces a pět procesů', [substr_count($ma_text($ma_oom(2)), 'ukončilo 1 proces pro'), substr_count($ma_text($ma_oom(6)), 'ukončilo 5 procesů pro')], [1, 1]);
+$ma_o = $ma_oom(3, [], ['oom_told_at' => $ma_now - 86399, 'oom_kill_at' => $ma_now - 9000]);
+check('další do 24 hodin jsou jen v historii', [$ma_said($ma_o), $ma_o['state']['oom_kill_at'], $ma_o['state']['oom_told_at']], [['oom_kill'], $ma_now, $ma_now - 86399]);
+check('po 24 hodinách se zase řeknou', $ma_said($ma_oom(3, [], ['oom_told_at' => $ma_now - 86400])), ['oom_kill -> oom_kill']);
+$ma_o = $ma_oom(3, ['agent_type' => 'openwrt']);
+check('u routeru jen historie a nález', [$ma_said($ma_o), $ma_o['state']['oom_kill_at'], $ma_o['state']['oom_told_at']], [['oom_kill'], $ma_now, null]);
+$ma_o = $ma_oom(3, ['virtualization' => 'lxc']);
+check('kontejner vidí i procesy sousedů, tak se nikdo neplaší', [$ma_said($ma_o), $ma_text($ma_o), $ma_o['state']['oom_kill_at']],
+    [['oom_kill_host'], 'Jádro hostitele ukončilo 2 procesy pro nedostatek paměti. Tento server je kontejner, mohlo jít i o jiný.', null]);
+check('virtuální stroj má jádro svoje', $ma_said($ma_oom(3, ['virtualization' => 'kvm'])), ['oom_kill -> oom_kill']);
+check('stejný počet a chybějící počet nic neznamenají', [$ma_said($ma_oom(1)), $ma_said($ma_run(['uptime' => 400300, 'oom_kills' => null], ['oom_kills' => 1])),
+    $ma_said($ma_run(['oom_kills' => 4]))], [[], [], []]);
+check('po restartu se počítá od nuly', [$ma_said($ma_run($ma_boot + ['oom_kills' => 0], $ma_ran + ['oom_kills' => 5])),
+    $ma_text($ma_run($ma_boot + ['oom_kills' => 1], $ma_ran + ['oom_kills' => 5, 'reboot_told_at' => $ma_now, 'oom_told_at' => $ma_now]))],
+    [['server_rebooted -> server_rebooted'], 'Server se restartoval (předchozí běh 4 d 15 h, nyní 3 min). Příčinu monitoring nezná.'
+        . ' + Další restart v příštích 6 hodinách uvidíte jen v historii. | Jádro ukončilo 1 proces pro nedostatek paměti.'
+        . ' + Další v příštích 24 hodinách uvidíte jen v historii.']);
+$ma_o = $ma_oom(3, [], [], true);
+check('v odstávce jen historie a lhůta nezačne', [$ma_said($ma_o), $ma_o['state']['oom_told_at']], [['oom_kill'], null]);
+
+// Disks.
+check('co říkají agenti o discích', array_map('bk_smart_failing', ['OK', 'WARNING (Disk /dev/sda, /dev/nvme0n1 selhal v SMART)',
+    'WARNING (Disk Samsung SSD 870 hlasi stav Warning)', 'WARNING (Disk WDC WD10 hlasi stav Unhealthy)',
+    'WARNING (Disk Msft Virtual Disk hlasi stav Unknown)', 'N/A (SMART nedostupné pro /dev/vda)', 'N/A (smartctl chybí)', '', null]),
+    [[], ['/dev/sda' => 'Disk /dev/sda hlásí selhání SMART.', '/dev/nvme0n1' => 'Disk /dev/nvme0n1 hlásí selhání SMART.'],
+        ['Samsung SSD 870 (Warning)' => 'Windows hlásí u disku Samsung SSD 870 stav Warning.'],
+        ['WDC WD10 (Unhealthy)' => 'Windows hlásí u disku WDC WD10 stav Unhealthy.'], null, null, null, null, null]);
+$ma_disks = fn (?string $names): ?string => $names === null ? null : ($names === '' ? 'OK' : "WARNING (Disk {$names} selhal v SMART)");
+$ma_steps = [];
+$ma_state = [];
+foreach (['/dev/sda', '/dev/sda', '/dev/sda, /dev/sdb', null, '/dev/sdb', '', '', '/dev/sda'] as $ma_names) {
+    $ma_d = $ma_run(['smart' => $ma_disks($ma_names)], $ma_state);
+    $ma_state = $ma_d['state'];
+    $ma_steps[] = [$ma_said($ma_d), $ma_text($ma_d)];
+}
+check('vadný disk se řekne jednou, další zvlášť, a konec až když jsou v pořádku všechny', $ma_steps, [
+    [['disk_smart_failed -> storage_failing'], 'Disk /dev/sda hlásí selhání SMART. Zálohujte data a počítejte s výměnou.'],
+    [[], ''],
+    [['disk_smart_failed -> storage_failing'], 'Disk /dev/sdb hlásí selhání SMART. Zálohujte data a počítejte s výměnou.'],
+    [[], ''],
+    [[], ''],
+    [['disk_smart_ok -> storage_recovered'], 'Disky serveru už žádné selhání nehlásí.'],
+    [[], ''],
+    [['disk_smart_failed -> storage_failing'], 'Disk /dev/sda hlásí selhání SMART. Zálohujte data a počítejte s výměnou.'],
+]);
+
+// Power. Each step is a report: seconds from the start, what NUT says, what is said.
+$ma_power = function (array $steps, array $cur = []) use ($ma_run, $ma_said, $ma_text): array {
+    $state = [];
+    $out = [];
+    foreach ($steps as [$at, $ups, $charge]) {
+        $res = $ma_run($cur + ['ups_status' => $ups, 'ups_battery_pct' => $charge], $state, [], false, 3000, $at);
+        $state = $res['state'];
+        $out[] = $ma_said($res) === [] ? '' : $res['events'][0]['status'] . ': ' . $ma_text($res);
+    }
+    return $out;
+};
+check('na baterii, na slabé a zpátky na síti', $ma_power([[0, 'OL', 100], [300, 'OB DISCHRG', 97], [360, 'OB DISCHRG', 93], [420, 'OB DISCHRG', 88], [480, 'OB DISCHRG', 60],
+    [540, 'OB DISCHRG LB', 12], [600, 'OB DISCHRG', 13], [720, 'OB DISCHRG', 13], [780, 'OL CHRG LB', 14], [840, null, null], [900, 'OL CHRG', 20], [960, 'OL', 30]]), [
+    '', '', '', 'ups_on_battery: Server běží na baterii (UPS), zbývá 88 %.', '', 'ups_on_battery: Baterie UPS dochází (12 %), server se může brzy vypnout.',
+    '', '', '', '', 'ups_power_back: Server je zase napájený ze sítě.', '']);
+check('zkouška baterie, která za chvíli skončí, nikoho nebudí, ani když se opakuje',
+    $ma_power([[0, 'OB DISCHRG', 99], [60, 'OL', 99], [150, 'OB DISCHRG', 99], [210, 'OL CHRG', 98]]), ['', '', '', '']);
+check('krátký návrat sítě není konec výpadku', $ma_power([[0, 'OB', 90], [120, 'OB', 80], [180, 'OL', 80], [240, 'OB', 79], [330, 'OL', 79], [450, 'OL', 81]]),
+    ['', 'ups_on_battery: Server běží na baterii (UPS), zbývá 80 %.', '', '', '', 'ups_power_back: Server je zase napájený ze sítě.']);
+check('slabá baterie nečeká a router je router', $ma_power([[0, 'OB LB', null], [1, 'OB LB', null]], ['agent_type' => 'openwrt']),
+    ['ups_on_battery: Baterie UPS dochází, router se může brzy vypnout.', '']);
+check('baterie bez údaje o nabití', $ma_power([[0, 'OB', null], [120, 'OB', null]]), ['', 'ups_on_battery: Server běží na baterii (UPS).']);
+check('notebook s Windows na baterii není výpadek proudu', $ma_power([[0, 'OB', 80], [600, 'OB', 70]], ['agent_type' => 'powershell']), ['', '']);
+
+// Services. Each step is a report: seconds from the start and the states.
+$ma_services = function (array $steps, array $monitors = [], array $state = []) use ($ma_run, $ma_said, $ma_text): array {
+    $out = [];
+    foreach ($steps as [$at, $states]) {
+        $res = $ma_run(['restart_services' => $states === null ? null
+            : array_map(fn ($name, $is) => ['name' => $name, 'state' => $is], array_keys($states), $states)], $state, $monitors, false, 3000, $at);
+        $state = $res['state'];
+        $out[] = $ma_said($res) === [] ? '' : implode(' | ', array_column($res['events'], 'status')) . ': ' . $ma_text($res);
+    }
+    return $out;
+};
+$ma_reads = 0;
+check('spadlá služba se řekne po dvou minutách, jednou, a pak její návrat', $ma_services([[0, ['nginx' => 'failed']], [119, ['nginx' => 'failed']],
+    [120, ['nginx' => 'failed']], [180, ['nginx' => 'failed']], [240, ['nginx' => 'activating']], [300, ['nginx' => null]], [360, ['nginx' => 'active']], [420, ['nginx' => 'active']]]),
+    ['', '', 'service_failed: Služba nginx skončila chybou a neběží. + Restartovat ji můžete v nastavení monitoru na záložce Rozšíření a agent.', '', '', '', 'service_restored: Služba nginx zase běží.', '']);
+check('na monitory zařízení se ptá jen tehdy, když je co říct', $ma_reads, 1);
+check('víc služeb je jedna zpráva', $ma_services([[0, ['a' => 'failed', 'b' => 'failed', 'c' => 'failed', 'd' => 'active']], [120, ['a' => 'failed', 'b' => 'failed', 'c' => 'failed', 'd' => 'active']],
+    [180, ['a' => 'active', 'b' => 'active', 'c' => 'inactive', 'd' => 'active']]]),
+    ['', 'service_failed: Služby a, b a c skončily chybou a neběží. + Restartovat je můžete v nastavení monitoru na záložce Rozšíření a agent.', 'service_restored: Služby a a b zase běží.']);
+check('službu, kterou někdo zastavil, nikdo nehlásí', $ma_services([[0, ['nginx' => 'inactive']], [600, ['nginx' => 'inactive']], [1200, ['nginx' => 'masked']], [1800, ['nginx' => 'missing']]]), ['', '', '', '']);
+check('co se zvedlo dřív, než se to řeklo, nemá ani konec', $ma_services([[0, ['nginx' => 'failed']], [60, ['nginx' => 'active']], [180, ['nginx' => 'failed']], [240, ['nginx' => 'failed']]]), ['', '', '', '']);
+check('služba, kterou server přestal nabízet, se zapomene', $ma_services([[0, ['nginx' => 'failed']], [120, ['nginx' => 'failed']], [180, null], [240, ['nginx' => 'active']]])[3], '');
+$ma_watch = [['restart_service' => 'nginx']];
+check('hlídaná služba má napřed čtvrt hodiny na svůj monitor', [$ma_services([[0, ['nginx' => 'failed']], [600, ['nginx' => 'failed']], [899, ['nginx' => 'failed']]], $ma_watch),
+    str_starts_with($ma_services([[0, ['nginx' => 'failed']], [900, ['nginx' => 'failed']]], $ma_watch)[1], 'service_failed: ')], [['', '', ''], true]);
+check('monitor, který je dole nebo v odstávce, mluví sám', array_map(fn (array $monitor): string => $ma_services([[0, ['nginx' => 'failed']], [90000, ['nginx' => 'failed']]],
+    [$monitor + ['restart_service' => 'nginx']])[1], [['status' => 'down'], ['status' => 'maintenance'], ['maintenance' => 1]]), ['', '', '']);
+check('monitor jiné služby nic nezadrží', str_starts_with($ma_services([[0, ['nginx' => 'failed']], [120, ['nginx' => 'failed']]],
+    [['restart_service' => 'mysql', 'status' => 'down']])[1], 'service_failed: '), true);
+
+// The window of the agent's own monitor.
+$ma_broken = ['smart' => $ma_disks('/dev/sda'), 'ups_status' => 'OB LB', 'restart_services' => [['name' => 'nginx', 'state' => 'failed']]];
+$ma_before = ['smart_told' => ['/dev/sdb'], 'ups_told' => 'battery', 'services_failed' => ['nginx' => ['since' => $ma_now - 600, 'told' => false]]];
+$ma_w = $ma_run($ma_broken, $ma_before, [], true);
+check('v odstávce se o discích, baterii a službách mlčí a nic se nezapomene',
+    [$ma_said($ma_w), array_intersect_key($ma_w['state'], $ma_before)], [[], $ma_before]);
+check('co je po ní pořád špatně, se řekne hned', $ma_said($ma_run($ma_broken, $ma_before)),
+    ['disk_smart_failed -> storage_failing', 'ups_on_battery -> ups_on_battery', 'service_failed -> service_failed']);
 
 // --- bk_reports_24h_expected / bk_wireguard_peer_count ----------------------
 $rq_now = 1789891234;
@@ -4604,6 +4857,73 @@ check('žlutý varování', bk_insight_severity(['color' => 'var(--color-yellow)
 check('zelený je informace', bk_insight_severity(['color' => 'var(--color-green)']), 'info');
 check('bez barvy informace', bk_insight_severity([]), 'info');
 
+// --- What waits to be updated ----------------------------------------------
+// The counts come from the system's own package lists, so the age of the lists
+// decides whether they say anything at all. Unknown is null, never 0.
+$ou_now = 1766588400;
+$ou_day = 86400;
+$ou = fn (array $raw, $old = null): ?array => bk_os_updates_read($raw + ['manager' => 'apt', 'pending' => 12, 'security' => 3,
+    'listed_at' => $ou_now - 3600, 'auto' => true], $old, $ou_now);
+check('agent bez bloku updates: null', bk_os_updates_read(null, null, $ou_now), null);
+check('čerstvý seznam: počty jako čísla a od kdy čeká bezpečnostní', $ou(['pending' => '12']),
+    ['manager' => 'apt', 'pending' => 12, 'security' => 3, 'listed_at' => $ou_now - 3600, 'auto' => true, 'security_since' => $ou_now]);
+check('od kdy čeká drží z minulého hlášení', $ou([], ['security_since' => $ou_now - 5 * $ou_day])['security_since'] ?? null, $ou_now - 5 * $ou_day);
+check('nula bezpečnostních počítání ukončí', $ou(['security' => 0], ['security_since' => $ou_now - 5 * $ou_day]),
+    ['manager' => 'apt', 'pending' => 12, 'security' => 0, 'listed_at' => $ou_now - 3600, 'auto' => true, 'security_since' => null]);
+foreach (['starší než týden' => $ou_now - 8 * $ou_day, 'bez data' => null, 'z příštího měsíce' => $ou_now + 30 * $ou_day] as $ou_label => $ou_at) {
+    $ou_got = $ou(['listed_at' => $ou_at, 'security' => 0], ['security_since' => $ou_now - $ou_day]);
+    check("seznam {$ou_label}: počty jsou neznámé, ne nula", [$ou_got['pending'], $ou_got['security'], $ou_got['security_since']], [null, null, null]);
+}
+check('záporný počet není počet', [$ou(['pending' => -1])['pending'] ?? null, $ou(['security' => -1])['security'] ?? null], [null, null]);
+check('zapnuto je jen ano nebo ne', array_map(fn ($v) => $ou(['auto' => $v])['auto'] ?? null, [true, 0, '1', 'zapnuto', null]), [true, false, true, null, null]);
+
+$ur_all = fn (array $d, int $seen = 60): array => bk_update_reasons($d + ['agent_last_seen' => $ou_now - $seen], $ou_now);
+$ur = fn (array $d, int $seen = 60): array => array_column($ur_all($d, $seen), 'kind');
+$ur_os = fn (array $u): array => $ur(['updates' => $u + ['manager' => 'apt', 'pending' => 12, 'security' => 3, 'listed_at' => $ou_now - 3600,
+    'auto' => true, 'security_since' => $ou_now - 2 * $ou_day]]);
+check('čeká na restart: informace a od kdy', $ur_all(['reboot_required' => true, 'reboot_required_since' => $ou_now - $ou_day]),
+    [['kind' => 'reboot_pending', 'severity' => 'info', 'params' => [], 'since' => $ou_now - $ou_day]]);
+check('nečeká, nebo se neví: nic', [$ur(['reboot_required' => false]), $ur(['reboot_required' => null]), $ur([])], [[], [], []]);
+check('aktualizace se neinstalují samy: jeden řádek, i se starým seznamem',
+    [$ur_os(['auto' => false]), $ur_os(['auto' => false, 'listed_at' => $ou_now - 90 * $ou_day, 'pending' => null, 'security' => null])], [['os_updates_off'], ['os_updates_off']]);
+check('seznam nikdo neobnovuje', $ur_os(['listed_at' => $ou_now - 8 * $ou_day, 'pending' => null, 'security' => null]), ['os_lists_stale']);
+check('instalují se samy: dva dny čekání jsou běžné, devět ne', [$ur_os([]), $ur_os(['security_since' => $ou_now - 9 * $ou_day])], [[], ['os_security_stuck']]);
+check('neví se, jestli se instalují samy: bezpečnostní hned, ostatní nic',
+    [$ur_os(['auto' => null]), $ur_os(['auto' => null, 'security' => 0]), $ur_os(['auto' => null, 'security' => null])], [['os_security_waiting'], [], []]);
+check('balíčky routeru: počet, nula ani neznámo nic, server ne', [
+    array_column($ur_all(['agent_type' => 'openwrt', 'upgradable_packages' => 37]), 'params'),
+    $ur(['agent_type' => 'openwrt', 'upgradable_packages' => 0]), $ur(['agent_type' => 'openwrt', 'upgradable_packages' => null]),
+    $ur(['agent_type' => 'bash', 'upgradable_packages' => 37])], [[[37]], [], [], []]);
+$ur_full = ['reboot_required' => true, 'agent_type' => 'openwrt', 'upgradable_packages' => 5, 'updates' => ['auto' => false]];
+check('kdo se den neozval, o tom se nic netvrdí', [count($ur($ur_full)), $ur($ur_full, 90000), bk_update_reasons($ur_full, $ou_now)], [3, [], []]);
+check('nic z toho není problém', array_values(array_unique(array_column($ur_all($ur_full), 'severity'))), ['info']);
+
+$ur_words = [
+    ['kind' => 'reboot_pending', 'params' => []], ['kind' => 'os_updates_off', 'params' => [12, 3, 'apt']], ['kind' => 'os_updates_off', 'params' => [null, null, 'apk']],
+    ['kind' => 'os_lists_stale', 'params' => []], ['kind' => 'os_security_waiting', 'params' => [3]], ['kind' => 'os_security_stuck', 'params' => [3]],
+    ['kind' => 'router_packages', 'params' => [37]],
+];
+$ur_text = fn (string $lang): array => bk_with_email_lang($lang, fn () => array_map('bk_attention_reason_text', $ur_words));
+check('česky: vypnuté aktualizace s počty a jménem balíčku', $ur_text('cs')[1], ['title' => 'Server si aktualizace neinstaluje sám',
+    'detail' => 'Čekající aktualizace: 12. Z toho bezpečnostní: 3. Automaticky je instaluje balíček unattended-upgrades.']);
+check('neznámý počet se řekne, neznámý balíček ne', $ur_text('cs')[2]['detail'], 'Kolik aktualizací čeká, nejde zjistit.');
+check('nula bezpečnostních se nevypisuje', bk_with_email_lang('cs', fn () => bk_os_updates_off_detail([12, 0, 'pacman'])), 'Čekající aktualizace: 12.');
+check('routeru nikdo neradí aktualizovat po balíčcích', $ur_text('cs')[6], ['title' => 'Balíčky s novější verzí: 37',
+    'detail' => 'Jen pro přehled. Balíčky ručně neaktualizujte, nové verze přináší aktualizace celého systému.']);
+$ur_bad = [];
+foreach (['cs', 'en'] as $ur_lang) {
+    foreach ($ur_text($ur_lang) as $ur_i => $ur_t) {
+        foreach (['title', 'detail'] as $ur_part) {
+            $ur_s = (string)$ur_t[$ur_part];
+            // A raw key, an unfilled placeholder, or Czech in the English text.
+            if ($ur_s === '' || preg_match('/finding_|%/', $ur_s) || ($ur_lang === 'en' && preg_match('/[^\x00-\x7F]/', $ur_s))) {
+                $ur_bad[] = "{$ur_lang} {$ur_words[$ur_i]['kind']} {$ur_part}: {$ur_s}";
+            }
+        }
+    }
+}
+check('každý druh má název i vysvětlení v obou jazycích', $ur_bad, []);
+
 // --- First-run installer (site W1-5): installer.php ------------------------
 // Only function definitions and a direct-access guard; db.php is not needed
 // for the pure helpers tested here.
@@ -5054,6 +5374,16 @@ check('oprava assetů: monitor si nechá asset souběžného běhu, nový se sma
     $df_as->query('SELECT m.id, a.name FROM monitors m JOIN assets a ON a.id = m.asset_id ORDER BY m.id')->fetchAll(PDO::FETCH_NUM),
     (int)$df_as->query('SELECT COUNT(*) FROM assets WHERE id NOT IN (SELECT asset_id FROM monitors WHERE asset_id IS NOT NULL)')->fetchColumn(),
 ], [[[1, 'web (other request)'], [2, 'db']], 0]);
+
+// The number of the LTE cell leaves the last report of a router, everything
+// else in it stays.
+$df_lte = new BkInstallFakePdo();
+$df_lte->exec('CREATE TABLE monitors (id INTEGER PRIMARY KEY, last_details TEXT)');
+$df_lte->prepare('INSERT INTO monitors VALUES (1, ?), (2, ?), (3, ?), (4, NULL)')
+    ->execute(['{"lte_pci":123,"lte_cell_id":"1234567","ssid":"Kůň","load1":0.1}', '{"lte_pci":7}', '{"lte_cell_id":']);
+$df_list['lte-cell-id-forgotten']($df_lte);
+check('oprava LTE: číslo buňky zmizí a zbytek hlášení zůstane, jak byl', $df_lte->query('SELECT last_details FROM monitors ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
+    ['{"lte_pci":123,"ssid":"Kůň","load1":0.1}', '{"lte_pci":7}', '{"lte_cell_id":', null]);
 
 // The Cloudflare relabel only rewrites data. Like the named foreign key, its
 // error is logged and fails nothing: counted as a failed step, a checked_from
@@ -5506,6 +5836,30 @@ check('režim jen se šířkou, kterou generace má: HT80 neexistuje', [
     bk_rec_htmode(4, 40), bk_rec_htmode(4, 80), bk_rec_htmode(5, 80), bk_rec_htmode(6, 160), bk_rec_htmode(7, 320), bk_rec_htmode(null, 80),
 ], ['HT40', null, 'VHT80', 'HE160', 'EHT320', null]);
 
+// --- cron.php over HTTP while no key is set ------------------------------------
+// Everyone who knows the address may start a run then, so one that comes sooner
+// than a scheduler would is turned away. Counted from the start of the last run.
+preg_match('/^const BK_CRON_OPEN_GAP = \d+;$/m', (string)file_get_contents(__DIR__ . '/../cron_check.php'), $co_gap);
+eval($co_gap[0] ?? '');
+bk_test_load_functions(__DIR__ . '/../cron_check.php', ['bk_cron_open_wait']);
+$co_now = mktime(12, 0, 0, 7, 1, 2026);
+$co_ago = fn (int $seconds): string => date('Y-m-d H:i:s', $co_now - $seconds);
+check('cron bez klíče: hned po minulém běhu se čeká', bk_cron_open_wait($co_ago(5), '1000', $co_now), BK_CRON_OPEN_GAP - 6);
+check('cron bez klíče: plánovač po minutě projde, i když běh trval 50 s', [
+    bk_cron_open_wait($co_ago(10), '50000', $co_now), bk_cron_open_wait($co_ago(59), '1000', $co_now),
+], [0, 0]);
+check('cron bez klíče: první běh, neznámá délka ani posunuté hodiny ho nezastaví', [
+    bk_cron_open_wait('', '', $co_now), bk_cron_open_wait('nesmysl', '', $co_now),
+    bk_cron_open_wait($co_ago(50), '', $co_now), bk_cron_open_wait($co_ago(-3600), '1000', $co_now),
+], [0, 0, 0, 0]);
+
+// --- api.php: which pages may read its answers -----------------------------------
+bk_test_load_functions(__DIR__ . '/../api.php', ['bk_cors_origins']);
+check('CORS: web na https nepustí ani vlastní stránku po http',
+    bk_cors_origins('https', 'Status.example.cz'), ['https://Status.example.cz', 'https://status.example.cz']);
+check('CORS: web na http pustí svou stránku s portem i bez něj',
+    bk_cors_origins('http', 'localhost:8080'), ['http://localhost:8080', 'https://localhost', 'http://localhost']);
+
 // --- health.php: the error log check (R281) ------------------------------------
 bk_test_load_functions(__DIR__ . '/../health.php', ['bk_error_log_writable']);
 $el_dir = sys_get_temp_dir() . '/bk_r281_' . getmypid();
@@ -5591,9 +5945,85 @@ check('změřený počet zůstane, i nula', [bk_discord_widget_result(200, '{"pr
 // --- The certificate is read where the request ended (R200) --------------------
 // curl follows redirects and reports the last URL's scheme, but the certificate
 // was read on the first URL's host: http://a.cz -> https://www.a.cz read a.cz:443.
-check('certifikát cíle přesměrování', bk_tls_target('http://example.cz/', 'https://www.example.cz/'), ['www.example.cz', 443]);
-check('i s jeho portem', bk_tls_target('https://example.cz/', 'https://example.cz:8443/x'), ['example.cz', 8443]);
-check('bez přesměrování původní adresa', bk_tls_target('https://example.cz:4443/', ''), ['example.cz', 4443]);
+check('certifikát cíle přesměrování', bk_tls_origins('http://example.cz/', [], 'https://www.example.cz/'), ['https://www.example.cz:443']);
+check('i s jeho portem', bk_tls_origins('https://example.cz/', [], 'https://example.cz:8443/x'), ['https://example.cz:443', 'https://example.cz:8443']);
+check('bez přesměrování původní adresa', bk_tls_origins('https://example.cz:4443/', [], ''), ['https://example.cz:4443']);
+check('každý server cesty jednou, cíl poslední', bk_tls_origins('http://example.cz/',
+    ['', 'https://Example.cz/', 'https://www.example.cz/', '/cs/'], 'https://www.example.cz/cs/'), ['https://example.cz:443', 'https://www.example.cz:443']);
+check('i když se cesta vrátí na server, kde začala',
+    bk_tls_origins('https://example.cz/', ['https://login.example.cz/', 'https://example.cz/ok'], 'https://example.cz/ok'),
+    ['https://login.example.cz:443', 'https://example.cz:443']);
+check('stránka jen na http žádný certifikát nemá', bk_tls_origins('example.cz', ['//cdn.example.cz/'], 'http://example.cz/'), []);
+
+// --- What is wrong with a certificate (bk_cert_state) --------------------------
+// It was never verified, so one issued for another name read "Platný". The codes
+// and texts are curl's 8.23 and 8.14 with OpenSSL, measured on 26 Dec 2026.
+check('certifikát, který prošel', bk_cert_state(0, 0, ''), 'ok');
+check('jiné jméno pozná text, u starého curlu kód', [
+    bk_cert_state(60, 1, "SSL: no alternative certificate subject name matches target hostname 'localhost'"),
+    bk_cert_state(60, 0, "SSL: certificate subject name 'a' does not match target host name 'b'"), bk_cert_state(51, 0, '')], ['name', 'name', 'name']);
+check('ostatní vady podle kódu OpenSSL',
+    array_map(fn (int $code): ?string => bk_cert_state(60, $code, 'SSL certificate problem'), [10, 9, 18, 19, 20, 21, 66]),
+    ['expired', 'not_yet', 'self_signed', 'unknown_ca', 'issuer', 'issuer', 'other']);
+check('bez spojení a bez seznamu autorit se neví', [bk_cert_state(28, 0, 'timed out'), bk_cert_state(77, 1, 'error adding trust anchors')], [null, null]);
+// OpenSSL says "expired" of any certificate of the chain, and with an old list
+// of authorities it is one of theirs.
+$co_day = fn (string $day): string => date('c', strtotime($day));
+check('vypršelý je jen ten, kterému došly vlastní dny', [
+    bk_cert_own_state('expired', ['valid_to' => $co_day('-1 day')]), bk_cert_own_state('expired', ['valid_to' => $co_day('+60 days')])], ['expired', 'issuer']);
+check('a ještě neplatný jen ten, kterému nezačaly', [
+    bk_cert_own_state('not_yet', ['valid_from' => $co_day('+1 day')]), bk_cert_own_state('not_yet', ['valid_from' => $co_day('-1 day')])], ['not_yet', 'issuer']);
+check('ostatních stavů se dny netýkají a bez certifikátu platí, co řekl curl', [
+    bk_cert_own_state('name', ['valid_to' => $co_day('-1 day')]), bk_cert_own_state('ok', ['valid_to' => $co_day('+1 day')]),
+    bk_cert_own_state('expired', null), bk_cert_own_state(null, null)], ['name', 'ok', 'expired', null]);
+
+// --- When to tell about it (bk_cert_notice) ------------------------------------
+$cn_day = 86400;
+$cn_run = function (array $states, array $details = [], int $step = 60): array {
+    $told = [];
+    foreach ($states as $i => $state) {
+        $tls = $state === 'http' ? null : ['state' => $state, 'host' => in_array($state, BK_CERT_PROBLEMS, true) ? 'www.example.cz' : null];
+        $n = bk_cert_notice($tls, $details, 1_000_000 + $i * $step);
+        $details = array_merge($details, $n['details']);
+        if ($n['tell']) {
+            $told[] = $i;
+        }
+    }
+    return [$told, $details];
+};
+check('jedna špatná kontrola nestačí, druhá v řadě ano, a jen jednou', $cn_run(['ok', 'name', 'name', 'name', 'name'])[0], [2]);
+check('certifikát měněný právě při kontrole se neřekne', $cn_run(['ok', 'name', 'ok', 'expired', 'ok'])[0], []);
+[$cn_told, $cn_state] = $cn_run(['ok', 'name', 'name']);
+check('ví se, kde vada je a odkdy', [$cn_state['cert_state'], $cn_state['cert_host'], $cn_state['cert_since']], ['name', 'www.example.cz', 1_000_060]);
+check('kontrola, která nic nezjistila, nechá, co se ví', $cn_run([null], $cn_state), [[], $cn_state]);
+check('opravený certifikát vadu smaže', array_diff_key($cn_run(['ok'], $cn_state)[1], ['cert_told' => 1]),
+    ['cert_state' => 'ok', 'cert_host' => null, 'cert_since' => null]);
+check('kolísání mezi dvěma servery neposílá zprávu pořád dokola',
+    $cn_run(['name', 'name', 'ok', 'name', 'name', 'ok', 'name', 'name'])[0], [1]);
+check('a po dni se vrácená vada řekne znovu', $cn_run(['name', 'name', 'ok', 'name', 'name'], [], $cn_day)[0], [1, 4]);
+check('vada, která trvá, se po dalších dnech neopakuje', $cn_run(['name', 'name', 'name', 'name'], [], 2 * $cn_day)[0], [1]);
+check('jiná vada ve stejný den počká', $cn_run(['name', 'name', 'expired', 'expired'], [], 600)[0], [1]);
+// What depends on the list of authorities here is not mailed: with an old one
+// every website would have it at once.
+[$cn_told, $cn_ours] = $cn_run(['unknown_ca', 'issuer', 'other', 'issuer'], [], $cn_day);
+check('vada, která může být na straně monitoringu, se neposílá, ale ví se o ní', [$cn_told, $cn_ours['cert_state'], $cn_ours['cert_since']], [[], 'issuer', 1_000_000]);
+check('posílá se jen to, co je vidět na certifikátu samém', BK_CERT_PROBLEMS_SENT, ['name', 'expired', 'not_yet', 'self_signed']);
+check('vypnuté ověřování a stránka bez TLS vadu smažou',
+    [$cn_run(['off'], $cn_state)[1]['cert_state'], $cn_run(['http'], $cn_state)[1]['cert_state']], ['off', null]);
+
+// The finding, next to those of the expiry.
+$cr_kinds = fn (array $m): array => array_map(fn (array $r): array => [$r['kind'], $r['params']], bk_attention_reasons(['status' => 'up'] + $m));
+$cr_bad = ['cert_state' => 'name', 'cert_host' => 'www.example.cz', 'cert_since' => 5];
+check('nález o certifikátu na jiné jméno', $cr_kinds(['ssl_days' => 60, 'cert' => $cr_bad]), [['ssl_invalid', ['name', 'www.example.cz']]]);
+check('a k tomu brzký konec', $cr_kinds(['ssl_days' => 3, 'cert' => $cr_bad]), [['ssl_expiring', [3]], ['ssl_invalid', ['name', 'www.example.cz']]]);
+check('vypršelý certifikát je jeden nález', $cr_kinds(['ssl_days' => -2, 'cert' => ['cert_state' => 'expired'] + $cr_bad]), [['ssl_expired', []]]);
+check('certifikát v pořádku, neověřovaný a neznámý nález nemá',
+    [$cr_kinds(['cert' => ['cert_state' => 'ok']]), $cr_kinds(['cert' => ['cert_state' => 'off']]), $cr_kinds(['cert' => []])], [[], [], []]);
+foreach (BK_CERT_PROBLEMS as $cr_state) {
+    $cr_text = bk_attention_reason_text(['kind' => 'ssl_invalid', 'params' => [$cr_state, 'www.example.cz']]);
+    check_true("věta o vadě {$cr_state} jmenuje server a nic v ní nechybí",
+        str_contains((string)$cr_text['detail'], 'www.example.cz') && !str_contains((string)$cr_text['detail'], 'cert_'));
+}
 
 // --- The visitor's address behind a proxy of your own (R135) -------------------
 // trusted_proxies promised nginx and HAProxy, but only Cloudflare's header was

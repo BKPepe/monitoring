@@ -3,12 +3,12 @@ import Layout from '../layouts/Layout.astro';
 import { demoUrl } from '../config';
 ---
 
-<Layout title="Features | Blood Kings Monitoring" description="Explore detailed features of Blood Kings Monitoring: from remote agents, to SSL certificate tracking, and instant Discord or email notifications.">
+<Layout title="Features: uptime checks, status pages, alerts, agents | Blood Kings" description="Uptime and certificate checks, light agents for servers and OpenWrt routers, public status pages, incidents and alerts by e-mail, Discord, Telegram or SMS.">
   <section class="page-header section">
     <div class="container text-center">
       <span class="badge badge-accent">Detailed Specs</span>
       <h1>Every feature, as it is built today.</h1>
-      <p class="section-subtitle">Discover a comprehensive monitoring toolset designed for sysadmins, devops engineers, and independent developers.</p>
+      <p class="section-subtitle">Uptime checks, agents for servers and routers, public status pages and outage alerts, in one tool you host yourself.</p>
     </div>
   </section>
 
@@ -19,14 +19,14 @@ import { demoUrl } from '../config';
       <div class="feature-row">
         <div class="feature-text">
           <span class="feature-number">01</span>
-          <h2>Lightweight Remote Agents</h2>
+          <h2>Light agents for servers and routers</h2>
           <p>
             The agents are plain scripts (Bash, Python, PowerShell, and ash on OpenWrt) that need nothing beyond their interpreter and curl. Cron starts them, they send one report and exit.
           </p>
           <ul class="feature-bullets">
-            <li><strong>Short Install:</strong> On Linux and OpenWrt download, register with a token and add to cron; on Windows a scheduled task, in Docker one container.</li>
-            <li><strong>Secure Communication:</strong> Agents establish outgoing connections and push telemetry data securely via HTTPS.</li>
-            <li><strong>System Metrics out-of-the-box:</strong> Gathers real-time CPU utilization, RAM usage, storage loads, and network activity.</li>
+            <li><strong>Short install:</strong> On Linux and OpenWrt download, register with a token and add to cron; on Windows a scheduled task, in Docker one container.</li>
+            <li><strong>Only outgoing traffic:</strong> The agent sends its report over HTTPS, so the machine needs no open port.</li>
+            <li><strong>System metrics:</strong> CPU, memory, disks and network traffic, read straight from the system.</li>
           </ul>
         </div>
         <div class="feature-visual-mock card">
@@ -48,14 +48,14 @@ import { demoUrl } from '../config';
       <div class="feature-row reverse">
         <div class="feature-text">
           <span class="feature-number">02</span>
-          <h2>Beautiful Public Status Pages</h2>
+          <h2>Public status pages</h2>
           <p>
-            Give your users confidence. Build and share customizable status pages mapping service metrics on your custom domain.
+            Show people what runs and what does not before they ask. Make several pages, each with its own address and its own choice of monitors.
           </p>
           <ul class="feature-bullets">
             <li><strong>Public by choice:</strong> A status page shows only the monitors marked public, without their addresses or internal error texts.</li>
-            <li><strong>Incident History:</strong> Record downtime reasons, timeline events, and planned maintenance cycles transparently.</li>
-            <li><strong>Custom Branding:</strong> Embed your corporate logo, adjust color styling, and customize navigation bars.</li>
+            <li><strong>Incident history:</strong> What happened, how it went on and which maintenance is planned.</li>
+            <li><strong>Your own look:</strong> A logo, a colour theme and links in the navigation.</li>
           </ul>
         </div>
         <div class="fact-panel card">
@@ -76,14 +76,16 @@ import { demoUrl } from '../config';
       <div class="feature-row">
         <div class="feature-text">
           <span class="feature-number">03</span>
-          <h2>Instant Notifications</h2>
+          <h2>Outage alerts where you read them</h2>
           <p>
-            Don't rely on users to tell you when a service goes down. Receive instant alerts on any failure event.
+            Do not wait for your users to tell you that a service is down. The monitoring writes to the channels you set up.
           </p>
           <ul class="feature-bullets">
-            <li><strong>Discord & Slack:</strong> Each alert names the monitor, its new state, the time and the error the check recorded.</li>
-            <li><strong>Email (SMTP):</strong> Secure delivery of outage warnings straight to your inbox.</li>
+            <li><strong>Discord and Slack:</strong> Each alert names the monitor, its new state, the time and the error the check recorded.</li>
+            <li><strong>E-mail (SMTP):</strong> Outage warnings from your own mail server straight to the inbox.</li>
             <li><strong>More channels:</strong> SMS (Twilio), WhatsApp (CallMeBot), Telegram, Pushover and PagerDuty, plus an escalation webhook for incidents nobody acknowledged.</li>
+            <li><strong>One message instead of ten:</strong> Outages found in the same round of checks come together, and everybody reads only about the monitors they are to hear about.</li>
+            <li><strong>Quiet hours:</strong> Switch them on and what can wait comes in one message at their end. An outage still comes at once.</li>
           </ul>
         </div>
         <div class="fact-panel card">
@@ -103,7 +105,7 @@ import { demoUrl } from '../config';
       <div class="feature-row reverse">
         <div class="feature-text">
           <span class="feature-number">04</span>
-          <h2>Monitoring That Admits When It Fails</h2>
+          <h2>Monitoring that admits when it fails</h2>
           <p>
             The worst outage is the one your monitoring sleeps through. When the collector dies, a dashboard full of
             last-known green tells you nothing is wrong - so we made silence impossible.
@@ -124,17 +126,67 @@ import { demoUrl } from '../config';
           </ul>
         </div>
       </div>
+
+      <!-- Feature 5 -->
+      <div class="feature-row">
+        <div class="feature-text">
+          <span class="feature-number">05</span>
+          <h2>What ends or waits for you</h2>
+          <p>
+            Some trouble has a date. The monitoring writes before that day comes, so you do not learn about it from your visitors.
+          </p>
+          <ul class="feature-bullets">
+            <li><strong>Certificates:</strong> The end of the TLS certificate of every HTTPS website, with a warning as many days ahead as you set, and one that browsers would not accept.</li>
+            <li><strong>Domains:</strong> The end of the registration, asked once a day from the registry itself, so it does not matter which registrar you use.</li>
+            <li><strong>Updates:</strong> On Linux servers with apt, dnf or apk the agent counts the updates and security fixes that wait, on Debian and Ubuntu it also says when a restart is due. It never installs anything.</li>
+          </ul>
+        </div>
+        <div class="fact-panel card">
+          <p class="fact-panel-title">When a warning comes</p>
+          <ul class="fact-list">
+            <li>TLS certificate: 14 days before its end, or the number you set</li>
+            <li>Domain: 30, 14, 7 and 1 day before its end, and once after it</li>
+            <li>A registry that does not publish the date, such as .eu or .de: you type it in and it is watched the same way</li>
+            <li>Only the name of the domain is sent to the registry, and any domain can be left out</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Feature 6 -->
+      <div class="feature-row reverse">
+        <div class="feature-text">
+          <span class="feature-number">06</span>
+          <h2>Small repairs, when you allow them</h2>
+          <p>
+            Some outages end the same way every time: somebody restarts a service. The monitoring can do that for you. All of it is off until you switch it on.
+          </p>
+          <ul class="feature-bullets">
+            <li><strong>Services:</strong> A Linux server restarts a service you listed in its own agent.cfg once the monitor of that service has been down for two minutes.</li>
+            <li><strong>WAN:</strong> A router restarts a WAN it has been without for five minutes while it runs on its backup.</li>
+            <li><strong>Rented servers:</strong> A server that its SolusVM panel reports as switched off is switched on again. It is never switched off.</li>
+          </ul>
+        </div>
+        <div class="fact-panel card">
+          <p class="fact-panel-title">The limits</p>
+          <ul class="fact-list">
+            <li>At most three tries in 24 hours, 15 minutes apart</li>
+            <li>Nothing during planned maintenance</li>
+            <li>Every try is in the history</li>
+            <li>A message when it gives up</li>
+          </ul>
+        </div>
+      </div>
     </div>
   </section>
 
   <!-- CTA Section -->
   <section class="section">
     <div class="container text-center cta-container">
-      <h2>Ready to take complete control?</h2>
-      <p>Try Blood Kings Monitoring today. Completely free and open-source.</p>
+      <h2>Try it on your own hosting</h2>
+      <p>It is free and open source. The server needs PHP, MySQL and a cron job, no Docker.</p>
       <div class="cta-buttons">
-        <a href="/download/" class="btn btn-primary">Download & Install</a>
-        <a href="/docs/" class="btn btn-secondary">Explore Documentation</a>
+        <a href="/download/" class="btn btn-primary">Download and install</a>
+        <a href="/docs/" class="btn btn-secondary">Read the documentation</a>
       </div>
 
 
@@ -308,6 +360,14 @@ import { demoUrl } from '../config';
     font-size: var(--text-sm);
     font-weight: 600;
     color: var(--brand-500);
+  }
+
+  @media (pointer: coarse) {
+    .fact-panel-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+    }
   }
 
   /* CTA container styling */

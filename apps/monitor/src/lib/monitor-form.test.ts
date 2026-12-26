@@ -160,7 +160,9 @@ describe('formFromMonitor -> formToPayload: an untouched edit saves back what is
     ['agent_service', 'nginx', 'nginx', null],
   ])('%s', (type, target, savedTarget, savedPort) => {
     const mon = monitor({ ...CONFIGURED, type, target, category: 'Weby' });
-    expectSameBody(saveBack(mon), configuredPayload({ type, target: savedTarget, port: savedPort }));
+    // A limit stored where nothing measures a response goes with the first save.
+    const limit = type === 'vps' || type === 'agent_service' ? { latency_threshold_ms: null } : {};
+    expectSameBody(saveBack(mon), configuredPayload({ type, target: savedTarget, port: savedPort, ...limit }));
   });
 
   it('teamspeak: the voice port goes back next to the ServerQuery port (R344)', () => {
@@ -183,7 +185,12 @@ describe('formFromMonitor -> formToPayload: an untouched edit saves back what is
     const mon = monitor({ ...CONFIGURED, type: 'heartbeat', target: '', category: 'Weby' });
     expectSameBody(
       saveBack(mon),
-      configuredPayload({ type: 'heartbeat', heartbeat_interval: 86400, heartbeat_grace: 600 })
+      configuredPayload({
+        type: 'heartbeat',
+        heartbeat_interval: 86400,
+        heartbeat_grace: 600,
+        latency_threshold_ms: null,
+      })
     );
   });
 
@@ -289,6 +296,14 @@ describe('formToPayload: numbers', () => {
     });
   });
 
+  it('a limit of the response goes only with a type that measures one', () => {
+    const limitOf = (type: string) =>
+      formToPayload({ ...emptyMonitorForm(), type, latencyThresholdMs: '250' }, null, null).latency_threshold_ms;
+    for (const type of ['web', 'port', 'dns', 'teamspeak', 'minecraft', 'discord', 'openwrt'])
+      expect(limitOf(type), type).toBe(250);
+    for (const type of ['vps', 'agent_service', 'heartbeat']) expect(limitOf(type), type).toBeNull();
+  });
+
   it('a new password is sent, an empty one is not', () => {
     const form = { ...emptyMonitorForm(), sqPassword: 'tajne', rconPassword: '' };
     expect(formToPayload(form, null, null)).toMatchObject({ sq_password: 'tajne', rcon_password: null });
@@ -342,13 +357,25 @@ describe('heartbeat interval and grace (R145)', () => {
 });
 
 describe('switches the server may not have sent', () => {
-  it('log lines go out only for a router whose value is known', () => {
+  it.each([
+    ['log lines', 'logLinesEnabled', 'log_lines_enabled'],
+    ['the automatic restart of the WAN', 'restartWan', 'restart_wan'],
+  ] as const)('%s go out only for a router whose value is known', (_label, field, key) => {
     const unknown = formFromMonitor(monitor({ type: 'openwrt' }));
-    expect('log_lines_enabled' in formToPayload(unknown, 6, 42)).toBe(false);
-    const known = formFromMonitor(monitor({ type: 'openwrt', logLinesEnabled: true }));
-    expect(formToPayload(known, 6, 42).log_lines_enabled).toBe(1);
-    const notRouter = formFromMonitor(monitor({ type: 'vps', logLinesEnabled: true }));
-    expect('log_lines_enabled' in formToPayload(notRouter, 6, 42)).toBe(false);
+    expect(key in formToPayload(unknown, 6, 42)).toBe(false);
+    const saved = (on: boolean) => saveBack(monitor({ type: 'openwrt', [field]: on }))[key];
+    expect([saved(true), saved(false)]).toEqual([1, 0]);
+    const notRouter = formFromMonitor(monitor({ type: 'vps', [field]: true }));
+    expect(key in formToPayload(notRouter, 6, 42)).toBe(false);
+  });
+
+  it('the check of the certificate goes out only for a website whose value is known', () => {
+    expect('cert_check' in formToPayload(formFromMonitor(monitor({ type: 'web' })), 6, 42)).toBe(false);
+    const saved = (on: boolean) => saveBack(monitor({ type: 'web', certCheck: on })).cert_check;
+    expect([saved(true), saved(false)]).toEqual([1, 0]);
+    expect('cert_check' in formToPayload(formFromMonitor(monitor({ type: 'port', certCheck: false })), 6, 42)).toBe(
+      false
+    );
   });
 
   it('the public switch goes out only after a click', () => {
@@ -358,12 +385,12 @@ describe('switches the server may not have sent', () => {
     expect(formToPayload({ ...form, publicChoice: false }, 6, 42).is_public).toBe(0);
   });
 
-  it('both go out in their place: after remote actions, the public one last', () => {
-    const mon = monitor({ ...CONFIGURED, type: 'openwrt', target: '', category: 'Weby' });
+  it('all three go out in their place: after remote actions, the public one last', () => {
+    const mon = monitor({ ...CONFIGURED, type: 'openwrt', target: '', category: 'Weby', restartWan: true });
     const form = { ...formFromMonitor(mon), publicChoice: false };
     expectSameBody(
       formToPayload(form, mon.id, mon.assetId),
-      configuredPayload({ type: 'openwrt' }, { log_lines_enabled: 0, is_public: 0 })
+      configuredPayload({ type: 'openwrt' }, { log_lines_enabled: 0, restart_wan: 1, is_public: 0 })
     );
   });
 });

@@ -110,7 +110,7 @@ describe('Detail: stav a poslední kontrola', () => {
   const statusBox = async () => {
     show();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: /Služby/ }, SLOW));
-    const title = await screen.findByText('Stav Služby');
+    const title = await screen.findByText('Stav služby');
     return within(title.parentElement as HTMLElement);
   };
 

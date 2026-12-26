@@ -14,10 +14,6 @@
  *   form sends any more, a 303 to /app with nothing done.
  */
 require_once __DIR__ . '/bootstrap.php';
-// After bootstrap.php: db.php sets the session cookie's flags first.
-if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
-    @session_start();
-}
 
 if (isset($_GET['state']) && (isset($_GET['code']) || isset($_GET['error']))) {
     $oauth_forward = [];
@@ -48,7 +44,9 @@ if ($bk_legacy_action === 'logout') {
         bk_audit_log($pdo, 'logout');
     }
     unset($_SESSION['admin_logged_in']);
-    session_destroy();
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_destroy();
+    }
     header('Cache-Control: no-store');
     header('Location: ' . bk_app_url('/setup'), true, 303);
     exit;

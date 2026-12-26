@@ -43,6 +43,7 @@ beforeAll(async () => {
     import('@/components/regions-panel'),
     import('@/components/dashboard-layout-editor'),
     import('./dashboard-traffic'),
+    import('./dashboard-panels'),
   ]);
 }, 30_000);
 
@@ -75,7 +76,7 @@ afterEach(() => {
 const show = () =>
   render(
     <LanguageProvider>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/?view=panels']}>
         <DashboardPage />
       </MemoryRouter>
     </LanguageProvider>

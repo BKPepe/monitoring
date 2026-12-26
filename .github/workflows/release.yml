@@ -126,6 +126,13 @@ jobs:
             exit 1
           fi
 
+          # It runs on other people's domains: a page naming ours would send
+          # their search results and visitors to bloodkings.eu.
+          if unzip -p "$OUT/bloodkings-monitoring.zip" 'app/*.html' | grep -n 'bloodkings\.eu'; then
+            echo "::error::a page in the package points at bloodkings.eu (listed above)"
+            exit 1
+          fi
+
           # The agent scripts stay attached on their own, as before.
           bash scripts/assemble-agents.sh "$OUT"
           (cd "$OUT" && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)

@@ -9,11 +9,6 @@ require_once __DIR__ . '/db.php';
 
 $is_cli = php_sapi_name() === 'cli';
 if (!$is_cli) {
-    // config.php has usually started the session already; a second call only
-    // printed a notice. db.php set the cookie flags either way.
-    if (session_status() === PHP_SESSION_NONE) {
-        session_start();
-    }
     // The role is read from the users table, not the session: a demoted or
     // deleted administrator keeps the old session until logging out.
     $bk_health_role = false;
@@ -130,6 +125,14 @@ try {
     add_check($checks, $all_ok, 'schema_version', false, $e->getMessage());
 }
 
+// 3b. Without a key everyone who knows the address of cron.php may start the
+// checks (at most every BK_CRON_OPEN_GAP seconds). The installer makes one,
+// an older install or a cleared field may have none.
+$cron_key_set = (string)get_setting('cron_key', '') !== '';
+add_check($checks, $all_ok, 'Cron key', $cron_key_set, $cron_key_set
+    ? 'set'
+    : 'not set, so anyone who knows the address of cron.php can start the checks. Set one in Settings and add it to the scheduler\'s address (?key=...)');
+
 // 4. Agent files exist
 $agent_files = ['agent.sh', 'agent.py', 'agent.ps1', 'agent_openwrt.sh'];
 foreach ($agent_files as $af) {
@@ -189,7 +192,7 @@ try {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="icon" type="image/png" href="assets/favicon.png">
+    <link rel="icon" type="image/png" sizes="48x48" href="assets/favicon.png?v=2">
     <title>Health Check — <?php echo htmlspecialchars($site_title); ?></title>
     <style>
         :root { color-scheme: light dark; --bg: #f5f6f8; --panel: #fff; --text: #16191f; --muted: #5a6370; --line: #dde1e6; --ok: #0e7346; --bad: #b3141e; }

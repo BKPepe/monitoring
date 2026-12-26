@@ -1,4 +1,6 @@
 node_modules
+# tsc -b writes it on every build, so a tracked copy showed as a change after each one.
+*.tsbuildinfo
 
 # apps/status (self-hosted PHP status dashboard) - secrets and generated files
 apps/status/config.php

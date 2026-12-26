@@ -109,7 +109,9 @@ started, and its answer gets `state`. /app is the one next to the
 A monitor belongs to the accounts assigned to it, and one monitor can have
 several. An administrator sees and changes every monitor. A `user` account sees
 only its assigned monitors, read-only, together with its own profile and alert
-subscriptions for those monitors. A monitor the caller may not see answers 404,
+subscriptions for those monitors. The one thing it can do to a device is switch
+its rented server on, once an administrator allows it (`hosting_start_allow`).
+A monitor the caller may not see answers 404,
 the same as one that does not exist, so ids cannot be probed. Rows marked
 **assigned monitor** follow this rule, and list actions return only the visible
 monitors.
@@ -300,7 +302,8 @@ correctly configured webhook, so the watchdog can report
 
 Verification is a GET to the webhook address (Discord returns the webhook object
 there), so nothing is posted to the channel. The result is cached for an hour -
-otherwise hammering `/api/watchdog` would make the worker hammer Discord.
+otherwise hammering `/api/watchdog` would make the worker hammer Discord. The
+whole answer is kept for a minute and `checkedAt` says when it was made.
 
 ### `POST /api/watchdog/test`
 
@@ -411,6 +414,85 @@ The feed is linked from the status page head (`<link rel="alternate">`), so
 readers find it on their own. Its `<link>`, the channel's and each item's,
 is that status page: `/app/public`, with `?page=slug` for a page's feed.
 
+### One message for changes that come together
+
+Not an endpoint but the behaviour of cron and `agent_api.php`. Monitors whose
+state changes in the same way in one run of checks are one message. A hosting
+with five sites that goes down and comes back is two messages, not ten.
+
+The incident is opened or closed at the moment the state changes, and the alert
+is written to `alert_queue`. Cron sends what it has queued after its last check,
+or once the oldest alert has waited a minute. A report of an agent sends its
+own before it is answered. A process claims its rows, and deletes each once the
+message is sent. If it dies on the way, the next run of cron takes the rows over
+(unclaimed for two minutes, or claimed ten minutes ago), so a message may come
+twice but is not lost. When the sending ends in an error three times, the row is
+deleted and the outgoing message log says so (`channel` `none`, `failed`).
+
+A message holds only what its receiver is to hear on that channel:
+
+- an account the monitors it has that channel switched on for, and if that is
+  one of them, the message is the same as for one monitor
+- Discord, Slack and Telegram the monitors that post to that address, the shared
+  one or their own
+- public subscribers the monitors of the public page, without the reason
+- PagerDuty each monitor on its own, because an incident there belongs to one
+
+A message about several returns also names the monitors that are still down. A
+list that is too long for the channel says how many are left.
+
+`alert_grouping` (admin → Notifications) set to `0` sends every alert at once
+and on its own. It is `1` by default.
+
+What only follows from an outage that has been told gets no message of its own,
+whatever the switch says. That the agent on the same machine is silent too is in
+the reason of the outage. It becomes `agent_offline` once the service is back
+for eleven minutes and the agent is not. An agent that goes silent while the
+service runs is told as before, and so is one that still reported after the
+service had gone down.
+
+### Quiet hours
+
+Not an endpoint but the behaviour of cron and `agent_api.php`. In the quiet
+hours only what cannot wait goes out, the rest is held in `alert_queue` until
+they end. They are the same for every recipient and channel.
+
+Settings (admin → Notifications):
+
+| Key | Meaning |
+|---|---|
+| `quiet_hours_enabled` | `1` enables them, off by default |
+| `quiet_hours_from` | The hour they begin, 0-23 by the server's clock, default 22 |
+| `quiet_hours_to` | The hour they end, default 7. It may be the next day |
+
+What waits is a named list (`BK_ALERT_QUIET_STATUSES`): warnings, the end of a
+warning and planned maintenance. That is a slow answer, a certificate that
+expires or does not pass the check, CPU, RAM or disk over the limit, a storage
+warning, a slower WAN port, a full connection table, a silent DNS resolver, a
+lost public address, a restarted server and one short of memory. Everything else
+goes out at once, also a status nobody has thought of yet:
+
+- an outage and a return, also to public subscribers
+- an agent that went silent, a lost connection or LTE backup and their return
+- a disk that is failing, a router without its firewall rules, a failed service
+  of a server and a machine that runs on its battery
+- the escalation, and the notices about a server switched on from its hosting
+  panel, a restarted service and the check of the site's own API
+
+The notices about an ending domain and about a broken channel are written after
+the quiet hours end. The daily reminder and the digests have times of their own.
+
+Cron sends what was held in its first run after the end, once the alerts of that
+run are out. It is one message, also with `alert_grouping` off: every alert has
+a line with its time, monitor and state, an SMS only the names and how many
+alerts there are. In the outgoing message log its `status` is `quiet_hours`. A
+receiver who is to hear one of the alerts alone gets it as if nothing had held
+it. Switching the quiet hours off releases them as well.
+
+What is waiting is in `held` of `action=notification_log`. The same hour twice,
+or a value that is no hour, means no quiet hours: `save_settings` refuses both
+with a 400, and one fixed in `config.php` holds nothing back.
+
 ### Escalation of unacknowledged outages
 
 Not an endpoint but cron behaviour. An outage alert used to be sent once and
@@ -511,7 +593,8 @@ real email of the logged-in user - it used to return a hardcoded
 keys of the OAuth providers that have a client ID set (`github`, `google`,
 `discord`, `gitlab`; `[]` = none), so the login page draws only buttons that
 work. The client ID itself is never sent. `pending2fa` is `true` while a
-sign-in waits for its 2FA code (`action=login_2fa`).
+sign-in waits for its 2FA code (`action=login_2fa`). `privacy` is `true` when the
+privacy page names an operator and a contact, so it is worth a link.
 
 ---
 
@@ -528,8 +611,10 @@ with `scope=public`, gets the public set (see "Which monitors are public") with
 allowlisted `details` keys.
 
 An administrator's list also carries `isPublic` (the effective answer: the
-owner's choice, or the type's default when never chosen) and `logLinesEnabled`
-(whether a router may send its masked log lines, see `agent_api.php`), and
+owner's choice, or the type's default when never chosen), `logLinesEnabled`
+(whether a router may send its masked log lines, see `agent_api.php`),
+`restartWan` (whether a router's lost WAN is restarted by itself), `certCheck`
+(whether a website's certificate is verified), and
 `heartbeatIntervalSecs` / `heartbeatGraceSecs` (a heartbeat's interval and grace
 in seconds, `null` when not set) so the edit form saves back what is stored.
 
@@ -556,7 +641,8 @@ the SPA's `lib/status.ts`): `up`, `warning`, `down`, `maintenance`, `paused`,
 the monitor's own id, which is a different id space. An administrator's
 `unreachableTarget: true` marks a check against a private-network target whose
 device has a live agent (`vps`/`openwrt`) that `convert_to_agent_check` can hand
-it to.
+it to. A user's `canStartServer: true` marks the monitors of a server the
+account may switch on (`server_power_on`).
 
 ### `POST api.php?action=save_monitor`
 
@@ -585,6 +671,8 @@ Selected parameters:
 | `allowed_actions` | `openwrt` | Only with `remote_actions_enabled` |
 | `is_public` | all | On the public status page: `true`/`false` (or `1`/`0`); `null` hands the choice back to the type's default. Left out = unchanged. Anything else is `400 {"error": "invalid_switch", "invalidKeys": ["is_public"]}` |
 | `log_lines_enabled` | `openwrt` | Whether the router may send its masked log lines (default on). Left out = unchanged; not a boolean = `400 invalid_switch` |
+| `restart_wan` | `openwrt` | Whether a lost WAN is restarted by itself while the router runs on its backup (default off, see `pending_action`). Goes off when `allowed_actions` does not name `restart_wan`. Switching it on needs a password from the last ten minutes. Left out = unchanged, not a boolean = `400 invalid_switch` |
+| `cert_check` | `web` | Whether to tell about a certificate a browser would not take (default on, see `check_stages`). It never makes an outage, and the expiry date is watched either way. Left out = unchanged, not a boolean = `400 invalid_switch` |
 
 `asset_id` names an existing device; an id with no row in `assets` is `400`.
 `null` or a left-out `asset_id` gives a new monitor (`id: 0`) a device of its
@@ -644,15 +732,15 @@ answers 409.
 | `action=speedtest_history&monitor_id=&limit=` | assigned monitor | The router's speed tests (newest first, `limit` 1-200) and 7 / 30 / 365-day averages, split by the line that carried each test. See "Router health" below |
 | `action=daily_uptime&days=` | public status / assigned | Daily availability in time (see "Availability is measured in time" below): today live, finished days from `uptime_daily`. A day an agent was silent is `down` and its `detail` says for how long. Each day carries its coverage (C-7): `status` is `up`, `warning`, `down`, `maintenance`, `partial` (nothing worse, but under 90 % of the day's time measured) or `nodata` (nothing measured) - never `paused`. `warning` counts as available: `uptimePct` is (up + warning) / measured, with `degradedMin` beside it; `downMin`, `maintenanceMin`, `measuredSecs` and `expectedSecs` (the time the monitor existed that day, today until now) and `coveragePct` (`null` for a day rebuilt from check counts, whose time nobody knows). `day` is the date as `Y-m-d`. A finished day's `avgMs` and check counts come from `uptime_daily` too, which outlives the 30-day log retention, so `days=90` keeps the response curve and the check sentence of days 31-90; the raw logs are read only for today and for days the rollup has not reached yet |
 | `action=uptime_windows` | public status / assigned | Per-monitor availability for 24 h / 7 d / 30 d / 90 d in time; `d1` is the last 24 hours, the others are calendar days with today included. An unmeasured window is `null`, never 100. Each row carries `since`, the first day with data in the 90-day window, and the answer carries `windowStart` (`d7`, `d30`, `d90`: each window's first day); both are server-local `Y-m-d`, so "90 days" over six weeks of history can say where its data starts |
-| `action=check_stages&monitor_id=` | assigned monitor | Check breakdown (DNS/TCP/TLS/HTTP, ServerQuery) |
+| `action=check_stages&monitor_id=` | assigned monitor | Check breakdown (DNS/TCP/TLS/HTTP, ServerQuery). `tls.state` says whether the certificate passes: `ok`, `off` when nobody asks (`cert_check`), `null` when it could not be found out, or what is wrong with it: `name` (issued for another name), `expired`, `not_yet`, `self_signed`, `unknown_ca`, `issuer` (the issuer could not be verified, most often a missing intermediate certificate) and `other`. `tls.host` is the server that has it, which may be one that only redirects. The first four send a message after two checks in a row, the last three depend on the list of authorities of the hosting and are only among the findings |
 | `action=regions&days=` | public status / assigned | Availability by measurement location (`checked_from`). Each location carries `country`, the ISO 3166-1 alpha-2 code read from its label (a pre-fix Cloudflare label is corrected first), `null` when the label names none - the public page draws its own flag from it, never a guessed one; the public projection keeps `location`, `country` and `successRate` |
 | `action=health` | public status / assigned | Health score 0-100 of the network (`network`, with its named `deductions`) and, in the app view, of each monitor the viewer may see (`assets`: `monitorId` and the whole per-monitor score with `components` and `deductions`), see "Health score" below. The public view answers with the network-level score of the public set only, without the hardware components and without a score per monitor |
 | `action=public_status` | public status / assigned | Summary for the public page: `status` is the overall verdict (see "One overall verdict"), with `totalMonitors`, `downMonitors`, `warningMonitors`, `unknownMonitors`, `unmeasuredMonitors`, `maintenanceMonitors` and the average availability. `lastUpdated` is the newest real check, `null` when nothing was measured. `nodes` are the agent and host monitors only (`online`, `warning`, `offline`, `maintenance`, `unknown`); `latencyMs` is a node's newest response time measured since its last status change (the check that made the change included; a node with no recorded change is not bounded), and only while it is `online` or `warning`; otherwise, or when nothing was measured since the change, `null`. Inside the app a `user` account gets totals over its assigned monitors |
 | `action=badge[&monitor_id=][&type=uptime][&lang=en]` | public | Embeddable SVG badge (60 s cache): live state, or 30-day availability with `type=uptime`; without `monitor_id` it prints the overall verdict of the public set. An unknown monitor, or one off the public page for a caller who may not see it, is 404 |
 | `action=websites_overview` | assigned monitor | Sites with certificates and availability in the window (`sla7` / `sla30` / `sla365` in time, calendar days with today included; `null` = nothing measured). `sslAlertDays` is the limit cron alerts at (`ssl_alert_days`). A web monitor also carries `httpStatusCode`, the HTTP code cron's latest check recorded (a remote probe's row records none; read fresh, not from the cache; `null` = that check recorded none), and `httpCheckedAt` |
 | `action=monitor_insights&monitor_id=` | assigned monitor | Derived observations for one monitor; `status` is the monitor's state in the shared vocabulary (`key`, `label`, `tone`, `icon`), and the summary sentence is worded per state - maintenance, paused or waiting for data is no longer "currently down". `statusSentence` is the same summary without its top concern and without the all-clear (the state and a pressure line only): the asset page lists the findings right under it. `health` is the monitor's health score with its breakdown (see "Health score" below; `null` = it could not be computed, a `score` of `null` = not enough data). A TeamSpeak monitor's summary quotes `health.score`; the old `healthScore` is TeamSpeak's own area score and stays only for older clients |
-| `action=findings&monitor_id=&limit=&offset=&lang=` (or `&summary=1`) | assigned monitor | One findings feed (C-12): the attention reasons (outage, warning, a silent agent, a private target, a certificate, a metric over its limit, an agent update), the knowledge tips, the insights and the router recommendations in one list. A tip that repeats an attention reason of the same monitor (a CPU/RAM/disk tip next to its metric, the certificate tip) is left out. Each finding: `key`, `source` (`status`, `certificate`, `check`, `metric`, `tip`, `agent`, `insight`, `router`), `kind`, `severity` (`critical`, `warning`, `info`), `monitorId` / `monitorName` / `monitorType`, `title`, `detail`, `action`, `since`, and for a router recommendation the full item in `rec`. A status finding's `detail` is the message of the newest check that found the monitor in its current state since it entered it (`last_status_change`, 120 s earlier for the row that set it; null when there is none), not of a newer row in another state, of an earlier spell of the same state or of a remote probe's row (`monitor_logs.source = 'probe'`). Sorted critical first. Paged by `limit` (1-500, default 50) and `offset`; `total`, `counts` per severity, `devices` (per device: `worst` and counts, over the whole list), `monitorsChecked`, `muted` (router items the owner muted), `canMute`. `monitor_id` = one device. A source that failed is named in `sourceErrors` - the list is then incomplete, not clean. An item there carries `source`, `monitorId` and `error`, one of `attention_unavailable`, `tips_unavailable`, `insights_unavailable` and `router_recommendations_unavailable`. `summary=1` answers only `total`, `counts`, `devicesWithFindings`, `monitorsChecked`, `sourceErrors` and `generatedAt`, for a bell or a badge that polls; the fleet's counts are kept for a minute per viewer (`cachedAt` when they came from there) and cleared by a mute or an archive. The full list is always fresh |
-| `action=ui_config` | public | Appearance settings for the frontend (logo, names, the accent colour as `#rrggbb` or null) |
+| `action=findings&monitor_id=&limit=&offset=&lang=` (or `&summary=1`) | assigned monitor | One findings feed (C-12): the attention reasons (outage, warning, a silent agent, a private target, a certificate, a metric over its limit, an agent update, waiting system updates or a pending restart, a hosting link the automatic start cannot rely on, a domain whose registration ends), the knowledge tips, the insights and the router recommendations in one list. A tip that repeats an attention reason of the same monitor (a CPU/RAM/disk tip next to its metric, the certificate tip) is left out. Each finding: `key`, `source` (`status`, `certificate`, `domain`, `check`, `metric`, `tip`, `agent`, `update`, `insight`, `router`), `kind`, `severity` (`critical`, `warning`, `info`), `monitorId` / `monitorName` / `monitorType`, `title`, `detail`, `action`, `since`, and for a router recommendation the full item in `rec`. A status finding's `detail` is the message of the newest check that found the monitor in its current state since it entered it (`last_status_change`, 120 s earlier for the row that set it, null when there is none), not of a newer row in another state, of an earlier spell of the same state or of a remote probe's row (`monitor_logs.source = 'probe'`). Sorted critical first. Paged by `limit` (1-500, default 50) and `offset`. Next to the list: `total`, `counts` per severity, `devices` (per device: `worst` and counts, over the whole list), `monitorsChecked`, `muted` (router items the owner muted), `canMute`. `monitor_id` = one device. A source that failed is named in `sourceErrors` - the list is then incomplete, not clean. An item there carries `source`, `monitorId` and `error`, one of `attention_unavailable`, `tips_unavailable`, `insights_unavailable` and `router_recommendations_unavailable`. `summary=1` answers only `total`, `counts`, `devicesWithFindings`, `monitorsChecked`, `sourceErrors` and `generatedAt`, for a bell or a badge that polls. The fleet's counts are kept for a minute per viewer (`cachedAt` when they came from there) and cleared by a mute or an archive. The full list is always fresh |
+| `action=ui_config` | public | Appearance settings for the frontend (logo, names, the accent colour as `#rrggbb` or null) and `privacy` for the page `/app/privacy`: `operator`, `contact`, `policyUrl` (or null) and `keeps`, the times cron deletes personal data by. `privacy` is null while the operator or the contact is empty |
 | `action=alerts_read_state` | logged in | Read-alert watermark (`readUpToId`) |
 | `action=convert_to_agent_check` | admin | Turns an agent-watched process into a monitor of its own |
 
@@ -1001,9 +1089,9 @@ LTE backup; that figure is real, it is just not the line speed.
 
 | Endpoint | Access | Description |
 |---|---|---|
-| `action=get_settings` / `save_settings` | admin | Global settings. A key with a documented default (`bk_settings_defaults()` in db.php: the alert switches, timeouts, SLA goal, ...) reads as that default while it is unset or stored empty, never as `''`. A secret (`bk_settings_secret_keys()`: passwords, tokens, webhook URLs) reads as `••••••` and its last four characters, and that masked value sent back is not stored. The on/off switches (`agent_notifications_enabled`, `agent_notify_admin_only`, `daily_reminder_enabled`, `escalation_enabled`) take exactly `'1'` or `'0'`: any other value, above all `''`, makes the whole save a 400 that writes nothing and lists the keys in `invalidKeys` |
+| `action=get_settings` / `save_settings` | admin | Global settings. A key with a documented default (`bk_settings_defaults()` in db.php: the alert switches, timeouts, SLA goal, ...) reads as that default while it is unset or stored empty, never as `''`. A secret (`bk_settings_secret_keys()`: passwords, tokens, webhook URLs) reads as `••••••` and its last four characters, and that masked value sent back is not stored. The on/off switches (`agent_notifications_enabled`, `agent_notify_admin_only`, `alert_grouping`, `quiet_hours_enabled`, `daily_reminder_enabled`, `escalation_enabled`) take exactly `'1'` or `'0'`: any other value, above all `''`, makes the whole save a 400 that writes nothing and lists the keys in `invalidKeys`. So does a `privacy_contact` that is neither an e-mail nor a web address, and a `privacy_policy_url` that is not a web address. Quiet hours need two different whole hours from 0 to 23 |
 | `action=test_notification` | admin | POST `{channel}` (email/discord/telegram/slack): sends one real test message with the saved settings, returns `{ok, message}` |
-| `action=notification_log&monitor_id=&kind=&channel=&ok=&delivery=&from=&to=&q=&before_id=&limit=&summary=1` | admin | What was sent, to whom, on which channel and whether it went. A row is written for a failure too - that is the interesting half. Since `send_email()` logs centrally, this is every kind of message, not only alerts: `kind` filters them (`alert`, `daily_reminder`, `digest`, `invitation`, …), `channel` the route, `ok=0` the failures alone, `q` is a substring of the recipient. `from`/`to` take a date or a date and time; a bare date in `to` means that whole day, and a value that cannot be parsed is a 400 rather than a silently wider answer. Paging is by cursor - pass the returned `nextCursor` as `before_id` - because rows keep arriving while somebody reads, and an offset page would repeat one row and skip another. `kinds` and `channels` in the answer list the values present in the WHOLE log, so a filter can never remove the option that would undo it. `ok` means only "not refused". What is known beyond that is `delivery`: `sent` = the provider confirmed it took the message (an SMTP 250 with its queue id, CallMeBot's "Message queued", a webhook 2xx; it does not confirm that the message reached the phone or mailbox), `failed` = refused or unreachable, `unknown` = nobody confirmed it (PHP `mail()` returned true, CallMeBot 210, a timeout after the request left), `skipped` = the daily reminder's quiet day. `error` carries the reason for `failed` and `unknown`, `providerReply` the provider's own words without the message, phone numbers or keys. Rows from before the result was recorded have `deliveryRecorded: false` and a derived `delivery`, never better than they proved: `ok=1` on WhatsApp or on e-mail without SMTP reads `unknown`. `delivery=failed,unknown` filters by a comma list of those four values; anything else is a 400. `summary=1` adds `last24h` and `last7d` (`total` attempts without the skipped rows, `sent`, `unknown`, `failed`, and the same per channel), likewise over the whole log and never narrowed by the filters: it feeds the "something did not go out" banner, and a banner a filter can talk out of a failure is worse than none. Every status change is stored as kind `alert`, recoveries included, so an `alert` row also carries `alertTone` (`good` = a recovery, `warn` = a warning, `bad` = an outage; the class the alert e-mail uses, derived from `status` when read, so older rows have it too; `null` for every other kind). The body of a message is never stored; rows are pruned after 180 days |
+| `action=notification_log&monitor_id=&kind=&channel=&ok=&delivery=&from=&to=&q=&before_id=&limit=&summary=1` | admin | What was sent, to whom, on which channel and whether it went. A row is written for a failure too - that is the interesting half. Since `send_email()` logs centrally, this is every kind of message, not only alerts: `kind` filters them (`alert`, `daily_reminder`, `digest`, `invitation`, …), `channel` the route, `ok=0` the failures alone, `q` is a substring of the recipient. `from`/`to` take a date or a date and time. A bare date in `to` means that whole day, and a value that cannot be parsed is a 400 rather than a silently wider answer. Paging is by cursor - pass the returned `nextCursor` as `before_id` - because rows keep arriving while somebody reads, and an offset page would repeat one row and skip another. `kinds` and `channels` in the answer list the values present in the WHOLE log, so a filter can never remove the option that would undo it. `ok` means only "not refused". What is known beyond that is `delivery`: `sent` = the provider confirmed it took the message (an SMTP 250 with its queue id, CallMeBot's "Message queued", a webhook 2xx, none of which says that the message reached the phone or mailbox), `failed` = refused or unreachable, `unknown` = nobody confirmed it (PHP `mail()` returned true, CallMeBot 210, a timeout after the request left), `skipped` = the daily reminder's quiet day. `error` carries the reason for `failed` and `unknown`, `providerReply` the provider's own words without the message, phone numbers or keys. Rows from before the result was recorded have `deliveryRecorded: false` and a derived `delivery`, never better than they proved: `ok=1` on WhatsApp or on e-mail without SMTP reads `unknown`. `delivery=failed,unknown` filters by a comma list of those four values, anything else is a 400. `summary=1` adds `last24h` and `last7d` (`total` attempts without the skipped rows, `sent`, `unknown`, `failed`, and the same per channel), likewise over the whole log and never narrowed by the filters: it feeds the "something did not go out" banner, and a banner a filter can talk out of a failure is worse than none. It also adds `held`, what the quiet hours hold back: `count` alerts, the `monitors` they are about and `untilIso`, or `null` when nothing waits. `untilIso` is `null` when those hours are over and the next run of cron sends it. One message about several monitors is one row: its `monitorId` is null, `monitors` lists them (`id`, `name`), and `monitor_id=` finds it for each. Every status change is stored as kind `alert`, recoveries included, so an `alert` row also carries `alertTone` (`good` = a recovery, `warn` = a warning, `bad` = an outage, `null` for every other kind). It is the class the alert e-mail uses, derived from `status` when read, so older rows have it too. The body of a message is never stored, and rows are pruned after 180 days |
 | `action=site_health` | admin | Faults of the site itself that no data path reports, for the warning on the dashboard. `configOutput` is `null`, or what config.php printed while it loaded: `bytes`, `where` (`before_open_tag` = text or a BOM ahead of `<?php`, `after_close_tag` = text after the last `?>` beyond the one newline PHP swallows, `inside` = an echo or a displayed PHP notice) and `excerpt` (the first 16 bytes as printable ASCII, control bytes escaped, anything that looks like a password or a token masked). db.php holds such bytes back from every response, so the API keeps answering clean JSON while the file is wrong; `health.php` fails its `config.php output` check for as long as they are there. `selfCheck` is `null` before cron's first run, or cron's latest check of this site's own public API: every 4 minutes (every run while it fails or recovers) cron reads `action=public_status` over HTTP from the origin of the `site_url` setting plus `/status/api.php`, the way /app does, and wants a 200 with a JSON object carrying `status`, `totalMonitors`, `downMonitors`, `uptimePercent`, `lastUpdated` and `nodes`; output of config.php (`configOutput` above) fails the check too, since it no longer reaches the API. It holds `state` (`ok`, `failed`, `recovering` after the first pass that follows an announced failure, or `unconfigured` when `site_url` is empty), `url`, `checkedAt`, `failures` in a row, `since`, `reason` (for example `2 bytes before the JSON: "Ah"`), `lastOkAt`, `alertAttemptAt` and `alertResult` (`sent`, `unknown`, `failed`, `no_channel`, or `null` while the first failure waits for a second). The second failure in a row is announced once to every administrator by e-mail and WhatsApp and on the shared Discord, Slack, Telegram and Pushover channels (kind `admin_notice`, status `self_check_failed`, each attempt in the outgoing-message log with its own result); a notice no channel took is retried after an hour, and a recovery (`self_check_restored`) is announced only after an announced failure, once the check passes twice in a row. A persistent HTTP 403 usually means a proxy's bot protection blocks the hosting's own address |
 | `action=notification_health` | admin | Which channel has stopped reaching whom, for the warning on the dashboard and on the outgoing-message page. It reads the last 7 days of `alert`, `daily_reminder`, `digest`, `admin_notice` and `escalation` rows (not the skipped ones, at most the newest 5000; `truncated` says when the cut was hit). For every channel and recipient the latest attempt decides: `failed` or `unknown` is a problem, and so is a WhatsApp acceptance whose reply says "0 messages left" (the quota is spent). A later confirmed send clears it. `problems[]` holds `channel`, `recipient` masked (`•••` and the last three digits of a number, the first letter and the domain of an address; `null` for a webhook), the account's `username` when the address belongs to one, `state`, `sinceIso` (the first attempt after the last confirmed one), `lastAtIso`, `count`, `lastReason`, `lastSentAtIso` (`null` = nothing confirmed in the window) and `legacy` (derived from rows without a recorded provider reply). A database error is a 500, never an empty list |
 | `action=interface_traffic_daily&monitor_id=&days=` | assigned monitor | Traffic per day and interface, busiest first. A missing day means nothing was reported that day, not zero traffic. A day above the interface's link speed x 24 h (from `lan_ports`, else 10 Gbit/s) is a counter artefact: that value is `null` and `rejected` names it (`rx`, `tx`). The first reading of an interface is its baseline and bytes across a gap over midnight are booked to no day |
@@ -1013,6 +1101,20 @@ LTE backup; that figure is real, it is just not the line speed.
 | `action=redetect_location` | admin | Forces a fresh geolocation lookup for the server and stores it in `ip_loc_local` |
 | `action=router_recommendation_mute` | admin | POST `{monitor_id, key, muted, reason?}`: silences one router recommendation (or takes the mute back). The severity is re-evaluated on the server, never taken from the body, so a mute silences the finding as it is today and not a worse version of it. An unknown rule id is 400, an archived monitor is refused, and every change writes an `audit_log` row |
 | `action=wan_settings_save` | admin | POST `{monitor_id, plan_down_mbit?, plan_up_mbit?, plan_ok_pct?}`: the router's tariff. `null` or an empty string clears a value; a number outside 1-100000 (30-100 for the percentage) is a 400 and is never clamped, because a clamped plan is a plan the owner did not enter. An absent `probe_enabled` key leaves the stored consent alone |
+| `action=hosting_link&asset_id=` | admin | A device's link to the control panel of its hosting (SolusVM 1): `{"link": null}`, or `link` with `panel` (scheme, host and port of its address), `state` (`online`, `offline` or `disabled`, `null` when the last question brought none or nobody has asked), `error` (why it brought none: `unreachable`, `certificate`, `http`, `not_solusvm`, `refused` or `unexpected`), `detail` (in the words of the panel or of curl), `checkedAt`, `autoStart` (cron may switch the server on), `people` (the accounts with the role `user` that see a monitor of the device: `id`, `name` and `mayStart`) and `starts`, the last three start commands of 30 days, the newest first: `at`, `by` (`cron`, `admin` or `user`), `user` (the name of such a user, `null` for the others and once the account is deleted), `error` (why it did not go through, `null` when the panel took it), `detail` and `backAt` (when the server was heard again, `null` until then). No answer carries the key or the hash. An unknown device is 404, here and in the six below |
+| `action=hosting_link_save` | admin | POST `{asset_id, panel, key?, hash?}`: stores the link, with a password from the last ten minutes. Only `https` is taken. A missing `key` or `hash` keeps the stored one, but only while the panel's address stays the same. A wrong field is a 400 with its name in `invalidKeys`. A new key forgets the state the old one had brought |
+| `action=hosting_link_test` | admin | POST `{asset_id}`: asks the panel for the server's status, stores what it said and returns the link. Its certificate is verified and a redirect is not followed, because the same key can also switch the server off. Nothing here ever sends that, nor a restart. A device without a link is 404, here and in the three about starting |
+| `action=hosting_link_delete` | admin | POST `{asset_id}`: forgets the link, its key and who else could switch the server on |
+| `action=hosting_start` | admin | POST `{asset_id}`: asks the panel for the status and, when it is `offline`, sends the command to switch the server on. Any other status is only stored and returned. A second command within a minute is 409 |
+| `action=hosting_auto_start` | admin | POST `{asset_id, enabled}`: lets cron switch the server on, or stops it. Allowing it needs a password from the last ten minutes and a link that has brought a state, else 409. Cron asks the panel once a monitor of the device fails or its agent falls silent, and sends the command when the panel has said `offline` for five minutes and nothing on the device has been heard for six. It tries at most three times in 24 hours, a quarter of an hour apart. A device in maintenance, a server the provider has blocked and one that still answers are left alone. Every attempt is in the history. The administrators are told about the first one, about the return and when no attempt is left, and once in an outage why nothing is being done |
+| `action=hosting_start_allow` | admin | POST `{asset_id, user_id, allowed}`: lets a user switch the server on, or takes it back. Allowing it needs a password from the last ten minutes, a link that has brought a state, else 409, and an account from `people`, else 404. The permission ends for good once the account sees no monitor of the device any more or becomes an administrator |
+| `action=server_power&asset_id=` | user allowed by `hosting_start_allow` | The server of a device as such a user sees it, in `link`: `next` says what a command would come to now: `start` (it would go to the panel), `wait` (one was sent less than a quarter of an hour ago), `gave_up` (the users have sent three in 24 hours), `answers` (something on the device was heard in the last two minutes), `fine` (the monitoring misses nothing there) or `maintenance`. `nextAt` is when `wait` or `gave_up` ends. `state` and `error` are what the panel has said since the device was last heard and since it took the last command, `null` when nobody has asked since then. `error` is only ever `unavailable`, and `checkedAt` is the time. `starts` are the last three commands: `at`, `by` (`you`, `user`, `admin` or `cron`), `error` and `backAt`. Everybody else gets the 404 of an unknown device, an administrator too, who has `hosting_link` |
+| `action=server_power_on` | user allowed by `hosting_start_allow` | POST `{asset_id}`: does what `hosting_start` does and answers like `server_power`. When `next` is anything but `start` it is 409 and the panel is not asked. An answer other than `offline` is good for a minute, so the panel is not asked more often. The command is in the history of the device without a name, in the audit log with it, and the administrators are told. Nobody can switch a server off here |
+| `action=service_restart&monitor_id=` | admin | The services that the server of a monitor lets be restarted, the names in `RESTART_SERVICES` of its `agent.cfg`: `agent` (`monitorId`, `name` and `seenAt` of the device's monitor whose agent offers them, `null` when none does), `services` (`name` and `state`: systemd's `active`, `reloading`, `inactive`, `failed`, `activating` or `deactivating`, `masked` or `missing` for one that cannot be started, `null` when the agent cannot tell), `rule` (the service restarted by itself when this monitor is down, `null` for none) and `restarts`, the last three of 30 days, the newest first: `service`, `automatic` (`false` for an administrator's), `at`, `stage` (`waiting` for the agent's next report, `running`, `done`, `failed`, or `silent` when the agent never came for it or never answered) and `message`, the agent's words. An unknown monitor is 404, here and in the two below |
+| `action=service_restart_now` | admin | POST `{monitor_id, service}`: queues a restart, which the agent gets in the answer to its next report. A service the server does not offer is 400. An agent silent for eleven minutes is 409, and so is a restart of the same service that has not ended yet |
+| `action=service_restart_rule` | admin | POST `{monitor_id, service}`: sets the service that is restarted by itself when this monitor is down, with a password from the last ten minutes. An empty `service` switches it off. The restart goes out in the answer to a report that says the service is `inactive` or `failed`, once the monitor has been down for two minutes and the machine up for five. It is tried at most three times in 24 hours, a quarter of an hour apart, and never while a monitor of the device is in maintenance. The administrators are told how each attempt went, and once in an outage that there will be no more |
+| `action=domains` | assigned monitor | The registered names of the websites and the day each registration ends. Cron asks the registry of each once a day, one a run: over RDAP at the address in IANA's list, and when its ending is not there, over WHOIS if the registry says the day so (`.sk`, `.io`, `.it`). Where it does not, or does not know the name, DNS is asked whether the domain is still there. `alertDays` is the setting `domain_alert_days`: the administrators get the first message so many days ahead, 0 = none. `domains` starts with those deleted or gone, then the one that ends first. Each has `name` (`example.cz` of `https://www.example.cz/shop`), `monitorIds` (its websites this account sees), `state` (`off` when nobody watches it, `unknown` without the day, `ok`, `ending` within the limit, and once that day is over `ended`, `expired` when the registry has confirmed it, `renewing` when the registry has extended it on its own and the company it was bought from can still take that back, and on any day `deleted` when the registry is deleting it or has it no more, or `gone` when a domain whose registry does not say the day has left DNS and none of its websites runs), `endsOn` (a day, `null` = not known), `daysLeft` (below zero once it is over), `watched`, `yearly` (`.eu`: its registry does not publish the day and extends every registration by a year, so a day typed in moves by a year after the end while the domain is in DNS) and `registry`, what came of the last question: `ok`, `renewing`, `deleted`, `not_found`, `no_date`, `no_answer` (asked again in an hour), `no_service` when there is nobody to ask (`.eu`, `.de`, `.at`), `gone` as in `state`, `null` = not asked yet. Nobody is asked about a domain that is not watched. A website on an IP address, a local name or a name of a shared service (`pages.dev`, `github.io`) has none |
+| `action=domain_save` | admin | POST `{name, endsOn, watched}`: stores the day a registration ends, and whether to warn about it. An empty `endsOn` forgets the day and without `endsOn` it stays as it is. The day its registry says next replaces it, only a registration the registry has extended on its own keeps the later day somebody typed in. Answers like `action=domains`. A name no website runs on is 404. What is not a date, is over or is more than eleven years away is 400. The messages go out from the hour of the daily reminder, after the registries have been asked: at the limit, two weeks, a week and a day ahead, once after the end and once when it is `deleted` or `gone` |
 | `action=presets` / `save_preset` / `delete_preset` | public read, admin write | Metric profiles; `save_monitor` assigns one to a monitor (`preset_id`) |
 | `action=status_pages` / `save_status_page` / `delete_status_page` | list public, hidden pages and writes admin | Public status pages |
 | `action=status_page&slug=` | public, a hidden page admin | One status page by its slug, for the public page: `title`, `description`, `monitorIds` (empty = every public monitor) and `displayOptions` with every default filled in. A hidden page answers 404 to anyone but an administrator, the same as a page that does not exist, so slugs cannot be probed. A missing `slug` is 400; a failed read is `500 {"error": "status_page_unavailable"}`, never a 404 |
@@ -1023,7 +1125,7 @@ LTE backup; that figure is real, it is just not the line speed.
 | `action=upload_logo` | admin | Status page logo |
 | `action=send_digest&period=` | admin | Manual digest send |
 | `action=digest_preview&period=` | admin | The weekly (`period=weekly`) or monthly (`period=monthly`) digest as `text/html`, the very page the e-mail carries, in the viewing admin's e-mail language (else the global one). Nothing is sent and the trend snapshot the next real digest compares against is not touched. Any other `period`, a missing one included, is a 400 rather than a weekly digest. The app opens this preview; admin.php's twin went with the legacy UI (D1) |
-| `action=trigger_remote_action` | admin | Action on a router (allowed ones only) |
+| `action=trigger_remote_action` | admin | Action on a router (allowed ones only). It waits for the next report of the agent, and one that has waited for a quarter of an hour fails and is never sent |
 | `action=discovered_services` / `import_discovered_service` | admin | Service Discovery |
 | `action=get_subscriptions` / `save_subscriptions` | logged in | Alert subscriptions, limited to the monitors the account can see; each value is what the alert really uses (an admin without a row follows the monitor's and the profile's switches). The save replaces all of the account's rows: a monitor left out of the list loses its row (an admin then follows those switches, a `user` gets no alerts about it). Each row may carry `shown`, the values the form loaded, and only the channels that differ from it change; without `shown` the stored values count as shown, with 0 for NULL or a missing row (what clients before `shown` displayed). An untouched channel keeps what was stored (an admin's stays NULL and follows those switches). An admin's changed channel equal to what those switches give is stored as NULL, so it keeps following them. A row that means the same as none is not kept |
 | `action=public_subscribe` / `public_subscribe_confirm` / `public_unsubscribe` | public | E-mail subscription for visitors without accounts: double opt-in (nothing is sent until the owner confirms), IP rate limit on sign-up, neutral responses (no enumeration), one-click unsubscribe link in every mail |
@@ -1042,7 +1144,9 @@ the keys of `bk_settings_keys()` minus `bk_settings_secret_keys()`, the values
 the settings page masks; runtime rows (caches, per-user layouts, node
 locations, `schema_version`) are not settings and stay out. The cron key
 stays out too, although the settings page shows it in full: it authorises
-`node_api.php`, `cron.php?key=` and agent registration (see below).
+`node_api.php`, `cron.php?key=` and agent registration (see below). `domains`
+carries the days somebody typed in and the domains nobody watches. The other
+days come back from the registries.
 
 The settings key list lives in exactly one place (`bk_settings_keys()` in
 `db.php`) and `run_settings_parity_lint.php` checks that the UI never asks for a
@@ -1070,8 +1174,31 @@ identifier, an array is capped at 8 KB and at most 64 new keys are added at once
 `action_result` arrives as a separate lightweight POST - the confirmation of a
 performed Remote Action. It carries no telemetry fields, so it is handled before
 their validation. Its `status` is `executed` or `failed`; anything else is
-stored as `failed`. Agents never put it in a full report, and the server does
-not read it there.
+stored as `failed`. The first answer to an action that was sent counts, and only
+that one. Agents never put it in a full report, and the server does not read it
+there.
+
+`restart_services` (`agent.sh`, `agent.py`) is what the server lets the
+dashboard restart: at most ten services, each with its `name` and `state`, or
+`null` when `RESTART_SERVICES` in `agent.cfg` names none or the agent takes no
+actions. The dashboard offers nothing else, and the agent refuses any other
+name.
+
+**What a report raises by itself** (`agent_alerts.php`), subject to the
+`agent_notifications_enabled` switch. The event is written to the timeline
+either way:
+
+| Status | From | When |
+|---|---|---|
+| `server_rebooted` | `uptime` | The machine started after the report before. Only in the timeline when it was planned (a maintenance window, `reboot_required` in the report before), when an outage of the device was already told, and for six hours after the last such alert |
+| `oom_kill` | `oom_kills` | The kernel ended a process for lack of memory, once in 24 hours. Never for a container (`virtualization`), which sees the count of its whole host. That is the event `oom_kill_host` |
+| `storage_failing`, `storage_recovered` | `smart` | A disk that was not told yet fails its own test, and all of them pass again |
+| `ups_on_battery`, `ups_power_back` | `ups_status` | `OB` for two minutes, at once with `LB`, and `OL` for two minutes. `agent.ps1` is left out, it cannot tell a UPS from the battery of a laptop |
+| `service_failed`, `service_restored` | `restart_services` | A listed service is `failed` for two minutes. One that a monitor restarts (`restart_service`) is left to that monitor for a quarter of an hour, and for as long as it is down |
+
+A router says its restart and its lack of memory only in the timeline. While the
+agent's own monitor is in maintenance nothing is said, and what is still wrong
+afterwards is.
 
 **Heartbeat after a refused report** (agent 0.1.15): when the server refuses a
 report whole (400, 413 or 422), the agent follows it with
@@ -1100,13 +1227,22 @@ fresh install its own `cron_key`; with both empty, registration is refused
 **The answer is the way back to the agent, not only a receipt.**
 
 - With a Remote Action waiting (Remote Actions on for the monitor and the
-  action among its allowed ones) the answer carries `pending_action`:
+  action among its allowed ones, or the restart of a service on a server whose
+  report carries `restart_services`) the answer carries `pending_action`:
   `action_id`, `action`, `timestamp`, `nonce` and `signature`, the
   HMAC-SHA256 of `action=…|ts=…|nonce=…` keyed with the monitor's
   `agent_key`. The agent acts only on a valid signature. `service_name`
   travels outside the signed string, because deployed agents sign exactly
   those three fields. One action per answer, marked `sent` as it goes out,
   so it is never signed and sent twice.
+- A router with `restart_wan` switched on gets a `restart_wan` nobody asked
+  for when its WAN has been lost for five minutes (`wan_lost`), the router has
+  been up for five and the WAN port has a link. The report also has to say that
+  the traffic goes another way: `wan_up` is `false`, or `mwan3_active_gw` names
+  another interface than `wan`. A ping that fails is not enough, because where
+  the provider drops pings the reports still come over that very WAN. It is
+  tried at most three times in 24 hours, a quarter of an hour apart, and never
+  while a monitor of the device is in maintenance.
 - A report with `speedtests[]` (agent 0.1.7, at most 50 taken per report)
   gets `speedtests_acked`: the timestamp of the newest stored item (a
   re-sent one counts) older than every item whose store failed. The agent
@@ -1252,7 +1388,7 @@ timing side channel); with `cron_key` empty every call is 403.
 
 A node downloads the list of monitors to check and posts results back with its
 `location`, stored as the row's `checked_from`. That value is what fills
-`action=regions`.
+`action=regions`. `post_results` takes POST only, anything else is 405.
 
 A posted result only adds a row to `monitor_logs`, with `source = 'probe'`
 (set by the server, never taken from the post). The monitor's status,
@@ -1313,8 +1449,8 @@ it did, a probe's of that time included, until the 30-day logs prune it.
 | `metrics.php?token=…` | Prometheus text 0.0.4 | token | Scraping by an external Prometheus; disabled when no token is set. The token may also be sent as an `Authorization: Bearer` header |
 | `badge.php?id=&type=` | 302 | public | Deprecated alias - redirects to `action=badge` (old README embeds keep working) |
 | `widget.php?id=` | 302 | public | Deprecated alias - redirects to `action=badge&type=uptime`, the 30-day availability its HTML card headlined. The card's iframe never showed on another site (`X-Frame-Options: SAMEORIGIN`); an `<img>` of the badge does |
-| `health.php` | JSON | admin or CLI | Database schema completeness check, and that config.php prints nothing. `Schema tables` and `Schema columns` name every table and column schema.sql creates that the database lacks (cron's daily self-test logs the same list); without a readable schema.sql both fail. `schema_version` fails while the stored version is not the one db.php expects: a migration step failed for real (the check names it, and db.php runs the list again 10 minutes after each failed run), migrations.php is missing, or an upload is half done |
-| `cron.php[?key=…]` | text | CLI or `cron_key` | Data collection; from the web only with the key |
+| `health.php` | JSON | admin or CLI | Database schema completeness check, that config.php prints nothing and that `cron_key` is set. `Schema tables` and `Schema columns` name every table and column schema.sql creates that the database lacks (cron's daily self-test logs the same list). Without a readable schema.sql both fail. `schema_version` fails while the stored version is not the one db.php expects: a migration step failed for real (the check names it, and db.php runs the list again 10 minutes after each failed run), migrations.php is missing, or an upload is half done |
+| `cron.php[?key=…]` | text | CLI or `cron_key` | Data collection, from the web only with the key. An install without one lets a web call in once 45 s have passed since the last run started (an earlier call is answered 200 and does nothing), and `health.php` fails its `Cron key` check |
 | `api.php?action=portal_status` | JSON | public | The game portal's servers: `teamspeak`, `minecraft` and `discord`, each with `status` (`up` / `down` / `warning` / `maintenance`; `unknown` while collection is stale; `null` when no public monitor covers the game), `online` (`up` or `warning`, a degraded server still answers), `checkedAt` and `name`, plus `clients_online` / `clients_max`, `players_online` / `players_max` / `version` or `online_count` / `total_count`. One monitor per game: the first by id of exactly that type on the public page. A count is given only while the server is online and is `null` when nobody measured it; `total_count` is always `null` (Discord's widget has no member total). `api.php` with no action answers the same with `Deprecation: @1793750400` (2026-11-04) and becomes a 400 like any unknown action once the portal calls `portal_status`. A failure is `500 {"error": "overview_unavailable"}` |
 
 ---

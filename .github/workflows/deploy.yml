@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+  # Manual run: publish the site again after its variables below changed.
+  workflow_dispatch:
 
 # One deploy at a time, the newest waiting: two pushes close together could
 # finish in either order, and an older build that finished last overwrote
@@ -12,8 +14,14 @@ concurrency:
   group: deploy-cloudflare
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
+    # Production is main. A manual run from another branch would put that
+    # branch on Cloudflare.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     name: Build & Deploy
     steps:
@@ -30,8 +38,16 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Who runs the site and the token of its visit counter
+      # (apps/site/src/lib/site-facts.js). They are repository variables, so a
+      # name and a contact need not stay in the git history. While they are
+      # not set, the site has neither a privacy page nor a counter.
       - name: Run builds
         run: npm run build
+        env:
+          SITE_OPERATOR: ${{ vars.SITE_OPERATOR }}
+          SITE_CONTACT: ${{ vars.SITE_CONTACT }}
+          SITE_ANALYTICS_TOKEN: ${{ vars.SITE_ANALYTICS_TOKEN }}
 
       - name: Deploy Frontend to Cloudflare Pages
         uses: cloudflare/wrangler-action@v4

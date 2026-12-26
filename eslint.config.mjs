@@ -11,6 +11,17 @@ import reactHooks from 'eslint-plugin-react-hooks';
  * nastavení) a hlídání nepoužitého kódu (repo neslo mrtvé komponenty
  * i mrtvé exporty měsíce).
  */
+/**
+ * `res.json().catch(() => ({}))` read a hosting's own page (maintenance, a web
+ * server error) as `{}` with HTTP 200, so a save, a delete or an unsubscribe
+ * that never happened looked done. apiBody() in api/app-api.ts throws then.
+ */
+const jsonFallbackBan = {
+  selector:
+    "CallExpression[callee.property.name='catch'][callee.object.callee.property.name='json'][arguments.0.body.type='ObjectExpression']",
+  message: 'Odpověď API čtěte přes apiBody() z @/api/app-api: stránka hostingu s HTTP 200 by se jinak hlásila jako úspěch.',
+};
+
 export default tseslint.config(
   {
     ignores: [
@@ -68,8 +79,15 @@ export default tseslint.config(
             message: 'Emoji v titulku sekce: použijte ikonu z lucide-react.',
           },
         ]),
+        jsonFallbackBan,
       ],
     },
+  },
+  {
+    // The same ban for .ts files. A later block's rule replaces an earlier
+    // one, so the .tsx files keep theirs in the block above.
+    files: ['apps/monitor/src/**/*.ts'],
+    rules: { 'no-restricted-syntax': ['error', jsonFallbackBan] },
   },
   {
     files: ['**/*.astro', '**/*.js'],

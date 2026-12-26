@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { HeartPulse, Copy, Check, RefreshCw, AlertTriangle } from 'lucide-react';
 import { useLanguage } from '@/context/language-context';
 import { ErrorState, LoadingState } from '@/components/ui/states';
+import { confirmed } from '@/lib/ask';
 
 interface HeartbeatInfo {
   monitorId: number;
@@ -197,18 +198,16 @@ export function HeartbeatCard({ monitorId }: { monitorId: number }) {
           variant="ghost"
           size="sm"
           disabled={regenerating}
-          onClick={() => {
-            if (
-              !window.confirm(
-                t(
-                  'hb.regenerate_confirm',
-                  'Vygenerovat nový token? Stará adresa přestane fungovat a je nutné ji přepsat všude, kde je zadaná.'
-                )
-              )
-            ) {
-              return;
-            }
-            regenerate();
+          onClick={async () => {
+            const sure = await confirmed({
+              text: t(
+                'hb.regenerate_confirm',
+                'Vygenerovat nový token? Stará adresa přestane fungovat a je nutné ji přepsat všude, kde je zadaná.'
+              ),
+              action: t('hb.regenerate', 'Nový token'),
+              danger: true,
+            });
+            if (sure) regenerate();
           }}
           className="gap-1.5"
         >

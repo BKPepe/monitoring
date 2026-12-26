@@ -93,7 +93,7 @@ describe('Nastavení → Notifikace: kanály po řádcích (W2-11)', () => {
   it('čerstvá instalace: typ SMS brány bez přihlašovacích údajů není „Nastaveno“ (V-04)', async () => {
     serveSettings({ sms_gateway_type: 'twilio', twilio_sid: '', twilio_token: '', twilio_from: '', smtp_host: '' });
     await openTab(/Notifikace/);
-    expect(within(row('SMS Gateway Notifikace')).getByText('Nenastaveno')).toBeTruthy();
+    expect(within(row('Notifikace přes SMS bránu')).getByText('Nenastaveno')).toBeTruthy();
     expect(within(row('E-mail \\(SMTP\\)')).queryByText('Nastaveno')).toBeNull();
   });
 
@@ -119,7 +119,7 @@ describe('Nastavení → Notifikace: kanály po řádcích (W2-11)', () => {
   it('brána „Žádná“ se zbylými údaji Twilia není „Nastaveno“ (R296)', async () => {
     serveSettings({ sms_gateway_type: '', twilio_sid: 'AC1', twilio_token: 'tok', twilio_from: '+420700000000' });
     await openTab(/Notifikace/);
-    expect(within(row('SMS Gateway Notifikace')).getByText('Nenastaveno')).toBeTruthy();
+    expect(within(row('Notifikace přes SMS bránu')).getByText('Nenastaveno')).toBeTruthy();
   });
 
   it('Test je jen u nastaveného kanálu a výsledek se ukáže na jeho řádku', async () => {

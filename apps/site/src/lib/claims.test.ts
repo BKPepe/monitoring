@@ -16,7 +16,8 @@ const UNBACKED = [
   /dual-stack/i,
   /\bLTS\b|\b2 years\b|\b2 roky\b|dva roky/i, // no long-term support promise exists
   /100 ?% open[- ]source/i, // R317: the bundled PHPMailer is LGPL-2.1, not MIT
-  /isolated cach|čtou z cache/i, // R312: the public status answer is not served from a cache of its own
+  /isolated cach|čtou z cache|cache targets|oddělenou cache/i, // R312: the public status answer is not served from a cache of its own
+  /status (page|stránk)[^.]*(custom|own|vlastní) (sub)?dom/i, // a status page has its own slug, not its own domain
   /target, code, and response latency/i, // R312: an alert carries name, state, time and error
   /každá stránka má SVG odznak|each page has an SVG badge/i, // R313: the badge has no page parameter
   /IP adresy a chybové stavy nikdy/i, // R315: alerts and the IP location lookups do leave the server
@@ -24,16 +25,14 @@ const UNBACKED = [
 
 /**
  * Traces of the old install paths: a server image that was never published,
- * timings nobody measured, a systemd unit no agent installs, an invented
- * first release, and commands that download from or register against the
- * author's own server. The one server guide is InstallServer.astro, the
+ * timings nobody measured, a systemd unit no agent installs, and commands
+ * that download from or register against the author's own server. The one server guide is InstallServer.astro, the
  * agent steps come from the app's agent-install.ts.
  */
 const OLD_INSTALL = [
   /bkpepe\/monitoring:latest/i,
   /60 seconds|60 sekund|under two minutes|in seconds/i,
   /journalctl|systemd/,
-  /v0\.1\.0-alpha[^"]*(released|vydán)|Initial Alpha Release/i,
   /bloodkings\.eu\/status/,
 ];
 
@@ -106,6 +105,13 @@ describe('web tvrdí jen to, co produkt umí', () => {
       .filter((f) => f.path.endsWith('features.astro'))
       .flatMap((f) => lines(f.text).filter(({ line }) => /token[^.;]*(Windows|Docker)/i.test(line)));
     expect(claims).toEqual([]);
+  });
+
+  // The dictionaries drop this claim once the visit counter is on
+  // (site-facts.test.ts). Written anywhere else it would stay and be false.
+  it('že web nic nenačítá od třetích stran, tvrdí jen slovníky', () => {
+    const claims = hits([/no third-party requests|nothing from third parties|(nenačítá od|požadavky na) třetí/i]);
+    expect(claims.filter((claim) => !/^i18n\/(en|cs)\.ts:/.test(claim))).toEqual([]);
   });
 
   // R317: the pages called it all open source under MIT while the bundled

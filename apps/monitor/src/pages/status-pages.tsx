@@ -6,10 +6,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Plus, Pencil, Trash2, ExternalLink, Eye, EyeOff, Globe, Code, Mail, PanelsTopLeft } from 'lucide-react';
-import { appApi, type ApiMonitor } from '@/api/app-api';
+import { apiBody, appApi, type ApiMonitor } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { LoadingState, ErrorState, EmptyState } from '@/components/ui/states';
+import { confirmed } from '@/lib/ask';
 
 export interface DisplayOptions {
   showRegions: boolean;
@@ -83,7 +84,7 @@ export function StatusPagesPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
     } catch (e) {
       setSubDeleteError(
@@ -104,7 +105,7 @@ export function StatusPagesPage() {
         if (Array.isArray(d?.pages)) setPages(d.pages);
         setError(null);
       })
-      .catch(() => setError(t('sp.load_error', 'Status stránky se nepodařilo načíst.')));
+      .catch(() => setError(t('sp.load_error', 'Stavové stránky se nepodařilo načíst.')));
   }, [t]);
 
   React.useEffect(() => {
@@ -116,7 +117,8 @@ export function StatusPagesPage() {
   }, [load]);
 
   const remove = async (page: StatusPage) => {
-    if (!window.confirm(t('sp.delete_confirm', { title: page.title }, `Smazat stránku „${page.title}"?`))) return;
+    const text = t('sp.delete_confirm', { title: page.title }, `Smazat stránku „${page.title}“?`);
+    if (!(await confirmed({ text, action: t('common.delete', 'Smazat'), danger: true }))) return;
     try {
       const res = await fetch('/status/api.php?action=delete_status_page', {
         method: 'POST',
@@ -124,7 +126,7 @@ export function StatusPagesPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: page.id }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       setNotice(t('sp.deleted', 'Stránka smazána.'));
       load();
@@ -141,7 +143,7 @@ export function StatusPagesPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={t('sp.title', 'Status Stránky')}
+        title={t('sp.title', 'Stavové stránky')}
         subtitle={t('sp.subtitle', 'Vyberte, které služby uvidí veřejnost, a pod jakou adresou.')}
         actions={
           isAdmin && (
@@ -243,7 +245,7 @@ export function StatusPagesPage() {
         <EmptyState
           boxed
           icon={<PanelsTopLeft />}
-          title={t('sp.empty_title', 'Zatím žádná status stránka')}
+          title={t('sp.empty_title', 'Zatím žádná stavová stránka')}
           hint={t(
             'sp.empty_desc',
             'Hlavní přehled na /app/public funguje i bez toho. Vlastní stránka se hodí, když chcete zveřejnit jen část služeb — třeba pro zákazníky.'
@@ -378,7 +380,7 @@ function PageDialog({
           displayOptions: display,
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       onSaved();
     } catch (e) {
@@ -399,7 +401,7 @@ function PageDialog({
       >
         <DialogHeader className="border-b border-border">
           <DialogTitle>
-            {page ? t('sp.edit_title', 'Upravit stránku') : t('sp.new_title', 'Nová status stránka')}
+            {page ? t('sp.edit_title', 'Upravit stránku') : t('sp.new_title', 'Nová stavová stránka')}
           </DialogTitle>
         </DialogHeader>
 

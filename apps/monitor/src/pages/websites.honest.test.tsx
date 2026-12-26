@@ -30,7 +30,14 @@ const web = (id: number, name: string, status: string, extra: Record<string, unk
   ...extra,
 });
 
-function stubApi(overview: Response) {
+const WEBS = [
+  web(1, 'Eshop', 'up'),
+  web(2, 'Blog', 'maintenance'),
+  web(3, 'Forum', 'down', { responseMs: null }),
+  web(4, 'Novy', 'unknown', { lastCheck: null, responseMs: null }),
+];
+
+function stubApi(overview: Response, monitors: unknown[] = WEBS) {
   vi.stubGlobal(
     'fetch',
     vi.fn((input: RequestInfo | URL) => {
@@ -39,17 +46,7 @@ function stubApi(overview: Response) {
         return Promise.resolve(
           json({ authenticated: true, user: { id: 1, username: 'a', role: 'admin' }, csrfToken: 't' })
         );
-      if (url.includes('action=monitors'))
-        return Promise.resolve(
-          json({
-            monitors: [
-              web(1, 'Eshop', 'up'),
-              web(2, 'Blog', 'maintenance'),
-              web(3, 'Forum', 'down', { responseMs: null }),
-              web(4, 'Novy', 'unknown', { lastCheck: null, responseMs: null }),
-            ],
-          })
-        );
+      if (url.includes('action=monitors')) return Promise.resolve(json({ monitors }));
       if (url.includes('action=websites_overview')) return Promise.resolve(overview);
       return Promise.resolve(json({}));
     })
@@ -119,6 +116,24 @@ describe('Weby: HTTP kód a stav bez výmyslů (W2-10)', () => {
     expect(document.body.textContent).not.toContain('cPanel statistik');
     // Eshop up, Forum down; Blog (maintenance) and Novy (no data) are not a verdict.
     expect(screen.getByText('1 z 2 dostupných právě teď')).toBeTruthy();
+  });
+
+  it('certifikát, přes který prohlížeč nepustí, není „Platný“, a neověřovaný to řekne', async () => {
+    const days = (name: string, id: number, state: string, host: string | null) =>
+      web(id, name, 'up', { details: { ssl_days_remaining: 60, cert_state: state, cert_host: host } });
+    stubApi(json({ slaGoal: 99.9, sslAlertDays: 14, monitors: {} }), [
+      days('Eshop', 1, 'ok', null),
+      days('Blog', 2, 'name', 'www.blog.example.test'),
+      days('Forum', 3, 'off', null),
+    ]);
+    renderPage();
+    await screen.findByRole('heading', { name: 'Eshop' }, { timeout: 3000 });
+    expect(card('Eshop').textContent).toContain('Platný — vyprší za 60 dní');
+    const bad = within(card('Blog')).getByText(/Je vystavený na jiné jméno \(www\.blog\.example\.test\)/);
+    expect(bad.className).toContain('text-warning');
+    expect(card('Blog').textContent).not.toContain('Platný');
+    expect(card('Forum').textContent).toContain('Neověřuje se — vyprší za 60 dní');
+    expect(screen.getByText('Certifikáty, které neprošly ověřením').parentElement?.textContent).toContain('1/3');
   });
 
   it('když selže sám seznam webů, dlaždice ukážou pomlčky, ne vymyšlené nuly (V-06)', async () => {

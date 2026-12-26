@@ -1,8 +1,13 @@
 // node --test root/*.test.mjs - no dependencies, so CI runs it before `npm ci`.
-/* global URL */
+/* global process, URL */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import {
   addMonthsUtc,
   errorPageProblems,
@@ -109,7 +114,7 @@ test('publicStatusPageUrls: jen veřejné stránky, slug se escapuje', () => {
 });
 
 test('publicStatusPageUrls: chybová odpověď API shodí krok, žádná tichá prázdná mapa', () => {
-  assert.throws(() => publicStatusPageUrls({ error: 'Status stránky se nepodařilo načíst.' }), /no "pages" array/);
+  assert.throws(() => publicStatusPageUrls({ error: 'Stavové stránky se nepodařilo načíst.' }), /no "pages" array/);
   assert.throws(() => publicStatusPageUrls(null), /no "pages" array/);
   assert.throws(() => publicStatusPageUrls({ pages: [{ isPublic: true }] }), /without a slug/);
 });
@@ -137,6 +142,32 @@ test('sitemapXml: platné XML, escapované &, bez duplicit a bez vymyšleného l
 
 const BLOCK = readFileSync(new URL('./htaccess.block', import.meta.url), 'utf8');
 const PORTAL = 'RewriteEngine On\nRewriteRule ^hra/(.*)$ index.php?p=$1 [L,QSA]\n';
+
+test('build: mapa webu má stránky portálu, stav služeb a jen veřejné vlastní stránky', async () => {
+  const pages = [
+    { slug: 'hry', isPublic: true },
+    { slug: 'tajna', isPublic: false },
+  ];
+  const server = createServer((_, res) => res.end(JSON.stringify({ pages })));
+  await new Promise((done) => server.listen(0, '127.0.0.1', () => done(undefined)));
+  const out = mkdtempSync(join(tmpdir(), 'bk-root-'));
+  try {
+    const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+    const env = { ...process.env, BK_ROOT_ORIGIN: `http://127.0.0.1:${port}` };
+    const script = new URL('./deploy.mjs', import.meta.url).pathname;
+    await promisify(execFile)(process.execPath, [script, 'build', out], { env });
+    assert.deepEqual(sitemapLocs(readFileSync(join(out, 'sitemap.xml'), 'utf8')), [
+      'https://bloodkings.eu/',
+      'https://bloodkings.eu/branding/',
+      'https://bloodkings.eu/soukromi/',
+      'https://bloodkings.eu/app/public',
+      'https://bloodkings.eu/app/public?page=hry',
+    ]);
+  } finally {
+    server.close();
+    rmSync(out, { recursive: true });
+  }
+});
 
 test('mergeHtaccess: chybějící blok se připojí za portál, portál zůstane bajt po bajtu', () => {
   const { content, action } = mergeHtaccess(PORTAL, BLOCK);
@@ -203,6 +234,61 @@ test('htaccess.block: soubory v adresářích a ErrorDocument podpožadavky zůs
     '',
   ]) {
     assert.ok(!closed(path), `/${path} se nesmí zavřít`);
+  }
+});
+
+test('htaccess.block: zavře seznam nasazených souborů a zruší hlavičku, kterou portál nastavuje', () => {
+  const files = BLOCK.match(/^<Files "\.ftp-deploy-sync-state\.json">\n([\s\S]*?)^<\/Files>$/m);
+  assert.match(files?.[1] ?? '', /<IfModule mod_authz_core\.c>\s*Require all denied\s*<\/IfModule>/);
+  assert.match(BLOCK, /<IfModule mod_headers\.c>(?:(?!<\/IfModule>)[\s\S])*^\s*Header unset X-XSS-Protection$/m);
+  const live = 'Header set X-XSS-Protection "1; mode=block"\n';
+  const { content } = mergeHtaccess(live, BLOCK);
+  assert.ok(content.indexOf('Header unset X-XSS-Protection') > content.indexOf(live), 'zrušení musí stát až za nastavením');
+});
+
+test('první nasazení se zavřeným seznamem: sondy se nezmění, check-root odmítne jen otevřený seznam', async () => {
+  const LIST = '/.ftp-deploy-sync-state.json';
+  const own = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+  const out = mkdtempSync(join(tmpdir(), 'bk-root-'));
+  let listClosed = false;
+  const server = createServer((req, res) => {
+    const { pathname } = new URL(req.url ?? '/', 'http://localhost');
+    const send = (status, body) => {
+      res.statusCode = status;
+      res.end(body);
+    };
+    if (pathname === '/status/api.php') send(200, '{"pages":[]}');
+    else if (pathname === '/robots.txt') send(200, own('./robots.txt'));
+    else if (pathname === '/sitemap.xml') send(200, readFileSync(join(out, 'sitemap.xml'), 'utf8'));
+    else if (pathname === LIST && !listClosed) send(200, '{"data":[]}');
+    else if (pathname === LIST || pathname === '/.env') send(403, own('./errors/403.html'));
+    else if (['/', '/branding/', '/soukromi/', '/app/public', '/status/'].includes(pathname)) send(200, 'ok');
+    else send(404, own('./errors/404.html'));
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', () => done(undefined)));
+  try {
+    const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+    const env = { ...process.env, BK_ROOT_ORIGIN: `http://127.0.0.1:${port}` };
+    const script = new URL('./deploy.mjs', import.meta.url).pathname;
+    const run = (...args) =>
+      promisify(execFile)(process.execPath, [script, ...args], { env }).then(
+        ({ stdout }) => stdout.trim(),
+        (e) => e.stderr.trim()
+      );
+    await run('build', out);
+    const before = join(out, 'before.json');
+    await run('statuses', before);
+    assert.deepEqual((await run('check-root')).split('\n'), [
+      `::error::${LIST} answered HTTP 200, expected 403`,
+      `::error::${LIST} is not the branded 403 page`,
+    ]);
+    // A difference here would put the portal's original .htaccess back.
+    listClosed = true;
+    assert.match(await run('same-statuses', before), /^probes unchanged/);
+    assert.equal(await run('check-root'), 'bloodkings.eu root files: OK');
+  } finally {
+    server.close();
+    rmSync(out, { recursive: true });
   }
 });
 

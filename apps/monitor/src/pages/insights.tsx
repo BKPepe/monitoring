@@ -2,9 +2,11 @@ import * as React from 'react';
 import { Link } from 'react-router';
 import {
   Activity,
+  CalendarClock,
   BellOff,
   Bot,
   Cpu,
+  Download,
   Info,
   Lightbulb,
   ListChecks,
@@ -59,12 +61,14 @@ const SEVERITY_TONE: Record<Severity, FilterTone> = { critical: 'down', warning:
 const SOURCE_ICON: Record<string, LucideIcon> = {
   status: Activity,
   certificate: ShieldCheck,
+  domain: CalendarClock,
   check: ListChecks,
   router: Router,
   metric: Cpu,
   tip: Lightbulb,
   insight: TrendingUp,
   agent: Bot,
+  update: Download,
 };
 
 type TranslateFn = ReturnType<typeof useLanguage>['t'];
@@ -82,6 +86,8 @@ function sourceLabel(source: string, t: TranslateFn): string {
       return t('insights.src_status', 'Stav');
     case 'certificate':
       return t('insights.src_certificate', 'Certifikáty');
+    case 'domain':
+      return t('insights.src_domain', 'Domény');
     case 'check':
       return t('insights.src_check', 'Kontroly');
     case 'router':
@@ -94,6 +100,8 @@ function sourceLabel(source: string, t: TranslateFn): string {
       return t('insights.src_insight', 'Trendy');
     case 'agent':
       return t('insights.src_agent', 'Agenti');
+    case 'update':
+      return t('insights.src_update', 'Aktualizace');
     default:
       return source;
   }

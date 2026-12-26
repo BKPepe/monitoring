@@ -5,6 +5,7 @@ import { readdir, readFile, rename, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inlinedFontProblems, metaCsp, pageCspProblems, sha256Source } from './src/lib/csp-check.js';
+import { ANALYTICS_TOKEN, BEACON_ORIGIN, BEACON_SCRIPT } from './src/lib/site-facts.js';
 import { THEME_SCRIPT } from './src/lib/theme-script.js';
 
 const API_ORIGIN = process.env.PUBLIC_API_ORIGIN ?? 'https://api.bloodkings.eu';
@@ -81,13 +82,18 @@ export default defineConfig({
     csp: {
       // Astro does not hash an is:inline script; this is the theme script's
       // hash, computed from the very string ThemeScript.astro renders.
-      scriptDirective: { hashes: [sha256Source(THEME_SCRIPT)] },
+      scriptDirective: {
+        hashes: [sha256Source(THEME_SCRIPT)],
+        // Naming a source replaces Astro's own 'self', so it is repeated.
+        ...(ANALYTICS_TOKEN ? { resources: ["'self'", BEACON_SCRIPT] } : {}),
+      },
       directives: [
         "default-src 'none'",
         "img-src 'self' data:",
         "font-src 'self'",
-        // Jediná povolená XHR destinace je vlastní worker API.
-        `connect-src 'self' ${API_ORIGIN}`,
+        // The only address the pages call is our own worker API, plus the
+        // visit counter while it is on (site-facts.js).
+        `connect-src 'self' ${API_ORIGIN}${ANALYTICS_TOKEN ? ` ${BEACON_ORIGIN}` : ''}`,
         "form-action 'none'",
         "base-uri 'none'",
         // frame-ancestors is ignored in <meta>; public/_headers sends it.

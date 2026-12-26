@@ -71,6 +71,7 @@ beforeAll(async () => {
     import('@/components/dashboard-layout-editor'),
     // The traffic card's chunk brings the chart library.
     import('./dashboard-traffic'),
+    import('./dashboard-panels'),
   ]);
 }, 30_000);
 
@@ -110,7 +111,7 @@ function attentionCount(): string | null | undefined {
 function renderPage() {
   return render(
     <LanguageProvider>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/?view=panels']}>
         <DashboardPage />
       </MemoryRouter>
     </LanguageProvider>
@@ -140,7 +141,7 @@ describe('Dashboard: stav a jeho trvání (W2-1, CR-2)', () => {
     vi.stubGlobal('fetch', vi.fn(api(FLEET)));
     renderPage();
 
-    const table = await screen.findByRole('table', { name: 'Sledované Monitory & Služby' });
+    const table = await screen.findByRole('table', { name: 'Sledované monitory a služby' });
     const headers = within(table)
       .getAllByRole('columnheader')
       .map((h) => h.textContent);
@@ -213,12 +214,10 @@ describe('Prázdná instalace (site W1-5 conv-12)', () => {
     vi.stubGlobal('fetch', vi.fn(api([])));
     renderPage();
 
-    const card = await screen.findByTestId('dashboard-first-run');
-    expect(
-      within(card)
-        .getByRole('link', { name: /Přidat první monitor/ })
-        .getAttribute('href')
-    ).toBe('/infrastructure?add=1');
+    // The steps come with the session, which says that this is an administrator.
+    const add = await screen.findByRole('link', { name: /Přidat první monitor/ });
+    expect(add.getAttribute('href')).toBe('/infrastructure?add=1');
+    const card = screen.getByTestId('dashboard-first-run');
     expect(
       within(card)
         .getByRole('link', { name: /Připojit router/ })

@@ -624,6 +624,17 @@ const trouble = [
     color: var(--text-hi);
   }
 
+  @media (pointer: coarse) {
+    .copy-btn {
+      min-height: 44px;
+    }
+    .inst-scripts a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+    }
+  }
+
   .copy-btn[data-done] {
     color: var(--up);
     border-color: color-mix(in oklab, var(--up) 40%, transparent);

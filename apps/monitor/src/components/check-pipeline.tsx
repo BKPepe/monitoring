@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { Activity, Check, X, ChevronDown } from 'lucide-react';
+import { Activity, Check, TriangleAlert, X, ChevronDown } from 'lucide-react';
 import { useLanguage } from '@/context/language-context';
+import { certificateProblem } from '@/lib/certificate';
 import { cn } from '@/lib/utils';
 import { LoadingState } from '@/components/ui/states';
 
@@ -110,11 +111,13 @@ export function CheckPipeline({ monitorId }: { monitorId: number }) {
           const stage = data.stages![key];
           const ms = typeof stage.time_ms === 'number' ? stage.time_ms : null;
           const ok = stage.ok !== false;
+          // The connection was made, but a browser would not have taken the certificate.
+          const problem = key === 'tls' ? certificateProblem(stage.state, stage.host, t) : null;
           // Share of the total time; without a measured time no bar is drawn.
           const share = ms != null && total > 0 ? (ms / total) * 100 : null;
           const expanded = openStage === key;
           const extras = Object.entries(stage).filter(
-            ([k, v]) => !['ok', 'time_ms', 'error'].includes(k) && v != null && typeof v !== 'object'
+            ([k, v]) => !['ok', 'time_ms', 'error', 'state', 'host'].includes(k) && v != null && typeof v !== 'object'
           );
           const headerEntries =
             stage.headers && typeof stage.headers === 'object'
@@ -131,10 +134,16 @@ export function CheckPipeline({ monitorId }: { monitorId: number }) {
                 <span
                   className={cn(
                     'grid size-5 shrink-0 place-items-center rounded-full',
-                    ok ? 'bg-up/15 text-up' : 'bg-down/15 text-down'
+                    !ok ? 'bg-down/15 text-down' : problem ? 'bg-warning/15 text-warning' : 'bg-up/15 text-up'
                   )}
                 >
-                  {ok ? <Check className="size-3" /> : <X className="size-3" />}
+                  {!ok ? (
+                    <X className="size-3" />
+                  ) : problem ? (
+                    <TriangleAlert className="size-3" />
+                  ) : (
+                    <Check className="size-3" />
+                  )}
                 </span>
                 <span className="text-sm font-medium">{labels[key] ?? key}</span>
                 <span className="ml-auto font-mono text-sm font-semibold">{ms == null ? '—' : `${ms} ms`}</span>
@@ -153,6 +162,11 @@ export function CheckPipeline({ monitorId }: { monitorId: number }) {
               )}
 
               {stage.error && <p className="text-down mt-1.5 text-xs">{String(stage.error)}</p>}
+              {problem && (
+                <p className="text-warning mt-1.5 text-xs">
+                  {t('pipeline.certificate', { problem }, `Certifikát: ${problem}`)}
+                </p>
+              )}
 
               {expanded && (
                 <>

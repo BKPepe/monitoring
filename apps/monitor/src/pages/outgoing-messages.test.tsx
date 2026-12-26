@@ -101,6 +101,33 @@ afterEach(() => {
 });
 
 describe('Odchozí zprávy', () => {
+  it('ukáže, co čeká na konec tichých hodin a do kdy', async () => {
+    const held = {
+      count: 3,
+      untilIso: new Date(2027, 2, 5, 7, 0).toISOString(),
+      monitors: [
+        { id: 1, name: 'E-shop' },
+        { id: 2, name: 'Router' },
+      ],
+    };
+    serve(() => json(page({ held })));
+    const { unmount } = renderPage();
+    expect(await screen.findByText('Upozornění čekající na konec tichých hodin: 3')).toBeTruthy();
+    expect(screen.getByText('E-shop, Router · do 7:00')).toBeTruthy();
+    unmount();
+
+    // The hours are over and cron has not run yet.
+    serve(() => json(page({ held: { ...held, untilIso: null } })));
+    const again = renderPage();
+    expect(await screen.findByText('E-shop, Router · do příštího běhu kontrol')).toBeTruthy();
+    again.unmount();
+
+    serve(() => json(page({ held: null })));
+    renderPage();
+    await screen.findByRole('table');
+    expect(screen.queryByText(/tichých hodin/)).toBeNull();
+  });
+
   it('vypíše řádek se všemi údaji, které se o odeslání vědí', async () => {
     serve(() => json(page()));
     renderPage();
@@ -323,6 +350,62 @@ describe('Odchozí zprávy', () => {
     expect(dialog.textContent).toContain('místní doručovatel');
     expect(dialog.textContent).toContain('Obsah zprávy se neukládá');
   });
+
+  it('detail společné zprávy vyjmenuje monitory, u jednoho zůstává jeho název', async () => {
+    serve(() =>
+      json(
+        page({
+          entries: [
+            row({
+              id: 12,
+              monitors: [
+                { id: 5, name: 'E-shop' },
+                { id: 6, name: 'Fórum' },
+              ],
+            }),
+            row({ id: 11, monitorId: 5, monitorName: 'E-shop', monitors: [] }),
+          ],
+        })
+      )
+    );
+    renderPage();
+    await screen.findByRole('table');
+
+    const said = async (n: number) => {
+      fireEvent.click(screen.getAllByRole('button', { name: 'Detail' })[n]);
+      const text = (await screen.findByRole('dialog')).textContent;
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      return text;
+    };
+    expect(await said(0)).toContain('MONITORYE-shop, Fórum');
+    expect(await said(1)).toContain('MONITORE-shop');
+  });
+
+  it('zpráva bez předmětu řekne už v řádku, kterých monitorů se týkala', async () => {
+    const both = [
+      { id: 5, name: 'E-shop' },
+      { id: 6, name: 'Fórum' },
+    ];
+    serve(() =>
+      json(
+        page({
+          entries: [
+            row({ id: 14, channel: 'discord', recipient: null, subject: null, monitors: both }),
+            row({ id: 13, channel: 'sms', subject: null, monitorId: 7, monitorName: 'TeamSpeak' }),
+          ],
+        })
+      )
+    );
+    renderPage();
+    const table = within(await screen.findByRole('table'));
+    expect(table.getByText('E-shop, Fórum')).toBeTruthy();
+    expect(table.getByText('TeamSpeak')).toBeTruthy();
+    // The phone has a row per message instead of the table.
+    expect(screen.getByRole('button', { name: /Výstraha výpadku.*E-shop, Fórum/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Výstraha výpadku.*TeamSpeak/ })).toBeTruthy();
+  });
+
   it('nepotvrzená zpráva není odeslaná: jantarový štítek a důvod', async () => {
     // The owner's case: mail() took the message and CallMeBot answered 2xx, the
     // log said "Odesláno", and nothing arrived.

@@ -34,7 +34,7 @@ if (count(get_included_files()) === 1) {
  * fails every request that is due to migrate on the redeclaration.
  */
 function bk_schema_migrations_version(): string {
-    return '20261115r100';
+    return '20261226r101';
 }
 
 /**
@@ -665,6 +665,89 @@ function bk_schema_migrations(): array {
           KEY `idx_rec_state_seen` (`last_seen`),
           CONSTRAINT `fk_rec_state_monitor` FOREIGN KEY (`monitor_id`) REFERENCES `monitors`(`id`) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        // The link from a device to the control panel of its hosting.
+        "CREATE TABLE IF NOT EXISTS `hosting_links` (
+          `asset_id` INT NOT NULL PRIMARY KEY,
+          `panel_origin` VARCHAR(255) NOT NULL,
+          `api_key` VARCHAR(255) NOT NULL,
+          `api_hash` VARCHAR(255) NOT NULL,
+          `state` VARCHAR(10) DEFAULT NULL,
+          `error` VARCHAR(20) DEFAULT NULL,
+          `detail` VARCHAR(255) DEFAULT NULL,
+          `checked_at` DATETIME DEFAULT NULL,
+          `offline_since` DATETIME DEFAULT NULL,
+          `auto_start` TINYINT(1) NOT NULL DEFAULT 0,
+          `told` VARCHAR(100) NOT NULL DEFAULT '',
+          `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          CONSTRAINT `fk_hosting_links_asset` FOREIGN KEY (`asset_id`) REFERENCES `assets`(`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        // Every command to switch a linked server on, written down before it is sent.
+        "CREATE TABLE IF NOT EXISTS `hosting_starts` (
+          `id` INT AUTO_INCREMENT PRIMARY KEY,
+          `asset_id` INT NOT NULL,
+          `automatic` TINYINT(1) NOT NULL,
+          `user_id` INT DEFAULT NULL,
+          `requested_at` DATETIME NOT NULL,
+          `result` VARCHAR(20) DEFAULT NULL,
+          `detail` VARCHAR(255) DEFAULT NULL,
+          `back_at` DATETIME DEFAULT NULL,
+          KEY `idx_hosting_starts_asset` (`asset_id`, `requested_at`),
+          CONSTRAINT `fk_hosting_starts_asset` FOREIGN KEY (`asset_id`) REFERENCES `assets`(`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        // Which users may switch a linked server on, as an administrator allowed it.
+        "CREATE TABLE IF NOT EXISTS `hosting_starters` (
+          `asset_id` INT NOT NULL,
+          `user_id` INT NOT NULL,
+          `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (`asset_id`, `user_id`),
+          KEY `idx_hosting_starters_user` (`user_id`),
+          CONSTRAINT `fk_hosting_starters_asset` FOREIGN KEY (`asset_id`) REFERENCES `assets`(`id`) ON DELETE CASCADE,
+          CONSTRAINT `fk_hosting_starters_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        // The monitors of a message about several of them.
+        "CREATE TABLE IF NOT EXISTS `notification_log_monitors` (
+          `log_id` INT NOT NULL,
+          `monitor_id` INT NOT NULL,
+          PRIMARY KEY (`log_id`, `monitor_id`),
+          KEY `idx_notif_monitors_monitor` (`monitor_id`),
+          CONSTRAINT `fk_notif_monitors_log` FOREIGN KEY (`log_id`) REFERENCES `notification_log`(`id`) ON DELETE CASCADE,
+          CONSTRAINT `fk_notif_monitors_monitor` FOREIGN KEY (`monitor_id`) REFERENCES `monitors`(`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        // Alerts that wait for the others of the same run, or for the end of the quiet hours.
+        "CREATE TABLE IF NOT EXISTS `alert_queue` (
+          `id` INT AUTO_INCREMENT PRIMARY KEY,
+          `monitor_id` INT NOT NULL,
+          `status` VARCHAR(32) NOT NULL,
+          `reason` TEXT NOT NULL,
+          `occurred_at` DATETIME NOT NULL,
+          `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          `claimed_at` TIMESTAMP NULL DEFAULT NULL,
+          `batch` CHAR(16) DEFAULT NULL,
+          `tries` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+          `held` TINYINT(1) NOT NULL DEFAULT 0,
+          CONSTRAINT `fk_alert_queue_monitor` FOREIGN KEY (`monitor_id`) REFERENCES `monitors`(`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        // The registered names of the websites and the day each of them ends.
+        "CREATE TABLE IF NOT EXISTS `domains` (
+          `name` VARCHAR(190) NOT NULL PRIMARY KEY,
+          `ends_on` DATE DEFAULT NULL,
+          `answered_at` DATETIME DEFAULT NULL,
+          `watched` TINYINT(1) NOT NULL DEFAULT 1,
+          `asked_at` DATETIME DEFAULT NULL,
+          `registry` VARCHAR(12) DEFAULT NULL,
+          `seen_at` DATETIME DEFAULT NULL,
+          `told` SMALLINT DEFAULT NULL,
+          `tried_at` DATETIME DEFAULT NULL,
+          `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        // The restart of a service: which one belongs to a monitor that is
+        // down, who asked for it (every row so far was an administrator's),
+        // when the agent got it, and names as long as the agents take them.
+        "ALTER TABLE monitors ADD COLUMN restart_service VARCHAR(128) DEFAULT NULL",
+        "ALTER TABLE monitors ADD COLUMN restart_wan TINYINT(1) NOT NULL DEFAULT 0",
+        "ALTER TABLE agent_actions ADD COLUMN automatic TINYINT(1) NOT NULL DEFAULT 0",
+        "ALTER TABLE agent_actions ADD COLUMN sent_at DATETIME DEFAULT NULL",
+        "ALTER TABLE agent_actions MODIFY COLUMN service_name VARCHAR(128) DEFAULT NULL",
 
         // The message log used to record only alerts, so "did that invitation
         // e-mail go out?" had no answer at all. Logging moved inside
@@ -756,6 +839,11 @@ function bk_schema_migrations(): array {
         // the regions, but never confirms an outage, splits one or gives it
         // its reason.
         "ALTER TABLE monitor_logs ADD COLUMN source VARCHAR(16) DEFAULT NULL",
+
+        // Whether to tell about a certificate a browser would not take
+        // (20261226r101). On for the websites that are there already as well:
+        // off, nobody would learn that theirs stops visitors.
+        "ALTER TABLE monitors ADD COLUMN cert_check TINYINT(1) NOT NULL DEFAULT 1",
 
         // A fresh install got monitor_logs.checked_at indexed twice and the
         // foreign key on monitors.asset_id twice (20261111r215): schema.sql
@@ -906,6 +994,20 @@ function bk_data_fixes(): array {
                         )))
                   )
             ");
+        },
+        // The number of the LTE cell says where a router stands. No report
+        // stores it any more, and this takes it out of the last one of a router
+        // that will not report again. A row that a report rewrites meanwhile is
+        // left alone: the report has dropped the number itself.
+        'lte-cell-id-forgotten' => static function (PDO $pdo): void {
+            $stmt = $pdo->prepare('UPDATE monitors SET last_details = ? WHERE id = ? AND last_details = ?');
+            foreach ($pdo->query("SELECT id, last_details FROM monitors WHERE last_details LIKE '%lte_cell_id%'")->fetchAll() as $m) {
+                $details = bk_monitor_details($m);
+                if (array_key_exists('lte_cell_id', $details)) {
+                    unset($details['lte_cell_id']);
+                    $stmt->execute([json_encode($details, JSON_UNESCAPED_UNICODE), $m['id'], $m['last_details']]);
+                }
+            }
         },
     ];
 }

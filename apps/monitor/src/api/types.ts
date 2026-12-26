@@ -859,6 +859,141 @@ export interface WanSettingsSaveResponse {
   error?: string;
 }
 
+/** A device's link to the control panel of its hosting. The key and the hash stay on the server. */
+export interface HostingLink {
+  /** Scheme, host and port of the panel. */
+  panel: string;
+  /** null = the last question brought none, or nobody has asked yet (`checkedAt` is null then). */
+  state: 'online' | 'offline' | 'disabled' | null;
+  /** Why it brought none. */
+  error: 'unreachable' | 'certificate' | 'http' | 'not_solusvm' | 'refused' | 'unexpected' | null;
+  /** In the words of the panel or of curl. */
+  detail: string | null;
+  checkedAt: string | null;
+  /** Cron may switch the server on when it went off. */
+  autoStart: boolean;
+  /** The users who see the device. An administrator may switch it on anyway and is not among them. */
+  people: HostingPerson[];
+  /** The last three start commands of 30 days, the newest first. */
+  starts: HostingStart[];
+}
+
+export interface HostingPerson {
+  id: number;
+  name: string;
+  /** An administrator lets them switch the server on. */
+  mayStart: boolean;
+}
+
+/** One command to switch the server on. */
+export interface HostingStart {
+  at: string;
+  /** user = one of HostingLink.people. */
+  by: 'cron' | 'admin' | 'user';
+  /** The name of such a user, null once the account is gone and for the other two. */
+  user: string | null;
+  /** Why it did not go through, null when the panel took it. */
+  error: HostingLink['error'];
+  detail: string | null;
+  /** When the server was heard again. It is watched for an hour. */
+  backAt: string | null;
+}
+
+/** What each of the hosting actions answers: the link as it is now, null when there is none. */
+export interface HostingLinkResponse {
+  link: HostingLink | null;
+}
+
+/** The same server for a user who may switch it on (ApiMonitor.canStartServer). They learn less than an administrator. */
+export interface ServerPower {
+  /** What the panel has said since the server was last heard and since it took the last command, null when nothing. */
+  state: HostingLink['state'];
+  /** The panel was of no use. Only an administrator learns why. */
+  error: 'unavailable' | null;
+  checkedAt: string | null;
+  /**
+   * What a command would come to now. fine = the monitoring misses nothing on
+   * the server, answers = something on it was heard just now, wait = one went
+   * out a moment ago, gave_up = the users have used up their three for a day.
+   */
+  next: 'start' | 'wait' | 'gave_up' | 'answers' | 'fine' | 'maintenance';
+  /** When wait or gave_up ends. */
+  nextAt: string | null;
+  starts: ServerPowerStart[];
+}
+
+export interface ServerPowerStart {
+  at: string;
+  /** user = another user. */
+  by: 'you' | 'user' | 'admin' | 'cron';
+  error: 'unavailable' | null;
+  backAt: string | null;
+}
+
+export interface ServerPowerResponse {
+  link: ServerPower;
+}
+
+/** What a server lets be restarted, read at one of its monitors. */
+export interface ServiceRestarts {
+  /** The monitor whose agent offers the services, null when none does. */
+  agent: { monitorId: number; name: string; seenAt: string | null } | null;
+  services: RestartableService[];
+  /** The service that is restarted by itself when this monitor is down. */
+  rule: string | null;
+  /** The last three restarts of 30 days, the newest first. */
+  restarts: ServiceRestart[];
+}
+
+export interface RestartableService {
+  name: string;
+  /** In systemd's words, two more for one that cannot be started. null = the agent cannot tell. */
+  state: 'active' | 'reloading' | 'inactive' | 'failed' | 'activating' | 'deactivating' | 'masked' | 'missing' | null;
+}
+
+export interface ServiceRestart {
+  service: string;
+  /** By the monitoring itself, not by an administrator. */
+  automatic: boolean;
+  at: string;
+  /** silent = the agent never came for it, or never answered. */
+  stage: 'waiting' | 'running' | 'done' | 'failed' | 'silent';
+  /** The agent's own words. */
+  message: string | null;
+}
+
+/** The registered name a monitored website runs on. */
+export interface Domain {
+  name: string;
+  /** Its websites that this account sees. */
+  monitorIds: number[];
+  /**
+   * off = nobody is warned about it, unknown = without the day. After that day:
+   * ended = nobody has confirmed it, expired = the registry has, renewing = the
+   * registry has extended it on its own. On any day: deleted = the registry is
+   * deleting it or has it no more, gone = it has left DNS and no website runs.
+   */
+  state: 'off' | 'unknown' | 'ok' | 'ending' | 'ended' | 'expired' | 'renewing' | 'deleted' | 'gone';
+  /** The day its registration ends, YYYY-MM-DD. */
+  endsOn: string | null;
+  /** Below zero once it is over. */
+  daysLeft: number | null;
+  watched: boolean;
+  /**
+   * Its registry does not publish the day and extends registrations by a year,
+   * so a day typed in moves on its own while the domain is in DNS.
+   */
+  yearly: boolean;
+  /** What came of the last question to its registry, or to DNS where that does not say the day. null = not asked yet. */
+  registry: 'ok' | 'renewing' | 'deleted' | 'gone' | 'not_found' | 'no_date' | 'no_answer' | 'no_service' | null;
+}
+
+export interface DomainsResponse {
+  /** The first warning comes this many days ahead, 0 = none does. */
+  alertDays: number;
+  domains: Domain[];
+}
+
 /** One row of `api.php?action=speedtest_history`. */
 export interface SpeedtestMeasurement {
   measuredAt: string;
@@ -906,6 +1041,8 @@ export interface OutgoingMessage {
   /** `null` for messages that are not about one monitor (invitation, digest). */
   monitorId: number | null;
   monitorName: string | null;
+  /** One message about several monitors names them here, and its `monitorId` is `null`. */
+  monitors?: { id: number; name: string }[];
   /** `alert`, `daily_reminder`, `digest`, `invitation`, ... - `other` when the sender named none. */
   kind: string;
   /**
@@ -1024,6 +1161,8 @@ export interface OutgoingMessagePage {
   channels: string[];
   /** Only when asked for with `summary=1`; `null` from a server that does not send it yet. */
   summary: { last24h: OutgoingMessageWindow; last7d: OutgoingMessageWindow } | null;
+  /** Alerts the quiet hours hold back, sent with the summary. `untilIso` is `null` once those hours are over. */
+  held?: { count: number; untilIso: string | null; monitors: { id: number; name: string }[] } | null;
 }
 
 /** The part of `api.php?action=websites_overview` outside the per-monitor SLA map. */
@@ -1039,7 +1178,9 @@ export interface WebsitesOverviewResponse {
  * insights and the router recommendations in one feed, worst first.
  */
 // 'tip': the knowledge-base tips (CR-9b), sent since the w2m server.
-export type FindingSource = 'status' | 'certificate' | 'check' | 'metric' | 'tip' | 'agent' | 'insight' | 'router';
+// 'update': what waits to be installed or for a restart, always information.
+export type FindingSource =
+  'status' | 'certificate' | 'domain' | 'check' | 'metric' | 'tip' | 'agent' | 'insight' | 'router' | 'update';
 
 export interface Finding {
   /** `<source>:<monitorId>:<kind>`. */

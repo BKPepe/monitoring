@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -170,6 +170,19 @@ describe('asset detail per monitor type', () => {
     expect(screen.queryByText('Data pro tento monitor nejsou v databázi k dispozici')).toBeNull();
   });
 
+  it.each([
+    ['ok', 'Platný (vyprší za 60 dní)', 'text-up'],
+    ['name', 'Je vystavený na jiné jméno (www.shop.example.test)', 'text-warning'],
+    ['off', 'Neověřuje se', 'text-foreground'],
+  ])('a website whose certificate is "%s" reads „%s“', async (state, words, colour) => {
+    const details = { ssl_days_remaining: 60, cert_state: state, cert_host: 'www.shop.example.test' };
+    stubFetch([{ ...web, details }]);
+    renderDetail();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: /Služby/ }));
+    const line = await screen.findByText(words);
+    expect(line.className).toContain(colour);
+  });
+
   it('prints a human type instead of the stored enum', async () => {
     stubFetch([service, parent]);
     renderDetail();
@@ -180,6 +193,37 @@ describe('asset detail per monitor type', () => {
     expect(screen.queryByText(/^Typ: /)).toBeNull();
     // `os` merely echoed the type in the parameter list.
     expect(screen.queryByText('Operační systém')).toBeNull();
+  });
+
+  it('leaves out the response of a server, which nobody measures', async () => {
+    stubFetch([{ ...parent, id: 9, latencyThresholdMs: 250 }]);
+    renderDetail();
+    expect(await screen.findByText('Online nepřetržitě')).toBeTruthy();
+    expect(screen.queryByText('Odezva')).toBeNull();
+    expect(screen.queryByText('limit 250 ms')).toBeNull();
+  });
+
+  it('draws no limit into the history of a web that became a server', async () => {
+    const points = Array.from({ length: 6 }, (_, i) => [1_789_000_000 + i * 600, 40 + i]);
+    const show = (type: string) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) =>
+          Promise.resolve(
+            String(input).includes('action=metric_series_batch')
+              ? jsonResponse({ series: { response_time: { label: 'Odezva', unit: 'ms', points } } })
+              : api(String(input), [{ ...parent, id: 9, type, latencyThresholdMs: 250 }])
+          )
+        )
+      );
+      renderDetail();
+      return screen.findByText('poslední měření', {}, { timeout: 3000 });
+    };
+    expect(await show('vps')).toBeTruthy();
+    expect(screen.queryByText('limit 250 ms')).toBeNull();
+    cleanup();
+    void show('web').catch(() => undefined);
+    expect(await screen.findByText('limit 250 ms', {}, { timeout: 3000 })).toBeTruthy();
   });
 
   it('gives a web monitor its latency and none of a machine', async () => {
@@ -264,9 +308,9 @@ describe('asset detail per monitor type', () => {
     vi.setSystemTime(new Date(2026, 8, 23, 12, 0));
     stubFetch([service, parent]);
     renderDetail();
-    // "Před 1 měsíci (12. 8. 2026 0:27:52)" was clipped to "(12. 8. 2026 0:…"
+    // "Před 1 měsícem (12. 8. 2026 0:27:52)" was clipped to "(12. 8. 2026 0:…"
     // by a `truncate` span in a narrow column. Seconds gone, wrapping allowed.
-    const row = await screen.findByText(/Před 1 měsíci \(12\. 8\. 2026 \d{2}:\d{2}\)$/);
+    const row = await screen.findByText(/Před 1 měsícem \(12\. 8\. 2026 \d{2}:\d{2}\)$/);
     expect(row.className).not.toContain('truncate');
   });
 });

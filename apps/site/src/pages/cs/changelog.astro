@@ -2,12 +2,12 @@
 import Layout from '../../layouts/Layout.astro';
 ---
 
-<Layout title="Changelog | Blood Kings Monitoring" description="Historie vydání, novinky a aktualizace monitorovacího systému Blood Kings. Sledujte vývoj a nové funkce v0.1 a novějších.">
+<Layout title="Změny: co přinesla která verze | Blood Kings Monitoring" description="Co se změnilo v jednotlivých vydáních Blood Kings Monitoring, vlastního monitoringu serverů, webů a routerů s OpenWrt.">
   <section class="page-header section">
     <div class="container text-center">
       <span class="badge badge-accent">Aktualizace</span>
-      <h1>Changelog</h1>
-      <p class="section-subtitle">Sledujte vývoj a novinky v reálném čase. Všechna data jsou stahována přímo z GitHub Releases.</p>
+      <h1>Změny ve vydáních</h1>
+      <p class="section-subtitle">Co která verze přinesla. Seznam se načítá z GitHubu.</p>
     </div>
   </section>
 
@@ -37,11 +37,12 @@ import Layout from '../../layouts/Layout.astro';
       const timeline = document.getElementById('changelog-timeline');
 
       try {
-        const releases = await fetchReleases();
+        const { releases, readOn } = await fetchReleases();
         if (releases.length === 0) {
           showState('none');
         } else {
           renderTimeline(releases);
+          if (readOn) showAge(readOn);
         }
       } catch (e) {
         console.warn('Changelog se nepodařilo načíst.', e);
@@ -50,6 +51,25 @@ import Layout from '../../layouts/Layout.astro';
         loader?.classList.add('is-hidden');
         timeline?.classList.remove('is-hidden');
       }
+    }
+
+    // The worker sent its last good list, because GitHub refused it.
+    function showAge(readOn: string) {
+      const note = document.createElement('p');
+      const day = formatReleaseDate(readOn, 'cs') ?? readOn;
+      note.className = 'changelog-age';
+      note.textContent = `GitHub teď neodpověděl. Seznam je z ${day}, novější vydání v něm může chybět.`;
+      document.getElementById('changelog-timeline')?.prepend(note);
+    }
+
+    // Who published it. A release made by the workflow has no person to name.
+    function released({ author }: Release): string {
+      if (author.name.endsWith('[bot]')) return '<span></span>';
+      return `
+        <div class="author-info">
+          <span class="author-avatar" aria-hidden="true">${escapeHtml(initials(author.name))}</span>
+          <span>Vydal <strong><a href="${escapeHtml(author.url)}" target="_blank" rel="noopener">${escapeHtml(author.name)}</a></strong></span>
+        </div>`;
     }
 
     function renderTimeline(releases: Release[]) {
@@ -69,7 +89,7 @@ import Layout from '../../layouts/Layout.astro';
           <div class="timeline-badge" aria-hidden="true">${index === 0 ? '🔥' : '📦'}</div>
           <div class="timeline-card card">
             <div class="release-header">
-              <span class="badge badge-accent">${escapeHtml(release.tag)}</span>
+              ${release.title === release.tag ? '' : `<span class="badge badge-accent release-tag">${escapeHtml(release.tag)}</span>`}
               <h2>${escapeHtml(release.title)}</h2>
               <span class="release-date">${escapeHtml(formatReleaseDate(release.date ?? '', 'cs') ?? '')}</span>
             </div>
@@ -79,10 +99,7 @@ import Layout from '../../layouts/Layout.astro';
             </div>
 
             <div class="release-footer">
-              <div class="author-info">
-                <span class="author-avatar" aria-hidden="true">${escapeHtml(initials(release.author.name))}</span>
-                <span>Vydal <strong><a href="${escapeHtml(release.author.url)}" target="_blank" rel="noopener">${escapeHtml(release.author.name)}</a></strong></span>
-              </div>
+              ${released(release)}
               <a href="${escapeHtml(release.url)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">
                 Zobrazit na GitHubu
               </a>
@@ -166,6 +183,11 @@ import Layout from '../../layouts/Layout.astro';
     background: var(--border);
   }
 
+  .changelog-timeline-list :global(.changelog-age) {
+    margin-bottom: 1.5rem;
+    color: var(--text-mid);
+  }
+
   /* Spinner loader styles */
   .changelog-loading {
     display: flex;
@@ -233,7 +255,12 @@ import Layout from '../../layouts/Layout.astro';
     padding-bottom: 1.2rem;
     display: flex;
     flex-direction: column;
+    align-items: flex-start;
     gap: 0.5rem;
+  }
+
+  .changelog-timeline-list :global(.release-tag) {
+    text-transform: none;
   }
 
   .changelog-timeline-list :global(.release-header h2) {

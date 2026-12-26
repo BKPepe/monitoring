@@ -144,6 +144,14 @@ fungovaly, a nic nekreslí aplikaci s vymyšlenými čísly.
 | `.badge-{up,down,warning,info,paused}` | stavové pilulky, `color-mix()` pozadí |
 | `.stat-tile` | číslo (`tabular-nums`) + label + delta oproti včerejšku |
 
+### Dotyk
+
+Na dotykové obrazovce (`@media (pointer: coarse)`) má všechno, co se mačká
+samostatně, výšku aspoň 44 px. Kde by takový prvek vypadal těžce (přepínač jazyka,
+„Kopírovat“ v bloku kódu), zůstává vzhled a zvětší se jen plocha pro prst přes
+`::after`. Pole pro psaní má písmo 16 px, menší Safari na telefonu při ťuknutí
+přiblíží.
+
 ### Pohyb
 
 - Přechody jen na `transform`, `opacity`, `background-color`, `border-color`,
@@ -157,7 +165,7 @@ fungovaly, a nic nekreslí aplikaci s vymyšlenými čísly.
 ## 5. Bezpečnost a soukromí
 
 Landing page je statický HTML — útočná plocha je malá, ale ne nulová.
-Řešeno šest konkrétních věcí:
+Řešeno sedm konkrétních věcí:
 
 ### 5.1 Odstranění Google Fonts
 
@@ -170,7 +178,8 @@ Zároveň to přímo odporovalo tvrzení v patičce webu: *"Bez trackerů"*.
 
 **Řešení:** `@fontsource-variable/{inter,outfit,jetbrains-mono}` — fonty se
 bundlují do `dist/`, servírují se ze stejné origin, `font-display: swap`.
-Žádný third-party request z landing page nezbývá.
+Žádný third-party request z landing page nezbývá, dokud není zapnuté počítadlo
+návštěv (část 5.7).
 
 ### 5.2 GitHub API přes worker, ne z prohlížeče
 
@@ -202,6 +211,9 @@ frame-ancestors 'none'; base-uri 'none'; form-action 'none'
 
 `frame-ancestors` a `X-Frame-Options` v meta tagu prohlížeče ignorují —
 proto jsou i v `public/_headers` (viz níže).
+
+Se zapnutým počítadlem návštěv přibude do `script-src` jeden soubor a do
+`connect-src` jedna adresa (část 5.7).
 
 ### 5.4 HTTP hlavičky (`public/_headers`)
 
@@ -239,7 +251,35 @@ Zavedeno:
   `.local`, `.internal`
 - `redirect: 'manual'` — jinak lze guard obejít přesměrováním na interní cíl
 - limit délky URL a `Range: bytes=0-0`, ať se netahá celé tělo
-- rate limit podle `CF-Connecting-IP`
+- rate limit podle `CF-Connecting-IP`, adresu starší než minuta další požadavek
+  z paměti smaže
+
+### 5.7 Stránka o soukromí a počítadlo návštěv
+
+Obojí čte `src/lib/site-facts.js` při sestavení z proměnných repozitáře (GitHub →
+Settings → Secrets and variables → Actions → Variables), aby jméno a kontakt
+nezůstaly v historii gitu. Dokud proměnné nejsou, je obojí vypnuté:
+
+- `SITE_OPERATOR` a `SITE_CONTACT` (jméno a kontakt): dokud jedno chybí, stránka
+  `/privacy/` ani `/cs/privacy/` se nesestaví, patička na ni neodkazuje a v
+  sitemapě není.
+- `SITE_ANALYTICS_TOKEN` (Cloudflare Web Analytics): dokud chybí, není ve
+  stránkách žádný cizí skript. S tokenem se najednou změní skript v patičce, CSP,
+  text na stránce o soukromí i tři věty o třetích stranách. Bez jména a kontaktu
+  se web s tokenem nesestaví.
+
+Po změně proměnných web znovu vydá ruční spuštění „Deploy to Cloudflare“.
+
+V Cloudflaru se web zakládá volbou „Enable with JS Snippet installation“.
+Automatické zapnutí vkládá skript do celé zóny, tedy i do `bloodkings.eu/app`,
+kde ho nic nepopisuje. Zapnutí přímo v projektu Pages by ho do stránek vložilo
+podruhé.
+
+Vyplněný web se dá prohlédnout i místně:
+
+```
+SITE_OPERATOR='Jan Novák' SITE_CONTACT=jan@example.com SITE_ANALYTICS_TOKEN=x npm run build -w apps/site
+```
 
 ---
 
@@ -250,7 +290,7 @@ Zavedeno:
 | JS celkem | < 15 kB gzip | **4,7 kB** |
 | CSS celkem | < 25 kB gzip | **16,4 kB** |
 | CLS | 0 | hero vizuál má pevný `aspect-ratio` |
-| Third-party requesty | 0 | **0** — ověřeno grepem přes `dist/` |
+| Third-party requesty | 0 | **0** — ověřeno grepem přes `dist/`, s počítadlem návštěv 1 skript a jeho hlášení (část 5.7) |
 | Inline `style=` atributy | 0 | **0** (strict CSP je bez `'unsafe-inline'`) |
 
 LCP a Lighthouse skóre je potřeba změřit na nasazené instanci — lokální build
