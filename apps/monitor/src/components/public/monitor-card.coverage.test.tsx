@@ -38,6 +38,7 @@ function renderCard(since: string | null, windowStart90: string | null) {
       <MemoryRouter>
         <ul>
           <PublicMonitorCard
+            now={0}
             monitor={MONITOR}
             uptime={[]}
             uptimePct={100}

@@ -57,6 +57,8 @@ function answering(
         lastUpdated: server.lastUpdated ?? null,
       });
     if (url.includes('action=regions')) return json({ regions: [{ location: 'prague', successRate: 100 }] });
+    if (url.includes('action=health'))
+      return json({ network: { score: 87, grade: 'fair', components: [], deductions: [] }, formulaVersion: 1 });
     if (url.includes('action=events')) return json({ events: [] });
     if (url.includes('action=incidents')) return json({ incidents: [], manualIncidents: [] });
     if (url.includes('action=daily_uptime')) return json({ series: {} });
@@ -96,15 +98,11 @@ function renderPage(path = '/public') {
   );
 }
 
-/** The figure under the verdict whose micro-label is `label` (a StatBlock of the hero's strip). */
-function tileValueEl(label: string): HTMLElement | null {
-  const labelEl = screen.getByText(label, { selector: '[data-slot="stat-block"] .micro-label span' });
-  return labelEl.closest<HTMLElement>('[data-slot="stat-block"]')?.querySelector<HTMLElement>('p > span') ?? null;
-}
+/** How many services are online, beside the heading of the list. Null = the page claims nothing. */
+const onlineCount = () => screen.queryByText(/^\d+ z \d+ online$/)?.textContent ?? null;
 
-function tileValue(label: string): string {
-  return tileValueEl(label)?.textContent ?? '';
-}
+/** The closed line named `title`, with the fact it shows without being opened. */
+const closedLine = (title: string) => screen.queryByRole('heading', { level: 2, name: title })?.parentElement ?? null;
 
 describe('Veřejná stránka: selhané incidenty a události se nezamlčí (R176)', () => {
   const failing = (what: string, answer: Response = failAll()) => {
@@ -134,16 +132,25 @@ describe('Veřejná stránka: selhané incidenty a události se nezamlčí (R176
     expect(await screen.findByText('Poslední události se nepodařilo načíst.')).toBeTruthy();
   });
 
+  it('místa měření vrátí 500 nebo odpoví bez seznamu: stránka řekne, že je nezná', async () => {
+    failing('action=regions');
+    expect(await screen.findByText('Místa měření se nepodařilo načíst.')).toBeTruthy();
+    cleanup();
+    clock += 60 * 60_000;
+    failing('action=regions', json({}));
+    expect(await screen.findByText('Místa měření se nepodařilo načíst.')).toBeTruthy();
+  });
+
   it('když všechno odpoví, žádná hláška není', async () => {
     failing('action=nothing');
     await screen.findAllByText('Web');
-    expect(screen.queryByText(/Incidenty se nepodařilo načíst/)).toBeNull();
-    expect(screen.queryByText('Poslední události se nepodařilo načíst.')).toBeNull();
+    await waitFor(() => expect(closedLine('Místa měření')).not.toBeNull());
+    expect(screen.queryByText(/nepodařilo načíst/)).toBeNull();
   });
 });
 
 describe('Veřejná stránka: selhání není „vše v pořádku“ (W1-A1)', () => {
-  it('všechna API vrací 500: nadpis „Stav se nepodařilo zjistit“, dlaždice s pomlčkou, žádné „online“', async () => {
+  it('všechna API vrací 500: nadpis „Stav se nepodařilo zjistit“, žádné „online“, žádná řada dalších hlášek', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => failAll())
@@ -151,15 +158,54 @@ describe('Veřejná stránka: selhání není „vše v pořádku“ (W1-A1)', (
     renderPage();
 
     expect(await screen.findByText('Stav se nepodařilo zjistit')).toBeTruthy();
-    expect(screen.queryByText('Všechny systémy jsou online')).toBeNull();
-    expect(tileValue('Online')).toBe('—');
-    // A green dash would still read as "fine".
-    expect(tileValueEl('Online')?.className).not.toContain('text-up');
-    expect(tileValue('Míst měření')).toBe('—');
-    expect(tileValue('Mimo provoz')).toBe('—');
-    expect(screen.getByText('Seznam služeb se nepodařilo načíst.')).toBeTruthy();
+    expect(await screen.findByText('Seznam služeb se nepodařilo načíst.')).toBeTruthy();
     // No endless spinner either: the list says it failed.
     expect(screen.queryByText('Načítám služby…')).toBeNull();
+    expect(screen.queryByText(/online/i)).toBeNull();
+    expect(onlineCount()).toBeNull();
+    // Said once, by the verdict. The parts further down do not repeat it one by one.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getAllByText(/nepodařilo (načíst|zjistit)/).map((el) => el.textContent)).toEqual([
+      'Stav se nepodařilo zjistit',
+      'Data se nepodařilo načíst.',
+      'Seznam služeb se nepodařilo načíst.',
+    ]);
+  });
+
+  it('obnovení selže: poslední známý výpadek zůstane se jménem služby, i když ho nadpis už nejmenuje', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      let failing = false;
+      const ok = answering([
+        monitor(1, 'E-shop', 'down', { lastStatusChange: '2026-09-23T08:00:00+02:00', sinceStatusChangeSeconds: 7200 }),
+        monitor(2, 'Wiki', 'up'),
+      ]);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => (failing ? failAll() : ok(String(input))))
+      );
+      renderPage();
+      // The headline names the service, so the line under it is only the time.
+      expect(await screen.findByText('E-shop mimo provoz')).toBeTruthy();
+      expect(await screen.findByText(/^Trvá 2 hodiny/)).toBeTruthy();
+      expect(onlineCount()).toBe('1 z 2 online');
+
+      failing = true;
+      clock += 60 * 60_000;
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(await screen.findByText('Stav se nepodařilo zjistit')).toBeTruthy();
+      expect(screen.getByText('Níže je poslední známý stav. Další pokus proběhne za minutu.')).toBeTruthy();
+      expect(screen.queryByText(/^Trvá /)).toBeNull();
+      const row = screen.getByText(/^2 hodiny, od /).closest('li');
+      expect(row?.textContent).toContain('E-shop');
+      expect(row?.textContent).toContain('Výpadek');
+      // How many are online is a claim about now.
+      expect(onlineCount()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('„Zkusit znovu“ po obnovení API ukáže skutečný stav', async () => {
@@ -176,7 +222,7 @@ describe('Veřejná stránka: selhání není „vše v pořádku“ (W1-A1)', (
 
     expect(await screen.findByText('Všechny systémy jsou online')).toBeTruthy();
     expect(screen.queryByText('Stav se nepodařilo zjistit')).toBeNull();
-    await waitFor(() => expect(tileValue('Online')).toBe('1'));
+    await waitFor(() => expect(onlineCount()).toBe('1 z 1 online'));
   });
 
   it('zhoršená nebo mlčící služba: „částečně omezen“, nikdy „všechny online“', async () => {
@@ -217,7 +263,9 @@ describe('Veřejná stránka: selhání není „vše v pořádku“ (W1-A1)', (
     renderPage();
 
     await screen.findByText('Všechny systémy jsou online');
-    await waitFor(() => expect(tileValue('Dostupnost 30 dní')).toBe('99,90 %'));
+    await waitFor(() =>
+      expect(closedLine('Skóre a dostupnost')?.textContent).toContain('všechny služby 99,90 % za 30 dní')
+    );
     expect(await screen.findByText('100,00 %')).toBeTruthy();
   });
 
@@ -307,9 +355,10 @@ describe('Veřejná stránka: zastavený sběr dat není „vše v pořádku“ 
     );
     renderPage('/public?page=weby');
 
-    expect(await screen.findByText('Online')).toBeTruthy();
-    expect(screen.queryByText('Dostupnost 30 dní')).toBeNull();
-    expect(screen.queryByText('Míst měření')).toBeNull();
+    await waitFor(() => expect(onlineCount()).toBe('1 z 1 online'));
+    expect(screen.queryByText('E-shop')).toBeNull();
+    expect(closedLine('Skóre a dostupnost')).toBeNull();
+    expect(closedLine('Místa měření')).toBeNull();
   });
 
   it('bez výběru čísla celé sady zůstanou', async () => {
@@ -320,8 +369,9 @@ describe('Veřejná stránka: zastavený sběr dat není „vše v pořádku“ 
     );
     renderPage('/public');
 
-    expect(await screen.findByText('Dostupnost 30 dní')).toBeTruthy();
-    expect(screen.getByText('Míst měření')).toBeTruthy();
+    await waitFor(() => expect(onlineCount()).toBe('1 z 1 online'));
+    await waitFor(() => expect(closedLine('Místa měření')?.textContent).toBe('Místa měření1'));
+    expect(closedLine('Skóre a dostupnost')).not.toBeNull();
   });
 
   it('odpověď bez příznaku čerstvosti sběru není „všechny online“ a netvrdí, že cron stojí', async () => {
@@ -359,6 +409,9 @@ describe('Veřejná stránka: zastavený sběr dat není „vše v pořádku“ 
 
     expect(await screen.findByText('E-shop mimo provoz')).toBeTruthy();
     expect(pillOf(container)?.getAttribute('data-state')).toBe('unverified');
+    // Nobody checked Wiki lately, so the page does not count it as online.
+    await screen.findByText('Wiki');
+    expect(onlineCount()).toBeNull();
   });
 
   it('serverový „unknown“ dorazí dřív než seznam: pilulka hned „Neověřeno“, nikdy „Živě“', async () => {
@@ -436,17 +489,25 @@ describe('Veřejná stránka: stránka bez veřejné služby není „vše v po�
     expect(screen.queryByText('E-shop')).toBeNull();
   });
 
-  // The answers that come with the fleet: the list (with regions beside it)
-  // and the fleet summary. Before the fix the hero judged these alone.
-  const fleetIn = () =>
-    waitFor(() => {
-      expect(tileValue('Míst měření')).toBe('1');
-      expect(tileValue('Dostupnost 30 dní')).toBe('99,90 %');
-    });
+  // The answers that come with the fleet: the list and the summary with the
+  // newest check. Before the fix the verdict judged these alone.
+  const seen = () => new Date(Date.now() - 30_000).toISOString();
+  const fleetIn = async () => {
+    await screen.findByText('obnovuje se každou minutu');
+    await screen.findAllByText('E-shop');
+  };
+  // What the page must not say about a selection it does not know.
+  const claimsNothing = () => {
+    expect(onlineCount()).toBeNull();
+    expect(screen.queryByText(/mimo provoz/)).toBeNull();
+    expect(screen.queryByText('Všechny systémy jsou online')).toBeNull();
+    expect(closedLine('Místa měření')).toBeNull();
+    expect(closedLine('Skóre a dostupnost')).toBeNull();
+  };
 
   it('?page=: výběr stránky přijde až po ostatních odpovědích - do té doby „Zjišťuji stav…“, ne verdikt celé flotily', async () => {
     let answerPage!: (r: Response) => void;
-    const api = answering([monitor(1, 'E-shop', 'up')]);
+    const api = answering([monitor(1, 'E-shop', 'up')], { lastUpdated: seen() });
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) =>
@@ -461,13 +522,13 @@ describe('Veřejná stránka: stránka bez veřejné služby není „vše v po�
 
     await fleetIn();
     expect(screen.getByText('Zjišťuji stav…')).toBeTruthy();
-    expect(screen.queryByText('Všechny systémy jsou online')).toBeNull();
-    expect(tileValue('Online')).toBe('—');
-    expect(tileValue('Mimo provoz')).toBe('—');
+    claimsNothing();
 
     await act(async () => answerPage(json({ title: 'Servery', monitorIds: [7, 8] })));
     expect(await screen.findByText('Na této stránce nejsou žádné veřejné služby')).toBeTruthy();
-    expect(screen.queryByText('Všechny systémy jsou online')).toBeNull();
+    claimsNothing();
+    // No list to show, so no heading over an empty one either.
+    expect(screen.queryByRole('heading', { name: 'Služby' })).toBeNull();
   });
 
   it('?page=: selhaný status_page je „nelze ověřit“ bez vymyšlené příčiny a za minutu se zkusí znovu', async () => {
@@ -477,7 +538,7 @@ describe('Veřejná stránka: stránka bez veřejné služby není „vše v po�
       let pageCalls = 0;
       const api = answering([monitor(1, 'E-shop', 'up')], {
         pageIds: [7, 8],
-        lastUpdated: new Date(Date.now() - 30_000).toISOString(),
+        lastUpdated: seen(),
       });
       vi.stubGlobal(
         'fetch',
@@ -495,13 +556,11 @@ describe('Veřejná stránka: stránka bez veřejné služby není „vše v po�
       expect(
         screen.getByText('Výběr služeb této stránky se nepodařilo načíst. Další pokus proběhne za minutu.')
       ).toBeTruthy();
-      expect(screen.queryByText('Všechny systémy jsou online')).toBeNull();
       // A 500 does not say the page is missing; only a 404 does.
       expect(screen.queryByText('Stránka nenalezena')).toBeNull();
       expect(screen.queryByText('Tato stavová stránka neexistuje nebo není veřejná.')).toBeNull();
       expect(document.head.querySelector('meta[name="robots"]')).toBeNull();
-      expect(tileValue('Online')).toBe('—');
-      expect(tileValue('Mimo provoz')).toBe('—');
+      claimsNothing();
       expect(container.querySelector('[data-slot="pill"][data-state]')?.getAttribute('data-state')).toBe('unverified');
 
       act(() => vi.advanceTimersByTime(60_000));
@@ -532,7 +591,7 @@ describe('Veřejná stránka: stránka bez veřejné služby není „vše v po�
       renderPage('/public?page=servery');
 
       expect(await screen.findByText('Na této stránce nejsou žádné veřejné služby')).toBeTruthy();
-      await waitFor(() => expect(tileValue('Online')).toBe('0'));
+      expect(screen.queryByText('E-shop')).toBeNull();
 
       act(() => vi.advanceTimersByTime(60_000));
       await waitFor(() => expect(pageCalls).toBe(2));
@@ -544,20 +603,23 @@ describe('Veřejná stránka: stránka bez veřejné služby není „vše v po�
       expect(screen.queryByText('Všechny systémy jsou online')).toBeNull();
       expect(screen.queryByText('Stránka nenalezena')).toBeNull();
       expect(document.head.querySelector('meta[name="robots"]')).toBeNull();
-      expect(tileValue('Online')).toBe('0');
+      expect(screen.queryByText('E-shop')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('?page=: dokud výběr nepřišel, plánovaná údržba i počet služeb patří k seznamu pod nimi', async () => {
-    const api = answering([
-      monitor(1, 'E-shop', 'up', {
-        maintenance: true,
-        maintenanceStart: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
-        maintenanceEnd: new Date(Date.now() + 26 * 60 * 60_000).toISOString(),
-      }),
-    ]);
+  it('?page=: dokud výběr nepřišel, plánovaná údržba patří k seznamu pod ní a počet online se netvrdí', async () => {
+    const api = answering(
+      [
+        monitor(1, 'E-shop', 'up', {
+          maintenance: true,
+          maintenanceStart: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
+          maintenanceEnd: new Date(Date.now() + 26 * 60 * 60_000).toISOString(),
+        }),
+      ],
+      { lastUpdated: seen() }
+    );
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) =>
@@ -570,8 +632,8 @@ describe('Veřejná stránka: stránka bez veřejné služby není „vše v po�
     await fleetIn();
     // The card below and the announcement of its window, both.
     await waitFor(() => expect(screen.getAllByText('E-shop')).toHaveLength(2));
-    expect(screen.getByRole('heading', { name: /Plánovaná údržba/ })).toBeTruthy();
-    expect(document.querySelector('#public-services-heading > span')?.textContent).toBe('1');
+    expect(screen.getByRole('heading', { name: 'Plánovaná údržba' })).toBeTruthy();
+    claimsNothing();
   });
 
   it('hlavní stránka bez jediné veřejné služby totéž', async () => {

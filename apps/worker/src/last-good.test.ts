@@ -79,16 +79,13 @@ describe('poslední dobrá odpověď GitHubu', () => {
     expect((await ask('/api/changelog')).status).toBe(200);
   });
 
-  it('platí i pro seznam vydání a přispěvatelů', async () => {
-    github = () => Response.json([{ tag_name: 'v0.1.0-alpha', login: 'BKPepe', html_url: 'x' }]);
+  it('platí i pro seznam vydání', async () => {
+    github = () => Response.json([{ tag_name: 'v0.1.0-alpha', html_url: 'x' }]);
     await ask('/api/changelog');
-    await ask('/api/contributors');
     vi.advanceTimersByTime(24 * HOUR);
     github = refuse;
-    for (const path of ['/api/changelog', '/api/contributors']) {
-      const { status, readAt, body } = await ask(path);
-      expect([path, status, readAt]).toEqual([path, 200, '2026-12-20T10:00:00.000Z']);
-      expect(body).toHaveLength(1);
-    }
+    const { status, readAt, body } = await ask('/api/changelog');
+    expect([status, readAt]).toEqual([200, '2026-12-20T10:00:00.000Z']);
+    expect(body).toHaveLength(1);
   });
 });

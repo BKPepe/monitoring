@@ -1,0 +1,33 @@
+---
+// The head of the documentation: its name and the button that opens every
+// topic at once, for a search in the page and for print. The button needs a
+// script, so without one it stays hidden.
+import { dicts, type Lang } from '../i18n';
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const t = dicts[lang].docs;
+---
+
+<header class="page-head container">
+  <h1>{t.title}</h1>
+  <p>{t.lead}</p>
+  <button type="button" class="btn btn-ghost" id="open-all" data-open={t.openAll} data-close={t.closeAll} hidden>
+    {t.openAll}
+  </button>
+</header>
+
+<script>
+  import { openAllButton } from '../lib/open-fold';
+
+  const button = document.querySelector<HTMLButtonElement>('#open-all');
+  if (button) openAllButton(button, { open: button.dataset.open ?? '', close: button.dataset.close ?? '' });
+</script>
+
+<style>
+  .btn {
+    margin-top: 1.5rem;
+  }
+</style>

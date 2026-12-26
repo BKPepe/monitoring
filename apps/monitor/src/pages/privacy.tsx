@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Link } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { apiBody } from '@/api/app-api';
-import { PublicHeader } from '@/components/public/public-header';
+import { PublicHeader, PublicThemeLink } from '@/components/public/public-header';
 import { Panel } from '@/components/ui/panel';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
@@ -84,6 +84,7 @@ export function PrivacyPage() {
             )}
           </>
         )}
+        <PublicThemeLink />
       </main>
     </div>
   );

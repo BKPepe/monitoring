@@ -4,10 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 /**
- * The site may only claim what the product does. i18n.test.ts guards the home
- * page's dictionary; this guards every page and component too. Each word
- * below once marked a claim the code never backed. A new occurrence has to
- * come with the feature, and then the word leaves this list.
+ * The site may only claim what the product does. i18n.test.ts guards the
+ * dictionaries, this guards every page and component too. Each word below
+ * once marked a claim the code never backed. A new occurrence has to come
+ * with the feature, and then the word leaves this list.
  */
 const UNBACKED = [
   /\bmacOS\b/i, // no macOS agent
@@ -98,13 +98,18 @@ describe('web tvrdí jen to, co produkt umí', () => {
     expect(readFileSync(license, 'utf8')).toMatch(/^MIT License/);
   });
 
-  // R314: only agent.sh and the OpenWrt agent register with a token and run
-  // from cron; Windows runs a scheduled task and Docker a container.
-  it('registraci tokenem slibuje jen Linuxu a OpenWrt', () => {
-    const claims = files
-      .filter((f) => f.path.endsWith('features.astro'))
-      .flatMap((f) => lines(f.text).filter(({ line }) => /token[^.;]*(Windows|Docker)/i.test(line)));
-    expect(claims).toEqual([]);
+  it('odstup běhů bez CRON_KEY je v návodu stejný jako v kódu', () => {
+    const code = readFileSync(join(REPO, 'apps/status/cron_check.php'), 'utf8');
+    const seconds = /^const BK_CRON_OPEN_GAP = (\d+);$/m.exec(code)?.[1];
+    expect(seconds).toBeDefined();
+    const page = (path: string) => files.find((f) => f.path === path)?.text;
+    expect(page('pages/docs.astro')).toContain(`at most one every ${seconds} seconds`);
+    expect(page('pages/cs/docs.astro')).toContain(`nejvýš jednou za ${seconds} sekund`);
+  });
+
+  // R314: only agent.sh and the OpenWrt agent register with a token.
+  it('registraci tokenem nikde neslibuje Windows ani Dockeru', () => {
+    expect(hits([/(token|regist)[^.;:|]*\b(Windows|Docker)\b/i])).toEqual([]);
   });
 
   // The dictionaries drop this claim once the visit counter is on
@@ -115,14 +120,9 @@ describe('web tvrdí jen to, co produkt umí', () => {
   });
 
   // R317: the pages called it all open source under MIT while the bundled
-  // PHPMailer is LGPL-2.1. Where the download page names the licence, it
-  // names the third-party notices too.
-  it('stránka ke stažení zmíní licence třetích stran', () => {
-    for (const page of ['pages/download.astro', 'pages/cs/download.astro']) {
-      const text = files.find((f) => f.path === page)?.text ?? '';
-      expect(text).toContain('THIRD_PARTY_NOTICES.md');
-      expect(text).toContain('LGPL-2.1');
-    }
+  // PHPMailer is LGPL-2.1. Where the install page names the licence, it
+  // names the third-party notices too (pages.test.ts looks at the page).
+  it('soubor s licencemi třetích stran, na který web odkazuje, v repozitáři je', () => {
     expect(existsSync(join(REPO, 'THIRD_PARTY_NOTICES.md'))).toBe(true);
   });
 });

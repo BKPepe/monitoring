@@ -1,0 +1,11 @@
+# Pages that are gone, for links and search results that still name them. The
+# plans are on the page of changes, the rest of "About" is on the front page
+# and in the documentation. No splats: a missing page has to answer 404.
+/roadmap /changelog/#roadmap 301
+/roadmap/ /changelog/#roadmap 301
+/about / 301
+/about/ / 301
+/cs/roadmap /cs/changelog/#roadmap 301
+/cs/roadmap/ /cs/changelog/#roadmap 301
+/cs/about /cs/ 301
+/cs/about/ /cs/ 301

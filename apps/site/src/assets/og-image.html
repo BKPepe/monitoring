@@ -1,0 +1,105 @@
+<!doctype html>
+<!--
+  The picture a shared link shows. Open it in a browser at 1200 x 630 and
+  save a screenshot as public/og-image.png, with ?cs at the end of the
+  address as public/og-image-cs.png. The app in it runs over example data and
+  the picture says so, away from the site nothing else would.
+-->
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>og-image</title>
+  <script>
+    if (location.search === '?cs') document.documentElement.lang = 'cs';
+  </script>
+  <style>
+    @font-face {
+      font-family: Saira;
+      font-weight: 800;
+      src: url('../../../monitor/src/assets/fonts/saira-condensed-latin-800.woff2');
+      unicode-range: U+0000-00FF;
+    }
+    @font-face {
+      font-family: Saira;
+      font-weight: 800;
+      src: url('../../../monitor/src/assets/fonts/saira-condensed-latin-ext-800.woff2');
+      unicode-range: U+0100-02BA;
+    }
+    @font-face {
+      font-family: Saira;
+      font-weight: 600;
+      src: url('../../../monitor/src/assets/fonts/saira-condensed-latin-600.woff2');
+    }
+    body {
+      position: relative;
+      box-sizing: border-box;
+      width: 1200px;
+      height: 630px;
+      margin: 0;
+      padding: 52px 60px;
+      overflow: hidden;
+      background: #0a0a0b;
+      color: #ececee;
+      font-family: Saira;
+    }
+    :lang(cs) .en,
+    :lang(en) .cs {
+      display: none;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 38px;
+      font-weight: 800;
+      line-height: 1;
+    }
+    .brand span,
+    .brand p {
+      font-weight: 600;
+      color: #a1a1aa;
+    }
+    .brand p {
+      margin: 0 0 0 auto;
+      font-size: 28px;
+    }
+    h1 {
+      margin: 38px 0 0;
+      font-size: 116px;
+      font-weight: 800;
+      line-height: 0.96;
+    }
+    img {
+      position: absolute;
+      top: 402px;
+      left: 60px;
+      width: 1080px;
+      border: 1px solid rgb(255 255 255 / 0.16);
+      border-radius: 12px;
+    }
+  </style>
+  <body>
+    <div class="brand">
+      <svg width="56" height="56" viewBox="0 0 32 32">
+        <path
+          fill="#d62b30"
+          d="M0 6A6 6 0 0 1 6 0L26 0A6 6 0 0 1 32 6L32 26A6 6 0 0 1 26 32L6 32A6 6 0 0 1 0 26Z"
+        />
+        <path
+          fill="#f2f2f3"
+          d="M6.8 6L13.14 6A3 3 0 0 1 16.08 9.59L15.08 14.58A2 2 0 0 1 14.22 15.86L14 16L14 16A1.57 1.57 0 0 1 14.5 17.49L13.28 23.59A3 3 0 0 1 10.34 26L2.8 26ZM10 10L9.2 14L11.2 14L12 10ZM8.4 18L7.6 22L9.6 22L10.4 18Z"
+        />
+        <path
+          fill="#f2f2f3"
+          d="M18.6 6L22.6 6L21.2 13L24.8 6L29 6L24 16L25.2 26L21 26L20.08 18.6L18.6 26L14.6 26Z"
+        />
+      </svg>
+      <div>Blood Kings <span>Monitoring</span></div>
+      <p class="en">The app with example data</p>
+      <p class="cs">Aplikace s ukázkovými daty</p>
+    </div>
+    <h1 class="en">Watches websites,<br />servers and routers.</h1>
+    <h1 class="cs">Hlídá weby,<br />servery a routery.</h1>
+    <img class="en" src="shots/overview-en.webp" alt="" />
+    <img class="cs" src="shots/overview-cs.webp" alt="" />
+  </body>
+</html>

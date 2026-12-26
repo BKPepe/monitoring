@@ -45,7 +45,7 @@ describe('Veřejná karta: Discord', () => {
       <LanguageProvider>
         <MemoryRouter>
           <ul>
-            <PublicMonitorCard monitor={DISCORD} uptime={[]} uptimePct={null} windows={null} />
+            <PublicMonitorCard now={0} monitor={DISCORD} uptime={[]} uptimePct={null} windows={null} />
           </ul>
         </MemoryRouter>
       </LanguageProvider>

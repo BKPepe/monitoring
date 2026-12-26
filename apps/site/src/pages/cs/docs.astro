@@ -1,425 +1,154 @@
 ---
 import Layout from '../../layouts/Layout.astro';
-import DocsNav from '../../components/DocsNav.astro';
-import InstallServer from '../../components/InstallServer.astro';
-
-const groups = [
-  {
-    title: 'Začínáme',
-    links: [
-      { href: '#quickstart', label: 'Rychlý start' },
-      { href: '#requirements', label: 'Požadavky' },
-      { href: '#architecture', label: 'Architektura' },
-    ],
-  },
-  {
-    title: 'Centrální server',
-    links: [
-      { href: '#server-config', label: 'Konfigurace databáze' },
-      { href: '#server-env', label: 'Klíče a tokeny' },
-      { href: '#server-status', label: 'Stavové stránky' },
-    ],
-  },
-  {
-    title: 'Spolehlivost',
-    links: [
-      { href: '#heartbeat', label: 'Heartbeat monitory' },
-      { href: '#watchdog', label: 'Hlídač sběru dat' },
-      { href: '#alerts', label: 'Upozornění a tiché hodiny' },
-      { href: '#domains', label: 'Certifikáty a domény' },
-      { href: '#repairs', label: 'Drobné opravy' },
-    ],
-  },
-  {
-    title: 'Agenti',
-    links: [
-      { href: '#agent-install', label: 'Registrace agenta' },
-      { href: '#agent-config', label: 'Konfigurace intervalu' },
-      { href: '#agent-trouble', label: 'Řešení potíží' },
-    ],
-  },
-];
+import DocsData from '../../components/DocsData.astro';
+import DocsFaq from '../../components/DocsFaq.astro';
+import DocsHead from '../../components/DocsHead.astro';
+import DocsPart from '../../components/DocsPart.astro';
+import Fold from '../../components/Fold.astro';
+import { faqJsonLd } from '../../lib/faq';
 ---
 
-<Layout title="Dokumentace: server, agenti, stavové stránky | Blood Kings Monitoring" description="Jak Blood Kings Monitoring nainstalovat a provozovat: požadavky, klíče, veřejné stavové stránky, hlídání záloh a cronu, hlídač sběru dat a agenti.">
-  <div class="docs-layout-container container">
-    <DocsNav groups={groups} label="Na této stránce" />
+<Layout title="Dokumentace: server, agenti, stavové stránky | Blood Kings Monitoring" description="Jak Blood Kings Monitoring nainstalovat a provozovat: požadavky, klíče, veřejné stavové stránky, hlídání záloh a cronu, hlídač sběru dat a agenti." jsonLd={[faqJsonLd('cs')]}>
+  <DocsHead lang="cs" />
 
-    <!-- Docs Content Area -->
-    <div class="docs-main-content" data-copy="Kopírovat" data-copied="Zkopírováno" data-copy-failed="Kopírování selhalo">
-      <header class="docs-head">
-        <h1>Dokumentace</h1>
-        <p class="docs-intro">Instalace serveru, přidání monitorů a připojení agentů.</p>
-      </header>
-      <!-- Section 1: jediný návod k instalaci (components/InstallServer.astro), stejný jako /cs/download/#server. -->
-      <section id="quickstart" class="docs-section">
-        <span class="badge badge-accent">Příručka</span>
-        <h2>Rychlý start</h2>
-        <p>Takhle nainstalujete centrální server na běžný PHP webhosting. Je to stejný návod jako na <a href="/cs/download/#server">stránce ke stažení</a>.</p>
-        <InstallServer lang="cs" />
+  <div class="docs">
+    <DocsPart title="Začínáme">
+      <Fold id="quickstart" title="První monitor">
+        <p>Nejdřív nainstalujte server, postup je na stránce <a href="/cs/download/">Instalace</a>. Potom v aplikaci otevřete <strong>Infrastruktura → Přidat nový monitor</strong>.</p>
+        <p>Hlídat můžete weby, TCP porty, servery Minecraft, TeamSpeak a Discord, servery a routery se skriptem a <a href="#heartbeat">zálohy a úlohy</a>, které se hlásí samy. Aplikace je v češtině i v angličtině.</p>
+      </Fold>
 
-        <h3>Pak: první monitor</h3>
-        <p>V aplikaci otevřete <strong>Infrastruktura → Přidat nový monitor</strong>. Hlídat můžete weby (HTTP/HTTPS), TCP porty, servery Minecraft, TeamSpeak a Discord, servery a routery OpenWrt s agentem, nebo <a href="#heartbeat">heartbeaty</a> úloh, které se hlásí samy. Přehled na <code>/app</code> mluví česky i anglicky.</p>
-      </section>
+      <Fold id="requirements" title="Co potřebuje">
+        <p>Server je čisté PHP a běží na běžném sdíleném hostingu. Co přesně musí hosting umět, je na stránce <a href="/cs/download/#requirements">Instalace</a>. Databáze roste s historií kontrol.</p>
+        <p>Hlídaný stroj potřebuje jen odchozí HTTPS (port 443) na váš server. Skripty jsou pro Linux s Bashem nebo Pythonem 3, Windows 10, 11 a Server, OpenWrt, Turris OS a Raspberry Pi OS.</p>
+      </Fold>
 
-      <!-- Section 2 -->
-      <section id="requirements" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Systémové požadavky</h2>
-        <p>Centrální server je čisté PHP a běží na běžném sdíleném webhostingu, VPS stačí také. Co musí hosting nabízet, je první krok <a href="#quickstart">Rychlého startu</a>.</p>
+      <Fold id="architecture" title="Jak to funguje">
+        <p>Weby a porty kontroluje server sám. Cron ho spustí každou minutu a server pošle požadavek HTTP nebo HTTPS, nebo zkusí spojení přes TCP. ICMP ping ani kontroly UDP neumí.</p>
+        <p>Co se děje uvnitř stroje, řekne serveru skript. Spouští ho cron nebo Plánovač úloh, na OpenWrt každou minutu, jinde každých 5 minut. Přečte procesor, paměť, disky a síť, odešle je přes HTTPS a skončí. Na hlídaném stroji proto není potřeba otevírat žádný port.</p>
+        <p>Aplikace na <code>/app</code> i veřejná stránka na <code>/app/public</code> čtou stejná data přes API, jeho <a href="https://github.com/BKPepe/monitoring/blob/main/docs/api.cs.md" rel="noopener">popis</a> je na GitHubu.</p>
+      </Fold>
+    </DocsPart>
 
-        <h4>Centrální server:</h4>
-        <ul>
-          <li><strong>Místo na disku:</strong> aplikace a databáze MySQL/MariaDB, která roste s historií kontrol</li>
-          <li><strong>Software:</strong> PHP 8.2+ (CI běží na 8.4), Apache s <code>.htaccess</code> a <code>mod_rewrite</code> a MySQL nebo MariaDB. Server běží bez Dockeru; možnost Dockeru má jen Python agent.</li>
-        </ul>
-
-        <h4>Vzdálený agent:</h4>
-        <ul>
-          <li><strong>OS:</strong> Linux (libovolná distribuce s Bashem, nebo s Pythonem 3), Windows 10/11/Server, OpenWrt/Turris OS, Raspberry Pi OS</li>
-          <li><strong>Síť:</strong> odchozí HTTPS (port 443) k centrálnímu serveru; nic příchozího</li>
-        </ul>
-      </section>
-
-      <!-- Section 3 -->
-      <section id="architecture" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Architektura systému</h2>
-        <p>Blood Kings Monitoring spojuje aktivní kontroly, které spouští server, a hlášení, která mu posílají agenti.</p>
-
-        <div class="architecture-diagram card">
-          <div class="arch-block">
-            <strong>Vzdálený agent</strong>
-            <span>(Linux, OpenWrt, Windows, Docker)</span>
-            <span class="arrow">↓ HTTPS POST (Metrics)</span>
-          </div>
-          <div class="arch-block highlight">
-            <strong>Centrální server</strong>
-            <span>(PHP / MySQL nebo MariaDB)</span>
-            <span class="arrow">↓ JSON API</span>
-          </div>
-          <div class="arch-block">
-            <strong>Veřejná stavová stránka</strong>
-            <span>(aplikace na /app/public)</span>
-          </div>
+    <DocsPart title="Server">
+      <Fold id="server-config" title="Databáze a časové pásmo">
+        <p>Server se k MySQL nebo MariaDB připojuje přes PDO. Připojení zapíše do <code>status/config.php</code> instalátor na <code>/app/setup</code>, <a href="/cs/download/#manual">ruční cesta</a> je na stránce Instalace. Ostatní konstanty vysvětluje <code>config.sample.php</code>. Nejčastěji se mění časové pásmo, které pak sdílí PHP i databázové spojení:</p>
+        <div class="code">
+          <pre><code>define('TIMEZONE', 'Europe/Prague');</code></pre>
         </div>
+      </Fold>
 
-        <p>
-          <strong>Pasivní monitoring (Agenti):</strong> Agenta na hlídaném stroji spouští cron (nebo Plánovač úloh): na OpenWrt každou minutu, jinde standardně každých 5 minut. Každý běh přečte lokální data (CPU, RAM, disky, síť) a zasílají je pomocí HTTPS POST požadavků na centrální server. Tento přístup nevyžaduje otevírání žádných příchozích portů na monitorovaných serverech.
-        </p>
-        <p>
-          <strong>Aktivní monitoring (Pinger):</strong> Cron centrálního serveru kontroluje cíle přímo: požadavky HTTP/HTTPS (s volitelným klíčovým slovem a expirací certifikátu) a TCP spojení. ICMP ping ani kontroly UDP neumí; „ping“ je TCP spojení.
-        </p>
-      </section>
-
-      <!-- Central Server Sekce. Samotné připojení je napsané jednou, v Rychlém startu. -->
-      <section id="server-config" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Konfigurace databáze serveru</h2>
-        <p>Server se k MySQL nebo MariaDB připojuje přes PDO. Připojení zapíše do <code>status/config.php</code> instalátor na <code>/app/setup</code> (4. krok <a href="#quickstart">Rychlého startu</a>, kde je i ruční cesta). Ostatní konstanty vysvětluje <code>config.sample.php</code>; nejčastěji se mění časové pásmo, které pak sdílí PHP i databázové spojení:</p>
-        <div class="docs-code-wrapper">
-          <pre tabindex="0"><code>define('TIMEZONE', 'Europe/Prague');</code></pre>
-        </div>
-      </section>
-
-      <section id="server-env" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Klíče a tokeny</h2>
-        <p>Tři volitelné klíče. Každý se čte jako konstanta v <code>config.php</code> (velkými písmeny), pak jako proměnná prostředí a pak z <strong>Nastavení</strong> aplikace; platí první nalezený.</p>
+      <Fold id="server-env" title="Klíče a tokeny">
+        <p>Tři volitelné klíče. Každý se čte jako konstanta v <code>config.php</code> (velkými písmeny), pak jako proměnná prostředí a pak z <strong>Nastavení</strong> aplikace. Platí první nalezený.</p>
         <ul>
           <li><code>CRON_KEY</code>: klíč, který <code>cron.php</code> chce při volání přes HTTP (<code>?key=...</code>). Dokud je prázdný, spustí sběr dat kdokoli, kdo zná adresu, nejvýš jednou za 45 sekund, a <code>health.php</code> to hlásí. Cron z příkazové řádky klíč nepotřebuje. Instalátor dá každé nové instalaci vlastní.</li>
           <li><code>AGENT_REGISTRATION_TOKEN</code>: dovolí agentům pro Bash a OpenWrt, aby se zaregistrovali sami (<code>--register</code>). Dokud je prázdný, server místo něj přijme <code>CRON_KEY</code>.</li>
           <li><code>METRICS_TOKEN</code>: bearer token pro endpoint Promethea <code>metrics.php</code>. Dokud je prázdný, endpoint je vypnutý.</li>
         </ul>
-        <div class="docs-code-wrapper">
-          <pre tabindex="0"><code>define('CRON_KEY', 'dlouhy-nahodny-retezec');</code></pre>
+        <div class="code">
+          <pre><code>define('CRON_KEY', 'dlouhy-nahodny-retezec');</code></pre>
         </div>
-      </section>
+      </Fold>
 
-      <section id="server-status" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Veřejné stavové stránky</h2>
+      <Fold id="server-status" title="Veřejné stavové stránky">
         <p>Založíte je v aplikaci v části <strong>Stavové stránky</strong>: každá má vlastní název, adresu (<code>/app/public?page=…</code>) a výběr monitorů a dá se před veřejností skrýt. Návštěvníci se tam mohou přihlásit k e-mailům o incidentech. SVG odznak veřejného stavu nebo jednoho monitoru (<code>api.php?action=badge&amp;monitor_id=…</code>) lze vložit kamkoli.</p>
-      </section>
-      <!-- Agent Sekce -->
-      <section id="heartbeat" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Heartbeat monitory</h2>
-        <p>Aktivní kontrola umí jen to, na co dosáhne ze sítě. Záloha, která se spustí ve tři ráno a tiše selže, je pro ni neviditelná - není co pingnout. Heartbeat obrací směr: úloha se hlásí sama a monitor spadne ve chvíli, kdy se neozve.</p>
+      </Fold>
+
+      <DocsData lang="cs" />
+    </DocsPart>
+
+    <DocsPart title="Spolehlivost">
+      <Fold id="heartbeat" title="Zálohy a úlohy, které se hlásí samy">
+        <p>Aktivní kontrola umí jen to, na co dosáhne ze sítě. Zálohu, která se spustí ve tři ráno a tiše selže, nevidí, protože není co pingnout. Heartbeat obrací směr: úloha se hlásí sama a monitor spadne ve chvíli, kdy se neozve.</p>
         <p>Založte monitor typu <strong>Heartbeat</strong>, nastavte, jak často se má úloha ozvat, a na její konec přidejte adresu, kterou dostanete:</p>
-        <div class="docs-code-wrapper">
+        <div class="code">
           <pre><code>curl -fsS -m 10 "https://vas-server/status/heartbeat.php?token=VAS_TOKEN"</code></pre>
         </div>
-        <p>Když úloha selže, ať to řekne rovnou - monitor pak spadne hned, ne až po vypršení intervalu:</p>
-        <div class="docs-code-wrapper">
+        <p>Když úloha selže, ať to řekne rovnou. Monitor pak spadne hned, ne až po vypršení intervalu:</p>
+        <div class="code">
           <pre><code>curl -fsS -m 10 "https://vas-server/status/heartbeat.php?token=VAS_TOKEN&amp;status=fail&amp;msg=tar%20skoncil%20kodem%202"</code></pre>
         </div>
-        <p>Monitor, který ještě nikdy nedostal signál, hlásí <strong>neznámý stav</strong>, ne výpadek. Nic neselhalo - jen o něm zatím nic nevíme, a upozornění na výpadek, který se nestal, je svého druhu lež.</p>
+        <p>Monitor, který ještě nikdy nedostal signál, hlásí <strong>neznámý stav</strong>, ne výpadek. Nic neselhalo, jen o něm zatím nic nevíme. Upozornění na výpadek, který se nestal, by byla svého druhu lež.</p>
         <p>Token je jediné, co endpoint autorizuje. Nepouštějte ho do sdílených logů: kdo ho má, může se hlásit za vás a monitor bude svítit zeleně, i když záloha dávno neběží.</p>
-      </section>
+      </Fold>
 
-      <section id="watchdog" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Hlídač: kdo hlídá sběr dat</h2>
-        <p>Všechno sbírá jediná cron úloha. Když umře, aplikace se nerozbije - dál zobrazuje poslední známé stavy a vypadá naprosto zdravě. Ze všech způsobů, jak může monitoring selhat, je tenhle nejhorší, protože o sobě nedá vědět.</p>
+      <Fold id="watchdog" title="Kdo hlídá samotné kontroly">
+        <p>Všechno sbírá jediná cron úloha. Když umře, aplikace se nerozbije. Dál zobrazuje poslední známé stavy a vypadá naprosto zdravě. Ze všech způsobů, jak může monitoring selhat, je tenhle nejhorší, protože o sobě nedá vědět.</p>
         <p>Server proto zaznamenává každý dokončený běh a vystavuje ho:</p>
-        <div class="docs-code-wrapper">
+        <div class="code">
           <pre><code>curl -s "https://vas-server/status/api.php?action=collection_health"</code></pre>
         </div>
-        <p>Odpověď má <code>stale: true</code>, jakmile je poslední běh starší než nastavený limit - a také tehdy, když cron neběžel ještě ani jednou, protože „žádná data“ není totéž co „vše v pořádku“.</p>
+        <p>Odpověď má <code>stale: true</code>, jakmile je poslední běh starší než nastavený limit. Stejně odpoví, když cron neběžel ještě ani jednou, protože „žádná data“ není totéž co „vše v pořádku“.</p>
         <p>Ten endpoint kontroluje Cloudflare Worker každých pět minut. Běží mimo hlídaný server záměrně: hlídač na stejném stroji umře spolu s tím, co hlídá.</p>
         <p>Worker v release ZIPu není: leží v <code>apps/worker</code> v repozitáři a nasadíte ho do vlastního účtu Cloudflare. Bez cíle hlídá bloodkings.eu, server autora, takže mu nejdřív dejte ten svůj:</p>
-        <div class="docs-code-wrapper">
+        <div class="code">
           <pre><code>cd apps/worker &amp;&amp; npx wrangler deploy
 npx wrangler secret put WATCHDOG_TARGET_URL   # https://vas-server/status/api.php?action=collection_health</code></pre>
         </div>
         <p>Stačí mu jednou nastavit Discord webhook a ozve se sám:</p>
-        <div class="docs-code-wrapper">
+        <div class="code">
           <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_DISCORD_WEBHOOK</code></pre>
         </div>
-        <p>Bez toho hlídač kontroluje dál, ale umí jen logovat - a přizná to na <code>/api/watchdog</code>, místo aby jen budil dojem, že něco hlídá.</p>
-        <p>A kdo hlídá hlídače? Volitelně vnější spínač mrtvého muže, třeba bezplatná kontrola na <a href="https://healthchecks.io/">healthchecks.io</a> (perioda 5 minut, tolerance zhruba 10). Dejte Workeru její adresu pro ping a každý běh skončí pingem; když pingy přestanou chodit (pozastavený cron na Cloudflaru, rozbité nasazení) nebo běh nahlásí, že by jeho alert do Discordu nedošel (chybějící či smazaný webhook, odmítnutá zpráva), healthchecks.io vám pošle e-mail, a to cestou, která s Cloudflarem ani Discordem nic nesdílí. Z Workeru odchází jen čas běhu a pevně daný důvod.</p>
-        <div class="docs-code-wrapper">
+        <p>Bez toho hlídač kontroluje dál, ale umí jen logovat. Na <code>/api/watchdog</code> to přizná, místo aby jen budil dojem, že něco hlídá.</p>
+        <p>A kdo hlídá hlídače? Volitelně vnější spínač mrtvého muže, třeba bezplatná kontrola na <a href="https://healthchecks.io/">healthchecks.io</a> (perioda 5 minut, tolerance zhruba 10). Dejte Workeru její adresu pro ping a každý běh skončí pingem. Když pingy přestanou chodit (pozastavený cron na Cloudflaru, rozbité nasazení) nebo běh nahlásí, že by jeho alert do Discordu nedošel (chybějící či smazaný webhook, odmítnutá zpráva), healthchecks.io vám pošle e-mail, a to cestou, která s Cloudflarem ani Discordem nic nesdílí. Z Workeru odchází jen čas běhu a pevně daný důvod.</p>
+        <div class="code">
           <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_HEALTHCHECK_URL   # https://hc-ping.com/vase-uuid</code></pre>
         </div>
-      </section>
+      </Fold>
 
-      <section id="alerts" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Upozornění a tiché hodiny</h2>
+      <Fold id="alerts" title="Upozornění a tiché hodiny">
         <p>Kanály a pravidla jsou v aplikaci v části <strong>Nastavení → Notifikace</strong>. Když v jednom kole kontrol spadne víc monitorů, přijde o nich jedna zpráva, po návratu také. Každý v ní najde jen monitory, o kterých má dostávat upozornění. Do PagerDuty jde každý monitor zvlášť.</p>
         <p>Tiché hodiny jsou vypnuté, dokud je nezapnete. Varování, jejich konec a plánovaná údržba během nich počkají a přijdou na jejich konci v jedné zprávě. Dál hned přijde výpadek a návrat, mlčící agent, ztráta připojení nebo LTE zálohy, selhávající disk, router bez firewallu, spadlá služba, napájení z baterie a eskalace. Hodiny jsou v čase serveru a platí pro všechny příjemce. Co zrovna čeká, ukazují <strong>Odchozí zprávy</strong>.</p>
-      </section>
+      </Fold>
 
-      <section id="domains" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Certifikáty a domény</h2>
+      <Fold id="domains" title="Certifikáty a domény">
         <p>Monitor webu s HTTPS hlídá i konec certifikátu TLS. Varování přijde 14 dní předem, číslo změníte v části <strong>Nastavení → Obecné</strong>.</p>
         <p>Certifikát vystavený na jiné jméno, vypršelý nebo podepsaný samotným serverem návštěvníky zastaví, i když stránka za ním funguje. I to je varování, ne výpadek. U webu, který takový certifikát má schválně, vypněte v monitoru <strong>Ověřovat certifikát</strong>.</p>
         <p>Hlídá se i konec registrace domény. Server se jednou denně zeptá registru domény přes RDAP nebo WHOIS, takže nezáleží na tom, u kterého registrátora ji máte. Správcům přijde zpráva 30, 14, 7 a 1 den před koncem a jednou po něm. První číslo je také v nastavení a 0 varování vypne. Posílá se jen jméno domény a ukládá se jen datum a stav registrace.</p>
         <p>Některé registry datum nezveřejňují. Zadejte ho na stránce <strong>Weby a HTTP</strong>. U <code>.eu</code> to stačí jednou: když den uplyne a doména je dál v DNS, datum se posune o rok. U <code>.de</code>, <code>.at</code>, <code>.ch</code> a dalších zadejte po každém prodloužení nové. Na stejném místě můžete hlídání domény vypnout.</p>
-      </section>
+      </Fold>
 
-      <section id="repairs" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Drobné opravy</h2>
-        <p>Tři věci umí monitoring opravit sám. Každá je vypnutá, dokud ji nepovolíte. Zkusí to nejvýš třikrát za 24 hodin, 15 minut od sebe, a nikdy při zapnuté údržbě. Každý pokus je v historii, a když to monitoring vzdá, přijde vám zpráva.</p>
+      <Fold id="repairs" title="Drobné opravy">
+        <p>Tři věci umí monitoring opravit sám. Každá je vypnutá, dokud ji nepovolíte. Zkusí to nejvýš třikrát za 24 hodin, 15 minut od sebe, a nikdy při zapnuté údržbě. Každý pokus je v historii, a když to monitoring vzdá, přijde vám zpráva. Zatím to běželo jen v testech, ne na skutečném serveru.</p>
         <ul>
           <li><strong>Služba na linuxovém serveru.</strong> Vyjmenujte ji v <code>agent.cfg</code> (viz <a href="#agent-config">Vzdálené akce</a>) a pak ji vyberte v nastavení monitoru, který ji hlídá. Restartuje se, když je ten monitor 2 minuty mimo provoz a agent hlásí, že služba neběží.</li>
           <li><strong>WAN routeru.</strong> Na routeru povolte vzdálené akce a v nastavení jeho monitoru zaškrtněte restart WAN. WAN se restartuje po 5 minutách bez připojení, dokud router jede po záloze.</li>
           <li><strong>Pronajatý server.</strong> V nastavení jeho monitoru otevřete <strong>Panel hostingu</strong>, zadejte adresu, API klíč a API hash panelu SolusVM a povolte automatické zapínání. Když panel 5 minut hlásí vypnutý server a nic se z něj neozývá, monitoring ho zapne.</li>
         </ul>
         <p>Klíčem panelu by šel server i vypnout nebo restartovat. To monitoring nikdy neudělá, jen se ptá na stav a server zapíná. Klíč i hash zůstávají v databázi vašeho serveru a aplikace je už nikdy neukáže, zálohu té databáze proto chraňte jako heslo. Můžete také vybrat, kteří uživatelé smějí server z aplikace zapnout. Než server schválně vypnete, zapněte údržbu, jinak ho monitoring zase zapne.</p>
-      </section>
+      </Fold>
+    </DocsPart>
 
-      <section id="agent-install" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Instalace a registrace agenta</h2>
-        <p>Agenti jsou samostatné skripty pro Bash, Python, PowerShell a routery s OpenWrt. Postup pro každou platformu je na <a href="/cs/download/#agents">stránce ke stažení</a>: tytéž kroky, které aplikace vypíše při přidání monitoru, tam s vaší adresou a klíčem.</p>
+    <DocsPart title="Skripty na strojích">
+      <Fold id="agent-install" title="Registrace víc strojů">
+        <p>Agenti jsou samostatné skripty pro Bash, Python, PowerShell a routery s OpenWrt. Postup pro každou platformu je na stránce <a href="/cs/download/#agents">Instalace</a>: tytéž kroky, které aplikace vypíše při přidání monitoru, tam s vaší adresou a klíčem.</p>
         <p>Pro víc strojů se agenti pro Bash a OpenWrt umí zaregistrovat sami registračním tokenem (viz <a href="#server-env">Klíče a tokeny</a>). Oba argumenty jsou poziční a druhý je <code>agent_api.php</code> vašeho serveru:</p>
-        <div class="docs-code-wrapper">
-          <pre tabindex="0"><code>/opt/bk-agent/agent.sh --register YOUR_REGISTRATION_TOKEN https://YOUR-DOMAIN/status/agent_api.php</code></pre>
+        <div class="code">
+          <pre><code>/opt/bk-agent/agent.sh --register YOUR_REGISTRATION_TOKEN https://YOUR-DOMAIN/status/agent_api.php</code></pre>
         </div>
         <p>Bez adresy se agent registruje proti výchozímu <code>localhost</code>. Klíč, který dostane, uloží do <code>agent.cfg</code> vedle skriptu (na routeru do <code>agent_openwrt.cfg</code>). Agenti pro Python a PowerShell registrační příkaz nemají: <code>API_URL</code> a <code>AGENT_KEY</code> z nastavení monitoru berou z <code>agent.cfg</code>. <a href="/cs/download/#agent-register">Víc o registraci</a>.</p>
-      </section>
+      </Fold>
 
-      <section id="agent-config" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Intervaly agenta a vzdálené akce</h2>
-        <p>Agenty spouští cron: na serverech každých 5 minut, na OpenWrt routerech každou minutu. Na OpenWrt routerech lze zapnout opt-in HMAC podepsané Vzdálené akce nastavením <code>REMOTE_ACTIONS_ENABLED=1</code> v <code>agent_openwrt.cfg</code> vedle skriptu. Když v nastavení monitoru povolíte restart WAN, umí dashboard spadlou WAN restartovat i sám, dokud router jede po záloze.</p>
+      <Fold id="agent-config" title="Jak často běží a vzdálené akce">
+        <p>Agenty spouští cron: na serverech každých 5 minut, na OpenWrt routerech každou minutu. OpenWrt router může přijímat i vzdálené akce, které server podepisuje pomocí HMAC. Jsou vypnuté, dokud v <code>agent_openwrt.cfg</code> vedle skriptu nenastavíte <code>REMOTE_ACTIONS_ENABLED=1</code>. Když v nastavení monitoru povolíte restart WAN, umí monitoring spadlou WAN restartovat i sám, dokud router jede po záloze.</p>
         <p>Na linuxovém serveru umí dashboard restartovat služby, které vyjmenujete v <code>agent.cfg</code>, a žádné jiné. Umí to i sám, když jejich monitor spadne: službu vyberete v nastavení monitoru.</p>
-        <div class="docs-code-wrapper">
-          <pre tabindex="0"><code>REMOTE_ACTIONS_ENABLED="1"
+        <div class="code">
+          <pre><code>REMOTE_ACTIONS_ENABLED="1"
 ALLOWED_ACTIONS="restart_service"
 RESTART_SERVICES="teamspeak, nginx"</code></pre>
         </div>
-      </section>
+      </Fold>
 
-      <section id="agent-trouble" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Řešení problémů s agenty</h2>
+      <Fold id="agent-trouble" title="Skript, který se odmlčel">
         <p>Pokud agent přestane hlásit data, zkontrolujte odchozí přístup na port 443, pak ho spusťte ručně a přečtěte jeho log (leží vedle skriptu):</p>
-        <div class="docs-code-wrapper">
-          <pre tabindex="0"><code>/opt/bk-agent/agent.sh --verbose
+        <div class="code">
+          <pre><code>/opt/bk-agent/agent.sh --verbose
 tail -n 50 /opt/bk-agent/agent.log</code></pre>
         </div>
-        <p>Stejné kontroly pro OpenWrt, Windows a Docker jsou na <a href="/cs/download/#agent-trouble">stránce ke stažení</a>.</p>
-      </section>
-    </div>
+        <p>Stejné kontroly pro OpenWrt, Windows a Docker jsou na stránce <a href="/cs/download/#agent-trouble">Instalace</a>.</p>
+      </Fold>
+    </DocsPart>
+
+    <DocsFaq lang="cs" />
   </div>
-
-  <script>
-    import { addCopyButtons } from '../../lib/copy-code';
-
-    const docs = document.querySelector<HTMLElement>('.docs-main-content');
-    if (docs) {
-      const { copy = 'Copy', copied = 'Copied', copyFailed = 'Copy failed' } = docs.dataset;
-      addCopyButtons(docs, '.docs-code-wrapper', { copy, copied, failed: copyFailed });
-    }
-  </script>
 </Layout>
-
-<style>
-  .docs-layout-container {
-    display: grid;
-    grid-template-columns: 260px minmax(0, 1fr);
-    gap: 4rem;
-    padding-top: 4rem;
-    padding-bottom: 6rem;
-  }
-
-  /* Content styles */
-  .docs-main-content {
-    display: flex;
-    flex-direction: column;
-    gap: 4rem;
-  }
-
-  .docs-head h1 {
-    font-size: var(--text-4xl);
-    font-weight: 700;
-  }
-
-  .docs-intro {
-    margin-top: 0.75rem;
-    font-size: var(--text-lg);
-  }
-
-  .docs-section h2 {
-    font-size: 2rem;
-    font-weight: 800;
-    margin-top: 0.5rem;
-    margin-bottom: 1.5rem;
-  }
-
-  .docs-section h3 {
-    font-size: 1.5rem;
-    font-weight: 700;
-    margin-top: 2rem;
-    margin-bottom: 1rem;
-  }
-
-  .docs-section h4 {
-    font-size: 1.15rem;
-    font-weight: 700;
-    margin-top: 1.5rem;
-    margin-bottom: 0.5rem;
-  }
-
-  .docs-section p {
-    font-size: 1rem;
-    margin-bottom: 1.2rem;
-  }
-
-  .docs-section ul {
-    margin-bottom: 1.5rem;
-    padding-left: 1.5rem;
-  }
-
-  .docs-section li {
-    margin-bottom: 0.5rem;
-    color: var(--text-mid);
-  }
-
-  /* A link inside a sentence is underlined, colour alone does not show it. */
-  .docs-section :is(p, li) a {
-    color: var(--brand-500);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-
-  .docs-divider {
-    border: 0;
-    height: 1px;
-    background: var(--border);
-    margin-bottom: 4rem;
-  }
-
-  /* Code wraps. The <pre> scrolls, not the wrapper: the copy button
-     (lib/copy-code.ts) sits in the wrapper and must not scroll away with a
-     long command. Dark in both themes, like every code block. */
-  .docs-code-wrapper {
-    position: relative;
-    background: var(--surface-inset);
-    border: 1px solid var(--border);
-    padding: 1.2rem;
-    border-radius: var(--radius-sm);
-    margin: 1rem 0;
-  }
-
-  /* Room for the copy button; this scoped padding would otherwise beat the
-     layered .has-copy rule in global.css. */
-  .docs-code-wrapper:global(.has-copy) {
-    padding-top: 2.75rem;
-  }
-
-  .docs-code-wrapper pre {
-    overflow-x: auto;
-  }
-
-  .docs-code-wrapper pre:focus-visible {
-    outline: 2px solid var(--brand-500);
-    outline-offset: 2px;
-  }
-
-  .docs-code-wrapper code {
-    color: var(--code-text);
-    font-family: var(--font-mono);
-    font-size: 0.8rem;
-  }
-
-  /* Diagram styles */
-  .architecture-diagram {
-    display: flex;
-    flex-direction: column;
-    gap: 1.5rem;
-    padding: 2rem;
-    align-items: center;
-    background: var(--surface-1);
-    border: 1px solid var(--border);
-    margin: 1.5rem 0;
-  }
-
-  .arch-block {
-    border: 1px solid var(--border);
-    background: var(--surface-2);
-    padding: 1rem 2rem;
-    border-radius: var(--radius-sm);
-    text-align: center;
-    width: 280px;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .arch-block strong {
-    font-size: 0.95rem;
-    color: var(--text-hi);
-  }
-
-  .arch-block span {
-    font-size: 0.8rem;
-    color: var(--text-low);
-  }
-
-  .arch-block.highlight {
-    border-color: var(--brand-500);
-    background: rgba(176,0,32,0.02);
-  }
-
-  .arrow {
-    display: block;
-    margin-top: 1rem;
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    color: var(--brand-500);
-    font-weight: 600;
-  }
-
-  /* Below 992 px DocsNav swaps the sidebar for an "On this page" menu. */
-  @media (max-width: 992px) {
-    .docs-layout-container {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 2rem;
-    }
-  }
-</style>

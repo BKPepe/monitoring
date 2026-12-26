@@ -1,164 +1,127 @@
-# Blood Kings Monitoring — Design System & Redesign Spec
+# Blood Kings Monitoring: jak vypadá web a proč
 
-Specifikace redesignu `apps/site` (Astro landing page, monitoring.bloodkings.eu)
-podle produktového mockupu. Dokument je zdroj pravdy pro tokeny, komponenty
-a bezpečnostní rozhodnutí — kód v `src/styles/global.css` ho implementuje 1:1.
-
----
-
-## 1. Východisko
-
-| Vrstva | Před | Po |
-| --- | --- | --- |
-| Barvy | light-first, `--accent: #b00020`, dark jako override | **dark-first**, paleta z mockupu, `light-dark()` — jedna definice pro obě témata |
-| Fonty | `@import` z `fonts.googleapis.com` | self-hosted variabilní fonty (`@fontsource-variable/*`) |
-| CSS architektura | plochý soubor, specificity boje, `* { transition }` | `@layer reset, tokens, base, components, utilities` |
-| Typografie | fixní `rem` + media query overrides | fluidní `clamp()` scale |
-| Přístupnost | žádné focus stavy, žádné `prefers-reduced-motion`, žádný skip link | focus-visible prstence, respekt k reduced-motion, skip link |
-| Bezpečnost | žádné hlavičky, 3rd-party fonty, přímé volání `api.github.com` z prohlížeče | CSP s hashi, kompletní hlavičky, nulová 3rd-party runtime závislost |
-
-Backend se nemění — zůstává Astro SSG na Cloudflare Pages + Hono worker.
-Přepis na jiný stack (Go/SPA) se nekonal záměrně: statický build je pro landing
-page rychlejší, levnější a má menší útočnou plochu než jakýkoli runtime.
+Popis webu `apps/site` (Astro, monitoring.bloodkings.eu). Tokeny a společné
+třídy jsou v `src/styles/global.css`, texty ve slovnících `src/i18n/{en,cs}.ts`.
 
 ---
 
-## 2. Barevné tokeny
+## 1. O co jde
 
-Paleta vychází z panelu *Design System* v mockupu. Dvě hodnoty jsou oproti
-mockupu upravené kvůli kontrastu — mockup je návrh, WCAG je požadavek:
+Kdo na web přijde poprvé, chce vědět, co to je, co to hlídá a jak začít. Nečte,
+přejíždí očima. Proto:
 
-| Token | Mockup | Použito | Proč |
+- Úvod má pět krátkých částí: co to je, co hlídá, co se stane při potížích,
+  router a jak začít. Cokoli delšího má vlastní stránku.
+- Jeden řádek je jedna věc: jméno a za ním jedna věta. Název části stojí vlevo,
+  obsah vpravo, takže stránku jde přečíst po levém okraji.
+- Co většina lidí nepotřebuje, je na zavřeném řádku (`Fold.astro`). Dokumentace
+  se otevře jako seznam krátkých řádků, ne jako dlouhý text.
+- Každá věc je na webu jednou. Návod k instalaci je na `/download/`, kam
+  putují data, je v dokumentaci, plány jsou na `/changelog/#roadmap`.
+- Obrázky jsou aplikace sama nad ukázkovými daty a popisek to říká. Nic se
+  nekreslí ručně a nic na webu nevymýšlí čísla.
+- Barvu má jen to, co se mačká, kde člověk zrovna je, a logo. Stejné pravidlo má
+  veřejná stavová stránka: barvu má jen to, co teď trvá.
+
+Web zůstává statický (Astro na Cloudflare Pages) a data mu dává worker.
+
+---
+
+## 2. Barvy
+
+Web je tmavý, dokud si návštěvník nepřepne. Každý token je jednou přes
+`light-dark()`, téma řídí `color-scheme` na `:root`.
+
+| Token | Tmavé | Světlé | K čemu |
 | --- | --- | --- | --- |
-| `--brand-500` | `#E5383B` | `#E5383B` | text/akcenty na tmavém pozadí = 4.6:1 ✓ |
-| `--brand-600` | — | `#D62B30` | plochy tlačítek s bílým textem; `#E5383B` dává jen 4.2:1 ✗, `#D62B30` 4.9:1 ✓ |
+| `--surface-0` | `#0A0A0B` | `#FFFFFF` | stránka |
+| `--surface-1` | `#121214` | `#F6F6F7` | vybraná záložka na telefonu |
+| `--surface-inset` | `#0F0F11` | `#0F0F11` | příkazy, tmavé v obou tématech |
+| `--text-hi` | `#ECECEE` | `#0B0D10` | nadpisy a první věta stránky |
+| `--text-mid` | `#A1A1AA` | `#4A4A52` | text |
+| `--text-low` | `#8D8D96` | `#5E5E66` | popisky |
+| `--brand-600` | `#D62B30` | `#A30D18` | tlačítko s bílým textem (4,9:1), čára pod vybranou stránkou |
+| `--brand-500` | `#E5383B` | `#C1121F` | rámeček při ovládání klávesnicí |
+| `--link` | `#FF6B6E` | `#A30D18` | odkaz, vždy i podtržený |
 
-### Škála (dark)
-
-```
---surface-0   #0B0D10   stránka
---surface-1   #111317   karty, header
---surface-2   #1F2329   elevated plochy, borders, code bloky
---text-hi     #E5E7EB   nadpisy, primární text
---text-mid    #A1A1AA   body
---text-low    #71717A   metadata, popisky
-```
-
-### Stavové barvy
-
-Semantika 1:1 se stavy monitoru v aplikaci — stejná barva na landing page
-i v dashboardu, aby si uživatel význam přenesl.
-
-| Stav | Dark | Light | Použití |
-| --- | --- | --- | --- |
-| UP / success | `#22C55E` | `#15803D` | monitor běží, "All systems operational" |
-| DOWN / danger | `#E5383B` | `#B91C1C` | výpadek |
-| WARNING | `#FACC15` | `#A16207` | degradace, pomalá odezva |
-| INFO | `#60A5FA` | `#1D4ED8` | SSL expirace, plánovaná údržba |
-| PAUSED | `#71717A` | `#6B7280` | vypnutý monitor |
-
-**Pravidlo:** barva nikdy nenese význam sama — každý stavový prvek má
-i textový popisek nebo tvar (ikonu). Barvoslepý uživatel musí přečíst stejnou
-informaci.
-
-### Implementace
-
-Tokeny se definují jednou přes `light-dark()`, přepínač témat řídí
-`color-scheme` na `:root`:
-
-```css
-:root            { color-scheme: dark;  }  /* dark-first default */
-:root:not(.dark) { color-scheme: light; }
---surface-0: light-dark(#FFFFFF, #0B0D10);
-```
-
-Průhledné varianty se počítají přes `color-mix()`, ne hardcoded `rgba()` —
-odpadá `--accent-rgb` a rozjetí hodnot mezi tématy.
+Barva nikdy nenese význam sama, odkaz je podtržený a vybraná stránka má čáru.
 
 ---
 
-## 3. Typografie
+## 3. Písmo
 
-| Role | Font | Škála |
-| --- | --- | --- |
-| Nadpisy | Outfit Variable | `--text-4xl` … `--text-xl`, fluidní `clamp()` |
-| Body / UI | Inter Variable | `--text-base` 1rem / 1.6 |
-| Kód, metriky, čísla | JetBrains Mono Variable | `--text-sm`, `font-variant-numeric: tabular-nums` |
-
-Fluidní škála místo breakpoint overrides:
-
-```css
---text-4xl: clamp(2.25rem, 1.5rem + 3.2vw, 3.75rem);   /* hero h1 */
---text-3xl: clamp(1.75rem, 1.3rem + 1.9vw, 2.5rem);    /* section h2 */
-```
-
-Čísla metrik (99.998 %, 23 ms) vždy `tabular-nums` — jinak hodnoty při
-live updatu poskakují.
-
----
-
-## 4. Komponenty
-
-Homepage je jedna komponenta pro oba jazyky (`src/components/home/Home.astro`),
-texty jsou ve slovnících `src/i18n/{en,cs}.ts` se sdíleným typem `Dict`
-(chybějící klíč = chyba typu). `src/pages/index.astro` a `src/pages/cs/index.astro`
-jen vyberou jazyk. Pořadí sekcí:
-
-1. **Hero** — eyebrow, dvouřádkový H1, tři CTA (Install / živá stavová stránka /
-   GitHub) a živý panel `Dashboard.astro` z `/api/status` + verze serveru
-   z `/api/versions`; dokud nepřijde odpověď, všude je pomlčka.
-2. **Fact chips** — jen tvrzení, která kód dokládá, každé s odkazem na důkaz.
-3. **Routery** — slovy + `home/RouterDiagram.astro` (ilustrace toku dat, bez čísel),
-   poznámka o soukromí a cena běhu agenta s uvedeným zdrojem měření (e2e harness).
-4. **Co hlídá** — karty se stavem Hotovo / Částečně / V plánu (text, ne jen barva).
-5. **Živý důkaz** — `Map.astro` (agenti z `/api/status`) a `Playground.astro`
-   (jeden skutečný požadavek přes `/api/test`, jen stav HTTP a celková odezva).
-6. **Jak to funguje** (3 kroky), **Instalace agenta** (`AgentSelector.astro`,
-   ARIA taby, odkaz na skript, odinstalace), **Co (zatím) neumí**, **FAQ**
-   (details + FAQPage JSON-LD ze stejného slovníku), **Proč vznikl**.
-
-Instalace existuje jednou:
-
-- **Server** — `InstallServer.astro` (texty ve slovníku, klíč `server`): celý
-  návod na `/download/#server` a jako Rychlý start v dokumentaci, souhrn ve
-  čtyřech krocích v prvním kroku „Jak to funguje". Každé tlačítko Install vede
-  na `/download/#server`. Tvrzení o PHP a o instalátoru hlídá
-  `lib/install-server.test.ts`.
-- **Agenti** — kroky v `AgentSelector.astro` jsou kroky aplikace
-  (`apps/monitor/src/lib/agent-install.ts` přes `lib/agent-install.ts`) s
-  `https://YOUR-DOMAIN` a `YOUR_AGENT_KEY`; nic se nestahuje ze serveru autora.
-  Registrace tokenem a řešení potíží jen na stránce ke stažení
-  (`#agent-register`, `#agent-trouble`), na homepage odkaz.
-
-Screenshoty aplikace zatím záměrně nejsou; sekce jsou navržené tak, aby bez nich
-fungovaly, a nic nekreslí aplikaci s vymyšlenými čísly.
-
-### Primitiva
-
-| Třída | Popis |
+| Kde | Písmo |
 | --- | --- |
-| `.card` | `--surface-1`, 1px border `--surface-2`, radius `--radius-lg`, hover zvedne o 2px |
-| `.btn-primary` | `--brand-600`, bílý text, bez glow spamu — jen jemný shadow |
-| `.btn-secondary` | `--surface-2` |
-| `.btn-ghost` | transparentní, border `--surface-2` |
-| `.badge-{up,down,warning,info,paused}` | stavové pilulky, `color-mix()` pozadí |
-| `.stat-tile` | číslo (`tabular-nums`) + label + delta oproti včerejšku |
+| Nadpisy a jména řádků | Saira Condensed 600 a 800, stejné jako na bloodkings.eu |
+| Text | Inter Variable |
+| Příkazy | JetBrains Mono Variable |
+
+Soubory Sairy jsou jednou, u aplikace (`apps/monitor/src/assets/fonts`), i s
+licencí. Velikosti jsou plynulé přes `clamp()`, bez přepisování podle šířky.
+Řádek textu má nejvýš 68 znaků. Čísla ve sloupci mají `tabular-nums`.
+
+---
+
+## 4. Stránky a společné části
+
+| Adresa | Co na ní je |
+| --- | --- |
+| `/` | `home/Home.astro`, pět částí a tři místa s obrázky (`lib/shots.ts`) |
+| `/features/` | `Features.astro`: jméno a věta na řádek, na konci co neumí |
+| `/download/` | `Install.astro`: server ve čtyřech krocích (`InstallServer.astro`), pak skript na stroj (`AgentSelector.astro`) |
+| `/docs/` | zavřené řádky v pěti skupinách, texty jsou přímo ve stránkách |
+| `/changelog/` | `Changelog.astro`: co se chystá a pod tím vydání z GitHubu, nejnovější otevřené |
+| `/privacy/` | `Privacy.astro`, jen když je vyplněný provozovatel (část 5.7) |
+
+Stránky v `src/pages` jen vyberou jazyk, titulek a popis. Čeština má stejné
+adresy pod `/cs/`. Zrušené `/about/` a `/roadmap/` přesměruje `public/_redirects`.
+
+Odkaz s kotvou na zavřený řádek ho otevře (`lib/open-fold.ts`), `id` je proto
+přímo na `<details>`. Bez skriptu fungují řádky, záložky ukážou první systém a
+tlačítko „Otevřít všechno“ se nezobrazí.
+
+Kroky pro skripty jsou kroky aplikace (`apps/monitor/src/lib/agent-install.ts`)
+s `https://YOUR-DOMAIN` a `YOUR_AGENT_KEY`, nic se nestahuje ze serveru autora.
+Tvrzení o PHP a o instalátoru hlídá `lib/install-server.test.ts`, celé stránky,
+odkazy a staré kotvy `lib/pages.test.ts`.
+
+### Třídy
+
+| Třída | K čemu |
+| --- | --- |
+| `.page-head` | název stránky a jedna věta |
+| `.part`, `.part-grid`, `.part-dense` | část stránky: název vlevo, obsah vpravo, `dense` pro krátké části pod sebou |
+| `.rows` | jméno a věta na řádek (`<dl>`) |
+| `.fold` | zavřený řádek |
+| `.text` | běžný text |
+| `.code` | příkaz, dlouhý se zalomí, „Kopírovat“ přidá `lib/copy-code.ts` |
+| `.btn-primary`, `.btn-ghost` | hlavní krok a ostatní |
+| `.more` | odkaz, který stojí sám |
+
+Soubor, příkaz nebo nastavení uvnitř věty má písmo kódu. Ve slovníku stojí mezi
+zpětnými apostrofy a vykreslí ho `Words.astro`.
+
+### Obrázky aplikace
+
+Leží v `src/assets/shots` ve dvou šířkách, u širokých i výřez pro telefon. Jsou
+z aplikace nad daty z example.org a z ukázkového routeru v testech. Když se
+změní vzhled toho, co ukazují, je potřeba je udělat znovu.
+
+Obrázek, který se ukáže u sdíleného odkazu, kreslí `src/assets/og-image.html`
+z téhož snímku přehledu. Postup je v jeho hlavičce, výsledek leží v `public/`
+pro každý jazyk zvlášť.
 
 ### Dotyk
 
 Na dotykové obrazovce (`@media (pointer: coarse)`) má všechno, co se mačká
-samostatně, výšku aspoň 44 px. Kde by takový prvek vypadal těžce (přepínač jazyka,
-„Kopírovat“ v bloku kódu), zůstává vzhled a zvětší se jen plocha pro prst přes
-`::after`. Pole pro psaní má písmo 16 px, menší Safari na telefonu při ťuknutí
-přiblíží.
+samostatně, výšku aspoň 44 px. Tlačítka u sebe se na telefonu podělí o šířku.
 
 ### Pohyb
 
-- Přechody jen na `transform`, `opacity`, `background-color`, `border-color`,
-  `color` — nikdy `all`, nikdy univerzální selektor `*`.
-- Vše pod `@media (prefers-reduced-motion: reduce)` degraduje na `0.01ms`.
-- Hover efekty jen v `@media (hover: hover)` — na dotyku nedávají smysl a
-  způsobují sticky hover stavy.
+- Přechody jen na `transform`, `background-color`, `border-color` a `color`,
+  nikdy `all`.
+- Vše pod `@media (prefers-reduced-motion: reduce)` zkrátí na `0.01ms`.
+- Hover jen v `@media (hover: hover)`, na dotyku by zůstal viset.
 
 ---
 
@@ -176,8 +139,9 @@ request a nutnost povolit `fonts.googleapis.com` + `fonts.gstatic.com` v CSP.
 
 Zároveň to přímo odporovalo tvrzení v patičce webu: *"Bez trackerů"*.
 
-**Řešení:** `@fontsource-variable/{inter,outfit,jetbrains-mono}` — fonty se
-bundlují do `dist/`, servírují se ze stejné origin, `font-display: swap`.
+**Řešení:** `@fontsource-variable/{inter,jetbrains-mono}` a Saira Condensed
+z aplikace — fonty se bundlují do `dist/`, servírují se ze stejné origin,
+`font-display: swap`.
 Žádný third-party request z landing page nezbývá, dokud není zapnuté počítadlo
 návštěv (část 5.7).
 
@@ -190,11 +154,11 @@ přímo z prohlížeče návštěvníka. Problémy:
 - neautentizovaný limit **60 req/h na IP** — sdílená NAT/firemní IP web rozbije
 - `connect-src` v CSP by musel povolit `api.github.com`
 
-Worker přitom už `/api/stats` a `/api/changelog` implementuje **s tokenem a
-hodinovou cache** — klientská volání ho jen obcházela.
+Worker přitom seznam vydání už uměl **s tokenem a mezipamětí**, volání z
+prohlížeče ho jen obcházela.
 
 **Řešení:** všechna volání jdou na `API_ORIGIN` (`src/config.ts`, přepsatelné
-přes `PUBLIC_API_ORIGIN`). Do workeru přibyl `/api/contributors`.
+přes `PUBLIC_API_ORIGIN`).
 `connect-src` je tak jen `'self' https://api.bloodkings.eu`.
 
 ### 5.3 Content-Security-Policy
@@ -224,8 +188,9 @@ Cloudflare Pages aplikuje soubor `_headers` z `dist/`:
 | `Strict-Transport-Security` | `max-age=63072000; includeSubDomains; preload` | downgrade / SSL strip |
 | `X-Content-Type-Options` | `nosniff` | MIME confusion |
 | `Referrer-Policy` | `strict-origin-when-cross-origin` | únik cest v Refereru |
-| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), interest-cohort=()` | nechtěné API |
+| `Permissions-Policy` | kamera, mikrofon, poloha, platby, USB a senzory: `()` | nechtěné API |
 | `Cross-Origin-Opener-Policy` | `same-origin` | cross-window útoky |
+| `Cross-Origin-Resource-Policy` | `same-origin` | vkládání našich souborů do cizích stránek |
 | `X-Frame-Options` | `DENY` | clickjacking (legacy doplněk k `frame-ancestors`) |
 
 Immutable assety (`/_astro/*`) dostávají `max-age=31536000, immutable` —
@@ -237,22 +202,13 @@ Astro je hashuje v názvu, takže je to bezpečné.
 routy — kdokoli mohl API vestavět do svého webu a čerpat cizí kvótu.
 Nově allowlist: produkční doména, `*.pages.dev` preview a localhost pro vývoj.
 
-### 5.6 Worker: SSRF guard na `/api/test`
+### 5.6 Worker nenačítá cizí adresy
 
-`/api/test?url=` vezme libovolnou URL a načte ji z Cloudflare sítě. Bez
-kontrol to je **otevřená proxy**: útočník přes ni skenuje cizí hosty a
-odpovědnost nese IP rozsah provozovatele.
-
-Zavedeno:
-
-- allowlist schémat — jen `http:` / `https:`
-- blok privátních a rezervovaných cílů: `localhost`, `127.0.0.0/8`, `10/8`,
-  `172.16/12`, `192.168/16`, `169.254/16` (cloud metadata!), `::1`, `fc00::/7`,
-  `.local`, `.internal`
-- `redirect: 'manual'` — jinak lze guard obejít přesměrováním na interní cíl
-- limit délky URL a `Range: bytes=0-0`, ať se netahá celé tělo
-- rate limit podle `CF-Connecting-IP`, adresu starší než minuta další požadavek
-  z paměti smaže
+Starý web měl zkoušečku a kvůli ní Worker uměl `/api/test?url=`: vzal libovolnou
+adresu a načetl ji ze sítě Cloudflare. Komukoli tak mohl posloužit jako proxy a
+hlídal ho jen seznam zakázaných cílů a limit v paměti. Nový web zkoušečku nemá,
+takže dotaz zmizel celý, a s ním i `/api/stats`, `/api/contributors` a
+`/api/status`, na které se už žádná stránka neptala.
 
 ### 5.7 Stránka o soukromí a počítadlo návštěv
 
@@ -265,7 +221,7 @@ nezůstaly v historii gitu. Dokud proměnné nejsou, je obojí vypnuté:
   sitemapě není.
 - `SITE_ANALYTICS_TOKEN` (Cloudflare Web Analytics): dokud chybí, není ve
   stránkách žádný cizí skript. S tokenem se najednou změní skript v patičce, CSP,
-  text na stránce o soukromí i tři věty o třetích stranách. Bez jména a kontaktu
+  text na stránce o soukromí i věta v dokumentaci („Kam putují data“). Bez jména a kontaktu
   se web s tokenem nesestaví.
 
 Po změně proměnných web znovu vydá ruční spuštění „Deploy to Cloudflare“.
@@ -287,9 +243,9 @@ SITE_OPERATOR='Jan Novák' SITE_CONTACT=jan@example.com SITE_ANALYTICS_TOKEN=x n
 
 | Metrika | Cíl | Naměřeno (build) |
 | --- | --- | --- |
-| JS celkem | < 15 kB gzip | **4,7 kB** |
-| CSS celkem | < 25 kB gzip | **16,4 kB** |
-| CLS | 0 | hero vizuál má pevný `aspect-ratio` |
+| JS celkem | < 15 kB gzip | **3,3 kB** |
+| CSS celkem | < 25 kB gzip | **6,7 kB** |
+| CLS | 0 | obrázky mají `width` a `height`, písmo nadpisů se načítá předem |
 | Third-party requesty | 0 | **0** — ověřeno grepem přes `dist/`, s počítadlem návštěv 1 skript a jeho hlášení (část 5.7) |
 | Inline `style=` atributy | 0 | **0** (strict CSP je bez `'unsafe-inline'`) |
 
@@ -306,5 +262,3 @@ je neumí ověřit.
   s CSP. Web zatím žádnou Markdown stránku nemá, takže se to neprojeví. Jakmile
   se přidá první `.md`, je potřeba přepnout `markdown.syntaxHighlight` na
   `'prism'`, jinak se zvýrazněný kód nevykreslí.
-- Rate limit `/api/test` je v paměti izolátu. Na tvrdou ochranu je potřeba
-  Durable Object nebo Cloudflare Rate Limiting.

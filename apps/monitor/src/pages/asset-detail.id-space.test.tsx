@@ -189,7 +189,7 @@ describe('Veřejná karta monitoru: odkazy na detail (W1-D2)', () => {
       <LanguageProvider>
         <MemoryRouter>
           <ul>
-            <PublicMonitorCard monitor={publicTurris} uptime={[]} uptimePct={null} />
+            <PublicMonitorCard now={0} monitor={publicTurris} uptime={[]} uptimePct={null} />
           </ul>
         </MemoryRouter>
       </LanguageProvider>

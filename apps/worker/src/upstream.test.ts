@@ -55,11 +55,19 @@ it('chybu hlídač řekne i z mezipaměti, stále jako 503', async () => {
   expect(upstream).toHaveBeenCalledTimes(1);
 });
 
-it('každý dotaz na GitHub i na stav služeb má časový limit', async () => {
-  for (const path of ['/api/stats', '/api/status', '/api/versions', '/api/contributors', '/api/agents']) {
+it('každý dotaz na GitHub má časový limit', async () => {
+  for (const path of ['/api/versions', '/api/changelog', '/api/agents']) {
     upstream.mockClear();
     await ask(path);
     expect(upstream).toHaveBeenCalled();
     for (const [, init] of upstream.mock.calls) expect(init?.signal, path).toBeInstanceOf(AbortSignal);
   }
+});
+
+// /api/test fetched any address for anybody. No page of the site asks for it or for the other three now.
+it('cizí adresu Worker nenačte a na zrušené dotazy odpoví 404', async () => {
+  for (const path of ['/api/test?url=https%3A%2F%2Fexample.com', '/api/stats', '/api/contributors', '/api/status']) {
+    expect((await ask(path)).status, path).toBe(404);
+  }
+  expect(upstream).not.toHaveBeenCalled();
 });

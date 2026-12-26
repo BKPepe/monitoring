@@ -1,45 +1,50 @@
 import * as React from 'react';
 import { Link, useSearchParams } from 'react-router';
-import {
-  Activity,
-  CheckCircle2,
-  CircleHelp,
-  CloudOff,
-  History,
-  Inbox,
-  Siren,
-  TriangleAlert,
-  Wrench,
-} from 'lucide-react';
+import { Check, CircleDashed, CircleHelp, CloudOff, Inbox, TriangleAlert, Wrench, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { usePublicStatus } from '@/api/use-asset-charts';
-import { PublicMonitorCard, typeIcon, type PublicMonitor, type UptimeWindows } from '@/components/public/monitor-card';
-import { PublicHeader } from '@/components/public/public-header';
+import {
+  PUBLIC_ROW,
+  PublicMonitorCard,
+  publicStatusKey,
+  type PublicMonitor,
+  type UptimeWindows,
+} from '@/components/public/monitor-card';
+import { PublicHeader, PublicThemeLink } from '@/components/public/public-header';
 import { PublicHealthScore } from '@/components/public/public-health';
-import { IncidentList, type PublicIncident as Incident } from '@/components/public/incident-list';
+import {
+  endedAt,
+  incidentHandled,
+  incidentName,
+  NowList,
+  PastOutages,
+  saysMore,
+  startedAt,
+  type NowRow,
+  type PublicIncident as Incident,
+} from '@/components/public/incident-list';
+import { Fold } from '@/components/public/fold';
 import { ProbeLocations, type ProbeRegion as Region } from '@/components/public/probe-locations';
 import { SubscribePanel } from '@/components/public/subscribe-panel';
 import { Panel } from '@/components/ui/panel';
-import { IconTile, type IconTileTone } from '@/components/ui/icon-tile';
-import { SectionTitle } from '@/components/ui/section-title';
-import { StatBlock, StatRow } from '@/components/stat-block';
 import { RangePills } from '@/components/charts/range-pills';
 import { FreshnessPill } from '@/components/freshness-pill';
-import { DayStripLegend } from '@/components/day-strip';
 import { CollapsedTimeline } from '@/components/timeline';
 import type { TimelineEvent } from '@/data/model';
 import { collapseRuns } from '@/lib/timeline-collapse';
-import type { UptimeDay } from '@/components/public/uptime-strip';
+import { UptimeStripLegend, type UptimeDay } from '@/components/public/uptime-strip';
 import { useLanguage } from '@/context/language-context';
 import { versionCommitUrl } from '@/lib/version';
-import { formatPercentValue } from '@/lib/utils';
+import { cn, formatPercentValue } from '@/lib/utils';
 import { LoadingState, ErrorState } from '@/components/ui/states';
 import { pluralForm } from '@/lib/plural';
 import { publicDocTitle, syncPublicCanonical } from '@/lib/public-head';
-import { localStamp } from '@/lib/local-stamp';
 import { parsePublicHealth, type PublicHealth } from '@/lib/public-health';
 import { outageDurationText, outageEpisode, outageResolutions, type MonitorOutageFacts } from '@/lib/public-events';
+import { agoText, serverStamp, stampText, windowText } from '@/lib/public-time';
+import { statusLabel, type StatusKey } from '@/lib/status';
 import { applyAccent } from '@/lib/accent-color';
+import '@/components/public/public.css';
 
 interface PublicEvent extends MonitorOutageFacts {
   time: string;
@@ -75,6 +80,21 @@ type HistoryRange = (typeof HISTORY_RANGES)[number];
  */
 /** States the verdict has a word for; anything else (unknown, pending) is not "online". */
 const NAMED_STATES = new Set(['up', 'down', 'warning', 'maintenance']);
+
+/** The order of what is wrong right now; anything else has no line under the verdict. */
+const NOW_RANK: Partial<Record<StatusKey, number>> = { down: 0, warning: 1, unknown_stale: 2, maintenance: 3 };
+/** After this many lines the services nobody wrote about are left to the list below. */
+const NOW_ROWS = 5;
+
+/** The mark of the verdict: the one filled shape of the page, in the colour of the present state. */
+type VerdictTone = 'up' | 'down' | 'warning' | 'info' | 'neutral';
+const VERDICT_MARK: Record<VerdictTone, string> = {
+  up: 'bg-up text-background',
+  down: 'bg-(--fill-down) text-background',
+  warning: 'bg-warning text-background',
+  info: 'bg-info text-background',
+  neutral: 'text-muted-foreground',
+};
 
 /** How often the page re-fetches everything it shows. The header says so. */
 const REFRESH_MS = 60_000;
@@ -227,6 +247,7 @@ export function PublicStatusPage() {
     return () => window.clearTimeout(id);
   }, [incidentsSettled, haveMonitors]);
   const [regions, setRegions] = React.useState<Region[] | null>(null);
+  const [regionsFailed, setRegionsFailed] = React.useState(false);
   const [branding, setBranding] = React.useState<{
     siteTitle: string;
     customLogoUrl: string;
@@ -309,11 +330,16 @@ export function PublicStatusPage() {
     fetch('/status/api.php?action=regions&days=30&scope=public')
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d) => {
-        if (active && Array.isArray(d.regions)) setRegions(d.regions);
+        if (!active) return;
+        if (!Array.isArray(d.regions)) throw new Error('no regions');
+        setRegions(d.regions);
+        setRegionsFailed(false);
       })
-      // Failed: the tile keeps its dash (null) or the last known count - a 0
-      // would claim that nothing measures the services.
-      .catch(() => {});
+      // The last known places stay. Without any the page says they are
+      // missing: silence would read as "nothing measures the services".
+      .catch(() => {
+        if (active) setRegionsFailed(true);
+      });
     // Recent events - the "what happened lately" strip the legacy page had.
     fetch('/status/api.php?action=events&limit=200&scope=public')
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
@@ -463,17 +489,23 @@ export function PublicStatusPage() {
   // "Ongoing" derives from the STATE, not from a missing field. The first
   // version read resolved_at (snake_case) while the API sends resolvedAt - a
   // resolved incident from 8 Aug thus showed as ongoing. Open and resolved
-  // split BEFORE the cap of ten: the API orders by id, so an incident still
+  // split before anything is capped: the API orders by id, so an incident still
   // open behind ten newer resolved ones fell off the page entirely. Only the
-  // resolved history is capped.
+  // resolved history is paged.
   const openIncidents = React.useMemo(() => scopedIncidents.filter((i) => i.status !== 'resolved'), [scopedIncidents]);
-  const pastIncidents = React.useMemo(
-    () => scopedIncidents.filter((i) => i.status === 'resolved').slice(0, 10),
-    [scopedIncidents]
-  );
+  // By when they ended: that is what the closed line and every row say first.
+  const pastIncidents = React.useMemo(() => {
+    const ended = (i: Incident) => endedAt(i)?.getTime() ?? 0;
+    return scopedIncidents.filter((i) => i.status === 'resolved').sort((x, y) => ended(y) - ended(x));
+  }, [scopedIncidents]);
   // Monitors an open incident on this page speaks for.
   const coveredIds = React.useMemo(
     () => new Set(openIncidents.map((i) => i.monitorId).filter((id): id is number => typeof id === 'number')),
+    [openIncidents]
+  );
+
+  const handledIds = React.useMemo(
+    () => new Set(openIncidents.filter(incidentHandled).map((i) => i.monitorId)),
     [openIncidents]
   );
 
@@ -609,19 +641,20 @@ export function PublicStatusPage() {
   // visitor learns WHAT is broken without scrolling. The name only when the
   // page's own list holds exactly that one: mid-refresh the fleet count and
   // the list can disagree, and then the count is what is known. "Řešíme"
-  // only when an open incident covers every service that is down - the page
-  // does not promise work nobody has announced.
+  // only when somebody took over the incident of every service that is down:
+  // an incident opens by itself with every outage, and the page does not
+  // promise work nobody has announced.
   const downList = (visibleMonitors ?? []).filter((m) => m.status === 'down');
-  const handled = downList.length > 0 && downList.length === down && downList.every((m) => coveredIds.has(m.id));
+  const handled = downList.length > 0 && downList.length === down && downList.every((m) => handledIds.has(m.id));
   const downText = (() => {
     if (down === 1 && downList.length === 1) {
       const name = downList[0].name;
       return handled
-        ? t('public.down_named_handled', { name }, `${name} mimo provoz - řešíme`)
+        ? t('public.down_named_handled', { name }, `${name} mimo provoz\u00a0– řešíme`)
         : t('public.down_named', { name }, `${name} mimo provoz`);
     }
     const counted = t('public.degraded', { services: services(down ?? 0) }, `${services(down ?? 0)} mimo provoz`);
-    return handled ? t('public.handled_suffix', { text: counted }, `${counted} - řešíme`) : counted;
+    return handled ? t('public.handled_suffix', { text: counted }, `${counted}\u00a0– řešíme`) : counted;
   })();
   const partialText = t(
     'public.partial_desc',
@@ -682,11 +715,11 @@ export function PublicStatusPage() {
                 : verdict === 'maintenance'
                   ? maintenanceText
                   : t('public.all_ok', 'Všechny systémy jsou online');
-  const verdictLook: { icon: typeof Activity; tone: IconTileTone } =
+  const verdictLook: { icon: typeof Check; tone: VerdictTone } =
     verdict === 'ok'
-      ? { icon: CheckCircle2, tone: 'up' }
+      ? { icon: Check, tone: 'up' }
       : verdict === 'down'
-        ? { icon: Activity, tone: 'down' }
+        ? { icon: X, tone: 'down' }
         : verdict === 'partial'
           ? { icon: TriangleAlert, tone: 'warning' }
           : verdict === 'unverified'
@@ -697,11 +730,58 @@ export function PublicStatusPage() {
                 ? { icon: Wrench, tone: 'info' }
                 : verdict === 'error'
                   ? { icon: CloudOff, tone: 'neutral' }
-                  : { icon: Activity, tone: 'neutral' };
+                  : { icon: CircleDashed, tone: 'neutral' };
+  // The services that are not all right at this moment, worst first.
+  const nowServices: NowRow[] = (visibleMonitors ?? [])
+    .map((m) => ({ m, statusKey: publicStatusKey(m) }))
+    .filter(({ statusKey }) => NOW_RANK[statusKey] !== undefined)
+    .sort((x, y) => (NOW_RANK[x.statusKey] ?? 9) - (NOW_RANK[y.statusKey] ?? 9))
+    .map(({ m, statusKey }) => {
+      const incident = openIncidents.find((i) => i.monitorId === m.id) ?? null;
+      // A silent agent: the last change is that of the state it reported, not the start of the silence.
+      const known = statusKey !== 'unknown_stale';
+      return {
+        key: `m${m.id}`,
+        name: m.name,
+        statusKey,
+        label: statusLabel(statusKey, t),
+        // The state follows the announced window by up to one check, the window is what was promised.
+        since: known
+          ? (serverStamp((statusKey === 'maintenance' && m.maintenanceStart) || m.lastStatusChange) ??
+            (incident && startedAt(incident)))
+          : null,
+        secs: known ? (m.sinceStatusChangeSeconds ?? incident?.durationSecs ?? null) : null,
+        until: statusKey === 'maintenance' ? serverStamp(m.maintenanceEnd) : null,
+        note: statusKey === 'maintenance' ? m.maintenanceDescription : null,
+        incident,
+      };
+    });
+  const incidentRow = (inc: Incident): NowRow => ({
+    key: `i${inc.id}`,
+    name: incidentName(inc),
+    statusKey: 'warning',
+    label: null,
+    since: startedAt(inc),
+    secs: inc.durationSecs,
+    incident: inc,
+  });
+  // What was announced for everybody comes first, because it explains the
+  // rest. Last are the open incidents of services that run again.
+  const nowRows = [
+    ...openIncidents.filter((inc) => inc.monitorId == null).map(incidentRow),
+    ...nowServices,
+    ...openIncidents
+      .filter((inc) => inc.monitorId != null && !nowServices.some((row) => row.incident === inc))
+      .map(incidentRow),
+  ];
+  // A line that says more than the list of services is never cut: with the
+  // whole hosting down, the one announcement about it would be the first to go.
+  const nowShown = nowRows.filter((row, i) => i < NOW_ROWS || saysMore(row));
+  const VerdictIcon = verdictLook.icon;
   const rssHref = pageSlug ? `/status/rss.php?page=${encodeURIComponent(pageSlug)}` : '/status/rss.php';
 
   return (
-    <div className="bg-background text-foreground min-h-dvh">
+    <div className="public-page bg-background text-foreground min-h-dvh">
       <title>{docTitle}</title>
       {/* A custom page that does not exist (or is not public) must not be
           indexed as an empty status page; it answers 200 like every route. */}
@@ -712,7 +792,7 @@ export function PublicStatusPage() {
         portalUrl={branding?.portalUrl ?? ''}
       />
 
-      <main className="mx-auto max-w-6xl space-y-5 px-4 py-5 sm:space-y-6 sm:px-6 sm:py-8">
+      <main className="mx-auto max-w-6xl space-y-9 px-4 pt-7 pb-10 sm:space-y-12 sm:px-6 sm:pt-12 sm:pb-14">
         {/* An unknown or hidden page is indistinguishable from a missing one -
             the server already made that decision; here it just gets a face.
             Only its 404 says so: a request that failed otherwise names no cause. */}
@@ -725,72 +805,91 @@ export function PublicStatusPage() {
           </Panel>
         )}
 
-        {/* The headline verdict, in strict precedence: a failed request, then an
-            outage, then a partial problem, then states nobody checks any more,
-            then maintenance, and only then all online. An unknown state must
-            never read as a green light. The panel itself stays untinted: the
-            icon, the sentence and the freshness pill carry the state (no tint
-            on tint). */}
-        <Panel padding="none" className="overflow-hidden">
-          <div
-            className={
-              showHealth
-                ? 'grid gap-8 p-5 sm:p-7 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-center'
-                : 'grid gap-8 p-5 sm:p-7'
-            }
-          >
-            <div className="min-w-0 space-y-5">
-              <h1 className="text-2xl font-semibold tracking-tight break-words sm:text-3xl">{pageName}</h1>
-              <div className="flex items-start gap-4">
-                <IconTile icon={verdictLook.icon} tone={verdictLook.tone} size="lg" />
-                <div className="min-w-0 flex-1 space-y-1 pt-1">
-                  <p
-                    className="text-lg font-semibold tracking-tight sm:text-xl"
-                    role={verdict === 'error' ? 'alert' : undefined}
-                  >
-                    {verdictText}
-                  </p>
-                  {verdict === 'partial' && <p className="text-muted-foreground text-sm">{partialText}</p>}
-                  {/* The cause only when the server named it: cron known stale.
-                      A missing flag or a bare 'unknown' says no more than that,
-                      and a failed ?page= answer only that it failed. */}
-                  {verdict === 'unverified' && (
-                    <p className="text-muted-foreground text-sm">
-                      {selectionFailed
-                        ? t(
-                            'public.unverified_desc_page',
-                            'Výběr služeb této stránky se nepodařilo načíst. Další pokus proběhne za minutu.'
-                          )
-                        : collectionFresh === false
-                          ? t(
-                              'public.unverified_desc',
-                              'Pravidelné kontroly v poslední době neproběhly. Níže je poslední známý stav.'
-                            )
-                          : t(
-                              'public.unverified_desc_unknown',
-                              'Aktuální stav teď nelze ověřit. Níže je poslední známý stav.'
-                            )}
-                    </p>
+        {/* The verdict, in strict precedence: a failed request, then an outage,
+            then a partial problem, then states nobody checks any more, then
+            maintenance, and only then all online. An unknown state must never
+            read as a green light. The page's name is the heading, but the
+            answer a visitor came for is the big line under it. */}
+        <section aria-labelledby="public-title">
+          <h1 id="public-title" className="text-muted-foreground text-base font-medium break-words">
+            {pageName}
+          </h1>
+          <div className="mt-2 flex items-start gap-3.5 sm:gap-5">
+            <span
+              aria-hidden="true"
+              className={cn(
+                'mt-0.5 grid size-9 shrink-0 place-items-center rounded-full sm:size-13',
+                VERDICT_MARK[verdictLook.tone]
+              )}
+            >
+              {/* An unknown state has no filled mark, only its sign as large as one. */}
+              <VerdictIcon
+                className={verdictLook.tone === 'neutral' ? 'size-9 sm:size-13' : 'size-5 sm:size-8'}
+                strokeWidth={verdictLook.tone === 'neutral' ? 1.75 : 3}
+              />
+            </span>
+            <div className="min-w-0 flex-1 space-y-2.5">
+              <p
+                className="public-display text-4xl leading-[1.05] font-extrabold break-words sm:text-6xl sm:leading-none"
+                role={verdict === 'error' ? 'alert' : undefined}
+              >
+                {verdictText}
+              </p>
+              {verdict === 'partial' && <p className="text-muted-foreground text-base">{partialText}</p>}
+              {/* The cause only when the server named it: cron known stale.
+                    A missing flag or a bare 'unknown' says no more than that,
+                    and a failed ?page= answer only that it failed. */}
+              {verdict === 'unverified' && (
+                <p className="text-muted-foreground text-base">
+                  {selectionFailed
+                    ? t(
+                        'public.unverified_desc_page',
+                        'Výběr služeb této stránky se nepodařilo načíst. Další pokus proběhne za minutu.'
+                      )
+                    : collectionFresh === false
+                      ? t(
+                          'public.unverified_desc',
+                          'Pravidelné kontroly v poslední době neproběhly. Níže je poslední známý stav.'
+                        )
+                      : t(
+                          'public.unverified_desc_unknown',
+                          'Aktuální stav teď nelze ověřit. Níže je poslední známý stav.'
+                        )}
+                </p>
+              )}
+              {verdict === 'error' && (
+                <p className="text-muted-foreground text-base">
+                  {monitors !== null
+                    ? t('public.state_unknown_stale', 'Níže je poslední známý stav. Další pokus proběhne za minutu.')
+                    : t('public.load_error', 'Data se nepodařilo načíst.')}
+                </p>
+              )}
+              {/* What is happening comes right under the verdict and arrives
+                    with the list below it, in one paint. */}
+              {(listReady || listFailed) && (
+                <NowList
+                  rows={nowShown}
+                  // Only while the headline really names it: a failed refresh keeps the row and changes the headline.
+                  named={verdict === 'down' && down === 1 && nowRows[0]?.key === `m${downList[0]?.id}`}
+                  now={nowTs}
+                />
+              )}
+              {(listReady || listFailed) && nowRows.length > nowShown.length && (
+                <p className="text-muted-foreground text-base">
+                  {t(
+                    'public.now_more',
+                    { n: nowRows.length - nowShown.length },
+                    `Další v seznamu níže: ${nowRows.length - nowShown.length}.`
                   )}
-                  {verdict === 'error' && (
-                    <p className="text-muted-foreground text-sm">
-                      {monitors !== null
-                        ? t(
-                            'public.state_unknown_stale',
-                            'Níže je poslední známý stav. Další pokus proběhne za minutu.'
-                          )
-                        : t('public.load_error', 'Data se nepodařilo načíst.')}
-                    </p>
-                  )}
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1.5">
                 {/* How old the verdict is, from the newest check the server holds -
-                    a wall display left open must not look live after cron or the
-                    API stopped. Cron writes every 1-5 minutes, hence 300 s. An
-                    agent report keeps that check recent with cron stopped, so an
-                    unverified collection is never live, whichever answer says
-                    so first, and neither is a ?page= whose selection failed. */}
+                      a wall display left open must not look live after cron or the
+                      API stopped. Cron writes every 1-5 minutes, hence 300 s. An
+                      agent report keeps that check recent with cron stopped, so an
+                      unverified collection is never live, whichever answer says
+                      so first, and neither is a ?page= whose selection failed. */}
                 <FreshnessPill
                   at={updatedMs}
                   intervalSecs={300}
@@ -799,10 +898,13 @@ export function PublicStatusPage() {
                   unverified={unverified || selectionFailed}
                 />
                 {updatedAt && (
-                  <p className="text-muted-foreground text-xs">
-                    {t('public.updated', { at: updatedAt }, `Aktualizováno ${updatedAt}`)}
-                    {' · '}
+                  <p className="text-muted-foreground text-sm">
                     {t('public.auto_refresh', 'obnovuje se každou minutu')}
+                    {/* On paper "14 s" says nothing. */}
+                    <span className="hidden print:inline">
+                      {' · '}
+                      {t('public.updated', { at: updatedAt }, `Aktualizováno ${updatedAt}`)}
+                    </span>
                   </p>
                 )}
                 {verdict === 'error' && (
@@ -818,178 +920,157 @@ export function PublicStatusPage() {
                   </Button>
                 )}
               </div>
-              {/* The figures under the verdict (NetPulse KPI strip). Unknown is a
-                  dash, never a 0, and only a count of services down takes a
-                  colour: a green "Online 6" read as a second verdict. */}
-              <StatRow cols={filtered ? 2 : 4} className="border-t border-border pt-5">
-                <StatBlock variant="plain" size="xs" label={t('public.stat_online', 'Online')} value={online} />
-                <StatBlock
-                  variant="plain"
-                  size="xs"
-                  label={t('public.stat_down', 'Mimo provoz')}
-                  value={down}
-                  tone={down !== null && down > 0 ? 'down' : null}
-                />
-                {/* Both are about the whole public set. On a page of two servers at
-                    97 % they read 99,98 %, about services the page does not list. */}
-                {!filtered && (
-                  <>
-                    <StatBlock
-                      variant="plain"
-                      size="xs"
-                      label={t('public.stat_uptime', 'Dostupnost 30 dní')}
-                      value={status?.uptimePercent != null ? formatPercentValue(status.uptimePercent, 2, lang) : null}
-                      secondary="%"
-                    />
-                    <StatBlock
-                      variant="plain"
-                      size="xs"
-                      label={t('public.stat_regions', 'Míst měření')}
-                      value={regions === null ? null : regions.length}
-                    />
-                  </>
-                )}
-              </StatRow>
             </div>
-            {showHealth && (
-              <div className="flex justify-center border-t border-border pt-6 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-8">
-                <PublicHealthScore health={health} failed={healthFailed} />
-              </div>
-            )}
           </div>
-        </Panel>
+        </section>
+
+        {showIncidents && incidentsFailed && incidents === null && !listFailed && (
+          <ErrorState
+            tone="warning"
+            message={t(
+              'public.incidents_failed',
+              'Incidenty se nepodařilo načíst. Ohlášený incident tu teď nemusí být vidět.'
+            )}
+          />
+        )}
 
         {listReady || listFailed ? (
           <>
-            {/* What is being done about it comes right under the verdict: an
-              ongoing incident sat below every service card and the whole event
-              log, a long scroll away from the visitor who came because of it. */}
-            {openIncidents.length > 0 && (
-              <Panel icon={Siren} title={t('public.incidents', 'Incidenty')} count={openIncidents.length}>
-                <IncidentList incidents={openIncidents} />
-              </Panel>
-            )}
-            {showIncidents && incidentsFailed && incidents === null && (
-              <ErrorState
-                tone="warning"
-                message={t(
-                  'public.incidents_failed',
-                  'Incidenty se nepodařilo načíst. Ohlášený incident tu teď nemusí být vidět.'
-                )}
-              />
-            )}
-
             {/* Announced future maintenance: the visitor should learn about a
               planned window ahead of time, not when the service disappears.
-              Running maintenance is in the verdict and on the card. */}
+              Running maintenance is in the verdict and on the card. It has not
+              begun, so it has no colour either. */}
             {upcoming.length > 0 && (
-              <Panel icon={Wrench} title={t('public.upcoming_maintenance', 'Plánovaná údržba')} count={upcoming.length}>
-                <ul className="flex flex-col gap-2">
+              <section aria-labelledby="public-upcoming" className="space-y-1.5">
+                <h2 id="public-upcoming" className="public-display text-xl font-semibold">
+                  {t('public.upcoming_maintenance', 'Plánovaná údržba')}
+                </h2>
+                <ul className="space-y-1.5">
                   {upcoming.map((m) => (
-                    <li key={m.id} className="bg-raised border-l-info flex gap-3 rounded-lg border-l-2 px-3 py-2.5">
-                      <IconTile icon={Wrench} tone="info" size="sm" />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium">
-                          {m.name}
-                          {m.maintenanceDescription ? (
-                            <span className="text-muted-foreground font-normal"> — {m.maintenanceDescription}</span>
-                          ) : null}
-                        </p>
-                        <p className="figure text-muted-foreground text-xs">
-                          {fmtWindow(m.maintenanceStart, m.maintenanceEnd, t)}
-                        </p>
-                      </div>
+                    <li key={m.id} className="text-sm">
+                      <span className="font-semibold">{m.name}</span>{' '}
+                      <span className="text-muted-foreground">
+                        {maintenanceWindow(m.maintenanceStart, m.maintenanceEnd, nowTs, lang, t)}
+                        {m.maintenanceDescription ? `, ${m.maintenanceDescription}` : ''}
+                      </span>
                     </li>
                   ))}
                 </ul>
-              </Panel>
+              </section>
             )}
 
-            {/* The services, one card per category, under one heading that holds
-              the period switch for every strip on the page. */}
-            <section className="space-y-3" aria-labelledby="public-services-heading">
-              <SectionTitle
-                headingId="public-services-heading"
-                title={t('public.services', 'Služby')}
-                count={listedMonitors === null ? undefined : listedMonitors.length}
-                action={
-                  opts.showUptime ? (
-                    <RangePills
-                      value={range}
-                      options={HISTORY_RANGES}
-                      onChange={setRange}
-                      label={t('public.history_range', 'Období historie')}
-                      titles={{
-                        '30d': t('public.range_30d', 'Posledních 30 dní'),
-                        '90d': t('public.range_90d', 'Posledních 90 dní'),
-                      }}
-                    />
-                  ) : undefined
-                }
-              />
-              {monitors === null ? (
-                <Panel>
-                  <ErrorState message={t('public.services_failed', 'Seznam služeb se nepodařilo načíst.')} />
-                </Panel>
-              ) : (
-                categories.map(([category, items]) => (
-                  // The category names are the admin's free text; the icon is that
-                  // of the first service in it, so "Herní servery" gets a gamepad
-                  // without the page guessing from the name.
-                  <Panel
-                    key={category}
-                    icon={typeIcon(items[0].type)}
-                    title={category}
-                    count={items.length}
-                    headingLevel={3}
-                    padding="none"
-                  >
-                    <ul className="divide-y divide-border border-t border-border">
-                      {items.map((m) => (
-                        <PublicMonitorCard
-                          key={m.id}
-                          monitor={m}
-                          uptime={!opts.showUptime ? [] : stripsPending ? null : (uptime?.[String(m.id)] ?? [])}
-                          uptimePct={windowsById[m.id]?.d30 ?? null}
-                          windows={windowsById[m.id] ?? null}
-                          windowStart90={windowStart90}
-                          days={uptimeDays ?? days}
-                          statusOnly={opts.detailLevel === 'status'}
-                        />
-                      ))}
-                    </ul>
-                  </Panel>
-                ))
-              )}
-              {/* One legend for every strip on the page (C-7): amber, blue, hatched
-                and dashed days mean something, and a phone cannot hover. It comes
-                with the service list, whose held strip rows it explains, not after
-                the strips answer - a second late arrival would shift the page again. */}
-              {monitors !== null &&
-                opts.showUptime &&
-                !stripsMissing &&
-                (uptime === null || Object.keys(uptime).length > 0) && <DayStripLegend className="px-1" />}
-              {monitors !== null && stripsMissing && (
-                <ErrorState
-                  size="inline"
-                  tone="warning"
-                  className="px-1"
-                  message={t('public.history_failed', 'Denní historii dostupnosti se nepodařilo načíst.')}
-                />
-              )}
-              {monitors !== null && rangeMissing && (
-                <ErrorState
-                  size="inline"
-                  tone="warning"
-                  className="px-1"
-                  message={t(
-                    'public.history_range_failed',
-                    { days, shown: uptimeDays ?? 30 },
-                    `Historii za ${days} dní se nepodařilo načíst, zobrazeno posledních ${uptimeDays ?? 30} dní.`
+            {/* All services in one list, the categories are only lines in it. A
+                page with none has said so in its verdict. */}
+            {(monitors === null || categories.length > 0) && (
+              <section className="space-y-3" aria-labelledby="public-services-heading">
+                <div className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-1">
+                  <h2 id="public-services-heading" className="public-display text-2xl font-semibold">
+                    {t('public.services', 'Služby')}
+                  </h2>
+                  {/* A count of services online is a claim about now: not while the page cannot verify it. */}
+                  {online !== null && visibleMonitors !== null && !failed && !unverified && (
+                    <span className="text-muted-foreground text-sm">
+                      {t(
+                        'public.online_of',
+                        { online, total: visibleMonitors.length },
+                        `${online} z ${visibleMonitors.length} online`
+                      )}
+                    </span>
                   )}
-                />
-              )}
-            </section>
+                  {opts.showUptime && monitors !== null && (
+                    <span className="ml-auto">
+                      <RangePills
+                        value={range}
+                        options={HISTORY_RANGES}
+                        onChange={setRange}
+                        label={t('public.history_range', 'Období historie')}
+                        titles={{
+                          '30d': t('public.range_30d', 'Posledních 30 dní'),
+                          '90d': t('public.range_90d', 'Posledních 90 dní'),
+                        }}
+                      />
+                    </span>
+                  )}
+                </div>
+                {monitors === null ? (
+                  <ErrorState message={t('public.services_failed', 'Seznam služeb se nepodařilo načíst.')} />
+                ) : (
+                  <div className="bg-card overflow-hidden rounded-[10px] border border-border">
+                    {categories.map(([category, items], i) => (
+                      <section key={category} aria-label={category} className="border-border not-first:border-t">
+                        <div
+                          className={cn(
+                            PUBLIC_ROW,
+                            'text-muted-foreground bg-inset border-b border-border px-4 py-1.5 text-xs sm:px-5',
+                            categories.length === 1 && 'max-lg:hidden'
+                          )}
+                        >
+                          {categories.length > 1 ? (
+                            <h3 className="col-span-full truncate font-semibold lg:col-span-1">{category}</h3>
+                          ) : (
+                            <span />
+                          )}
+                          {/* The two ends of the strips, said once above the first of them. */}
+                          <span aria-hidden="true" className="flex justify-between gap-4 max-lg:hidden">
+                            {i === 0 && opts.showUptime && (
+                              <>
+                                <span>
+                                  {t('public.days_ago', { days: uptimeDays ?? days }, `před ${uptimeDays ?? days} dny`)}
+                                </span>
+                                <span>{t('public.today', 'dnes')}</span>
+                              </>
+                            )}
+                          </span>
+                          <span aria-hidden="true" className="text-right max-lg:hidden">
+                            {i === 0 && t('public.col_uptime', 'Dostupnost')}
+                          </span>
+                        </div>
+                        <ul className="divide-y divide-border">
+                          {items.map((m) => (
+                            <PublicMonitorCard
+                              key={m.id}
+                              monitor={m}
+                              uptime={!opts.showUptime ? [] : stripsPending ? null : (uptime?.[String(m.id)] ?? [])}
+                              uptimePct={windowsById[m.id]?.d30 ?? null}
+                              windows={windowsById[m.id] ?? null}
+                              windowStart90={windowStart90}
+                              days={uptimeDays ?? days}
+                              now={nowTs}
+                              statusOnly={opts.detailLevel === 'status'}
+                            />
+                          ))}
+                        </ul>
+                      </section>
+                    ))}
+                  </div>
+                )}
+                {/* One explanation for every strip on the page. It comes with the
+                service list, whose held strip rows it explains, not after the
+                strips answer - a second late arrival would shift the page again. */}
+                {monitors !== null &&
+                  opts.showUptime &&
+                  !stripsMissing &&
+                  (uptime === null || Object.keys(uptime).length > 0) && <UptimeStripLegend series={uptime} />}
+                {monitors !== null && stripsMissing && (
+                  <ErrorState
+                    size="inline"
+                    tone="warning"
+                    message={t('public.history_failed', 'Denní historii dostupnosti se nepodařilo načíst.')}
+                  />
+                )}
+                {monitors !== null && rangeMissing && (
+                  <ErrorState
+                    size="inline"
+                    tone="warning"
+                    message={t(
+                      'public.history_range_failed',
+                      { days, shown: uptimeDays ?? 30 },
+                      `Historii za ${days} dní se nepodařilo načíst, zobrazeno posledních ${uptimeDays ?? 30} dní.`
+                    )}
+                  />
+                )}
+              </section>
+            )}
           </>
         ) : (
           // One placeholder for everything the first answers fill in, as tall
@@ -1001,22 +1082,47 @@ export function PublicStatusPage() {
           </Panel>
         )}
 
-        {/* Recent events - the same timeline the device detail uses (severity
-            dots, location, repeats folded into one run), not a bare text list.
-            Only failures and degradations: a wall of "check passed" rows tells
-            a visitor nothing. */}
-        {opts.showEvents && eventsFailed && events === null && (
-          <ErrorState tone="warning" message={t('public.events_failed', 'Poslední události se nepodařilo načíst.')} />
-        )}
-        {opts.showEvents && publicTimeline.length > 0 && (
-          <Panel icon={History} title={t('public.recent_events', 'Poslední události')}>
-            <div className="space-y-4">
+        <SubscribePanel rssHref={rssHref} privacy={branding?.privacy} />
+
+        {/* What is over and what is an average: closed lines, each with how old
+            or how much it is. A line that did not arrive says so in its place,
+            unless nothing arrived: the verdict has said that once already. */}
+        <div className="divide-y divide-border border-y border-border empty:hidden">
+          {pastIncidents.length > 0 && (
+            <Fold
+              title={t('public.past_outages', 'Dřívější výpadky')}
+              note={(() => {
+                const ended = endedAt(pastIncidents[0]);
+                return ended === null
+                  ? pastIncidents.length
+                  : t(
+                      'public.past_last',
+                      { ago: agoText(ended, nowTs, lang) },
+                      `poslední skončil ${agoText(ended, nowTs, lang)}`
+                    );
+              })()}
+            >
+              <PastOutages incidents={pastIncidents} now={nowTs} />
+            </Fold>
+          )}
+
+          {/* The same timeline the device detail uses (location, repeats folded
+              into one run). Only failures and degradations: a wall of "check
+              passed" rows tells a visitor nothing. */}
+          {opts.showEvents && eventsFailed && events === null && !listFailed && (
+            <Fold
+              title={t('public.recent_events', 'Poslední události')}
+              failed={t('public.events_failed', 'Poslední události se nepodařilo načíst.')}
+            />
+          )}
+          {opts.showEvents && publicTimeline.length > 0 && (
+            <Fold title={t('public.recent_events', 'Poslední události')} note={eventItems.length}>
               <CollapsedTimeline events={publicTimeline} visitor />
               {eventItems.length > eventsShown && (
                 <button
                   type="button"
                   onClick={() => setEventsShown((n) => n + 10)}
-                  className="text-muted-foreground hover:text-foreground hover:bg-raised focus-visible:ring-ring w-full rounded-lg border border-border py-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none max-sm:min-h-11"
+                  className="text-link focus-visible:ring-ring min-h-11 rounded-sm text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:outline-none"
                 >
                   {t(
                     'public.show_more_events',
@@ -1025,41 +1131,71 @@ export function PublicStatusPage() {
                   )}
                 </button>
               )}
-            </div>
-          </Panel>
-        )}
+            </Fold>
+          )}
 
-        {pastIncidents.length > 0 && (
-          <Panel icon={Siren} title={t('public.past_incidents', 'Historie incidentů')}>
-            <IncidentList incidents={pastIncidents} />
-          </Panel>
-        )}
+          {showHealth && !(health === null && listFailed) && (
+            <Fold
+              title={t('public.score_title', 'Skóre a dostupnost')}
+              failed={health === null && healthFailed ? t('public.health_failed', 'Skóre se nepodařilo načíst.') : null}
+              note={[
+                health?.score != null && t('public.score_note', { score: health.score }, `${health.score} ze 100`),
+                status?.uptimePercent != null &&
+                  t(
+                    'public.uptime_note',
+                    { pct: formatPercentValue(status.uptimePercent, 2, lang) },
+                    `všechny služby ${formatPercentValue(status.uptimePercent, 2, lang)} % za 30 dní`
+                  ),
+              ]
+                .filter(Boolean)
+                .join(', ')}
+            >
+              <PublicHealthScore health={health} failed={healthFailed} />
+            </Fold>
+          )}
 
-        {opts.showRegions && regions !== null && regions.length > 0 && !filtered && (
-          <ProbeLocations regions={regions} />
-        )}
-
-        <SubscribePanel rssHref={rssHref} privacy={branding?.privacy} />
+          {/* The places of the whole public set, so not on a page of a
+              selection, nor while that selection is not known yet. */}
+          {opts.showRegions && selectionKnown && !filtered && (
+            <>
+              {regions === null && regionsFailed && !listFailed && (
+                <Fold
+                  title={t('public.regions', 'Místa měření')}
+                  failed={t('public.regions_failed', 'Místa měření se nepodařilo načíst.')}
+                />
+              )}
+              {regions !== null && regions.length > 0 && (
+                <Fold title={t('public.regions', 'Místa měření')} note={regions.length}>
+                  <ProbeLocations regions={regions} />
+                </Fold>
+              )}
+            </>
+          )}
+        </div>
       </main>
 
       {/* The same footer the legacy page had: © + portal link, custom links
           from the admin settings, and who runs the monitoring. */}
       <footer className="text-muted-foreground mx-auto max-w-6xl space-y-2 px-4 pt-2 pb-8 text-xs sm:px-6">
         <div className="space-y-2 border-t border-border pt-4">
-          {(branding?.privacy || (branding?.customNavLinks ?? []).length > 0) && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              {(branding?.customNavLinks ?? []).map((l) => (
-                <a key={l.url} href={l.url} target="_blank" rel="noopener noreferrer" className={footerLinkCls}>
-                  {l.name}
-                </a>
-              ))}
-              {branding?.privacy && (
-                <Link to="/privacy" className={footerLinkCls}>
-                  {t('privacy.title', 'Ochrana soukromí')}
-                </Link>
-              )}
-            </div>
-          )}
+          <div
+            className={cn(
+              'flex flex-wrap items-center gap-x-4 gap-y-1',
+              !branding?.privacy && (branding?.customNavLinks ?? []).length === 0 && 'sm:hidden'
+            )}
+          >
+            {(branding?.customNavLinks ?? []).map((l) => (
+              <a key={l.url} href={l.url} target="_blank" rel="noopener noreferrer" className={footerLinkCls}>
+                {l.name}
+              </a>
+            ))}
+            {branding?.privacy && (
+              <Link to="/privacy" className={footerLinkCls}>
+                {t('privacy.title', 'Ochrana soukromí')}
+              </Link>
+            )}
+            <PublicThemeLink />
+          </div>
           <p>
             {/* An instance with no title has no owner to name: the line used to
                 read "© 2026 . All rights reserved." (outside review, 12/2026). */}
@@ -1114,14 +1250,17 @@ export function PublicStatusPage() {
   );
 }
 
-/** The maintenance window "from – to" without seconds; a missing end = an open interval. */
-function fmtWindow(
+/** The maintenance window "from – to"; a missing or unreadable end = an open interval. */
+function maintenanceWindow(
   start: string | null | undefined,
   end: string | null | undefined,
-  t: (key: string, params?: Record<string, string | number> | string, fallback?: string) => string
+  now: number,
+  lang: string,
+  t: ReturnType<typeof useLanguage>['t']
 ): string {
-  const f = localStamp;
-  if (start && end) return `${f(start)} – ${f(end)}`;
-  if (start) return t('public.maintenance_from', { from: f(start) }, `od ${f(start)}`);
-  return '';
+  const from = serverStamp(start);
+  const to = serverStamp(end);
+  if (from === null) return '';
+  if (to !== null) return windowText(from, to, now, lang);
+  return t('public.maintenance_from', { from: stampText(from, now, lang) }, `od ${stampText(from, now, lang)}`);
 }

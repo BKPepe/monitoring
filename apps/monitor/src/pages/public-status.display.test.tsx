@@ -202,14 +202,16 @@ describe('Čas aktualizace v jazyce stránky (extra-app-4)', () => {
     renderPage();
 
     // 12:12 UTC: 23 September from UTC-12 to UTC+11, whatever zone runs the test.
-    const cs = await screen.findByText(/^Aktualizováno /);
-    expect(cs.textContent).toMatch(/^Aktualizováno 23\.\s9\.\s2026\s\d{1,2}:\d{2} · /);
+    // The screen says how old the check is, the date and time are for paper.
+    const cs = await screen.findByText(/Aktualizováno /);
+    expect(cs.className).toContain('print:inline');
+    expect(cs.textContent).toMatch(/Aktualizováno 23\.\s9\.\s2026\s\d{1,2}:\d{2}$/);
     expect(cs.textContent).not.toContain('2026-09-23T');
     cleanup();
 
     renderPage('/public?lang=en');
-    const en = await screen.findByText(/^Updated /);
-    expect(en.textContent).toMatch(/^Updated 23\sSept?\s2026,\s\d{2}:\d{2} · /);
+    const en = await screen.findByText(/Updated /);
+    expect(en.textContent).toMatch(/Updated 23\sSept?\s2026,\s\d{2}:\d{2}$/);
     expect(en.textContent).not.toContain('+02:00');
   });
 });

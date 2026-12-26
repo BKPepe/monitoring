@@ -1,0 +1,59 @@
+---
+// One picture of the app: a WebP in two widths, and a phone's own picture
+// where the wide one would be too small to read. The files are made by hand
+// from the app over example data, lib/shots.ts lists them.
+import type { Shot } from '../../lib/shots';
+
+interface Props {
+  shot: Shot;
+  alt: string;
+  /** What the picture is, said under it. */
+  note?: string;
+  sizes: string;
+  /** The first picture of the page, fetched at once. */
+  eager?: boolean;
+}
+const { shot, alt, note, sizes, eager = false } = Astro.props;
+---
+
+<figure>
+  <picture>
+    {
+      shot.phone && (
+        <source
+          media="(max-width: 760px)"
+          srcset={shot.phone.src}
+          width={shot.phone.width}
+          height={shot.phone.height}
+        />
+      )
+    }
+    <img
+      src={shot.small.src}
+      srcset={`${shot.small.src} ${shot.small.width}w, ${shot.large.src} ${shot.large.width}w`}
+      sizes={sizes}
+      width={shot.large.width}
+      height={shot.large.height}
+      alt={alt}
+      loading={eager ? 'eager' : 'lazy'}
+      fetchpriority={eager ? 'high' : undefined}
+      decoding="async"
+    />
+  </picture>
+  {note && <figcaption>{note}</figcaption>}
+</figure>
+
+<style>
+  img {
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: #0a0a0b;
+  }
+
+  figcaption {
+    margin-top: 0.6rem;
+    font-size: var(--text-sm);
+    color: var(--text-low);
+  }
+</style>

@@ -1,7 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { AGENT_SOURCE_REPO, AgentVersionsIncomplete, NO_AGENT_VERSIONS, readAgentVersions } from './agent-versions';
-import { RateLimit } from './rate-limit';
 import {
   WATCHDOG_TEST_TEXT,
   probeWebhook,
@@ -33,9 +32,8 @@ const app = new Hono<{ Bindings: Bindings }>();
  * CORS allowlist místo `cors()` bez parametrů.
  *
  * Původní konfigurace posílala `Access-Control-Allow-Origin: *`, takže
- * kdokoli mohl API vestavět do svého webu a čerpat naši GitHub kvótu i
- * kapacitu `/api/test`. Povolené jsou jen vlastní doména, náhledy z Pages
- * a lokální vývoj.
+ * kdokoli mohl API vestavět do svého webu a čerpat naši GitHub kvótu.
+ * Povolené jsou jen vlastní doména, náhledy z Pages a lokální vývoj.
  */
 const ALLOWED_ORIGIN_PATTERNS = [
   /^https:\/\/monitoring\.bloodkings\.eu$/,
@@ -175,51 +173,13 @@ async function fetchGitHub(path: string, token?: string): Promise<any> {
   return await res.json();
 }
 
-// 1. GET /api/stats - Aggregated stats from GitHub
-app.get('/api/stats', async (c) => {
-  const token = c.env?.GITHUB_TOKEN;
-
-  try {
-    const stats = await withCache('github-stats', 3600, async () => {
-      const repo = await fetchGitHub('/repos/BKPepe/monitoring', token);
-
-      // Let's try fetching contributors. GitHub contributors endpoint can be paginated,
-      // but a simple length check on the first page of contributors is sufficient.
-      // Unknown stays null - the site renders a dash, never an invented count.
-      let contributorsCount: number | null = null;
-      try {
-        const contributors = await fetchGitHub('/repos/BKPepe/monitoring/contributors?per_page=100', token);
-        if (Array.isArray(contributors)) {
-          contributorsCount = contributors.length;
-        }
-      } catch (e) {
-        console.error('Error fetching contributors:', e);
-      }
-
-      return {
-        stars: repo.stargazers_count ?? null,
-        forks: repo.forks_count ?? null,
-        openIssues: repo.open_issues_count ?? null,
-        contributors: contributorsCount,
-        watchers: repo.subscribers_count ?? null,
-      };
-    });
-
-    return c.json(stats);
-  } catch (err: any) {
-    // No fabricated fallback numbers: report the failure and let the site
-    // show dashes. Invented star counts are marketing lies, not stats.
-    return c.json({ error: err.message }, 503);
-  }
-});
-
-// 2. GET /api/versions - Latest release of the monitoring server (agents: /api/agents)
+// 1. GET /api/versions - Latest release of the monitoring server (agents: /api/agents)
 //
-// The site's live panel ("Latest server release") and the install guide's
-// release line read this. "Latest" is GitHub's releases/latest, the same
-// release that releases/latest/download/bloodkings-monitoring.zip serves, so
-// the site never names a version the download button cannot fetch. A bare tag without a
-// release used to count too; it has no ZIP, so it no longer does.
+// The install guide's release line reads this. "Latest" is GitHub's
+// releases/latest, the same release that
+// releases/latest/download/bloodkings-monitoring.zip serves, so the site never
+// names a version the download button cannot fetch. A bare tag without a
+// release has no ZIP, so it does not count.
 //   200 { monitoring: "v0.3.0-alpha", latestReleaseDate: "2026-09-24" }
 //   200 { monitoring: null, latestReleaseDate: null }  - no release published yet
 //   503 { error }                                        - GitHub did not answer and no older answer is at hand
@@ -246,7 +206,7 @@ app.get('/api/versions', async (c) => {
   }
 });
 
-// 3. GET /api/changelog - Release logs
+// 2. GET /api/changelog - Release logs
 app.get('/api/changelog', async (c) => {
   const token = c.env?.GITHUB_TOKEN;
 
@@ -279,207 +239,7 @@ app.get('/api/changelog', async (c) => {
   }
 });
 
-// 4. GET /api/status - Live aggregate statistics from the real bloodkings.eu status app.
-// No mock fallback: if the real endpoint is unreachable, we say so explicitly rather
-// than presenting fabricated numbers as if they were real.
-app.get('/api/status', async (c) => {
-  try {
-    const data = await withCache('system-status', 300, async () => {
-      const statusRes = await fetch('https://bloodkings.eu/status/api.php?action=public_status', {
-        headers: { 'User-Agent': 'BloodKings-Monitoring-Website-Worker' },
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-      });
-      if (!statusRes.ok) {
-        throw new Error(`Upstream status API returned ${statusRes.status}`);
-      }
-      return await statusRes.json();
-    });
-    return c.json(data);
-  } catch {
-    return c.json({ available: false, error: 'Status data temporarily unavailable' }, 503);
-  }
-});
-
-/**
- * Cíle, na které `/api/test` nesmí sáhnout.
- *
- * Bez téhle kontroly je endpoint otevřená proxy: útočník přes něj skenuje
- * interní sítě i cloud metadata (169.254.169.254) a v logách cíle je vidět
- * Cloudflare, ne on. Blokujeme loopback, privátní rozsahy, link-local
- * a interní TLD.
- */
-const BLOCKED_HOSTNAME_PATTERNS: RegExp[] = [
-  /^localhost$/i,
-  /\.local$/i,
-  /\.localhost$/i,
-  /\.internal$/i,
-  /\.home\.arpa$/i,
-  /^127\./,
-  /^0\./,
-  /^10\./,
-  /^169\.254\./, // link-local + cloud metadata
-  /^192\.168\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // CGNAT
-  /^\[?::1\]?$/,
-  /^\[?::\]?$/, // the unspecified address
-  /^\[?f[cd][0-9a-f]{2}:/i, // unique local IPv6
-  /^\[?fe[89ab][0-9a-f]:/i, // link-local IPv6, fe80::/10
-  /^\[?ff[0-9a-f]{2}:/i, // IPv6 multicast
-  /^\[?::ffff:/i, // IPv4-mapped IPv6: [::ffff:127.0.0.1] arrives as [::ffff:7f00:1]
-  /^\[?64:ff9b:/i, // NAT64, an IPv4 address in disguise
-  /^(22[4-9]|2[3-5]\d)\./, // IPv4 multicast, reserved and broadcast (224.0.0.0 and up)
-];
-
-function isBlockedTarget(url: URL): string | null {
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    return 'Only http and https URLs can be tested.';
-  }
-  // The scheme's own port only: the playground measures web pages, and any
-  // port turned it into a port scanner run from Cloudflare.
-  if (url.port !== '' && url.port !== '80' && url.port !== '443') {
-    return 'Only the standard ports 80 and 443 can be tested.';
-  }
-  // "localhost." is localhost: a trailing dot is the root of the DNS name,
-  // and it slipped past every pattern below.
-  const host = url.hostname.toLowerCase().replace(/\.+$/, '');
-  if (BLOCKED_HOSTNAME_PATTERNS.some((pattern) => pattern.test(host))) {
-    return 'Testing private, loopback or link-local addresses is not allowed.';
-  }
-  return null;
-}
-
-// 4b. GET /api/contributors - Contributor list for the About page.
-// Existuje proto, aby stránka nevolala api.github.com přímo z prohlížeče
-// návštěvníka (limit 60 req/h na IP + únik IP třetí straně).
-app.get('/api/contributors', async (c) => {
-  const token = c.env?.GITHUB_TOKEN;
-
-  try {
-    const contributors = await withLastGood('github-contributors', 3600, async () => {
-      const list = await fetchGitHub('/repos/BKPepe/monitoring/contributors?per_page=100', token);
-      if (!Array.isArray(list)) return [];
-
-      // Vracíme jen to, co stránka opravdu vykresluje — žádné další metadata.
-      return list.map((user: any) => ({
-        login: user.login,
-        contributions: user.contributions ?? 0,
-        url: user.html_url,
-      }));
-    });
-
-    return sendLastGood(c, contributors);
-  } catch (err: any) {
-    // About page shows its own "couldn't load" state; a hardcoded one-person
-    // list would misrepresent who actually contributed.
-    return c.json({ error: err.message }, 503);
-  }
-});
-
-// 5. GET /api/test - Real-time ping testing tool (Live Playground backend)
-const testRequests = new RateLimit(12);
-
-app.get('/api/test', async (c) => {
-  const clientIp = c.req.header('CF-Connecting-IP') ?? 'unknown';
-  if (testRequests.exceeded(clientIp)) {
-    return c.json({ error: 'Too many test requests. Try again in a minute.' }, 429);
-  }
-
-  let urlParam = c.req.query('url');
-  if (!urlParam) {
-    return c.json({ error: 'Parameter "url" is required.' }, 400);
-  }
-
-  // Dlouhé vstupy nemají žádné legitimní využití a jen zvětšují útočnou plochu.
-  if (urlParam.length > 2048) {
-    return c.json({ error: 'URL is too long.' }, 400);
-  }
-
-  // Basic normalization
-  if (!/^https?:\/\//i.test(urlParam)) {
-    urlParam = `https://${urlParam}`;
-  }
-
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(urlParam);
-  } catch {
-    return c.json({ error: 'Invalid URL format.' }, 400);
-  }
-
-  const blockedReason = isBlockedTarget(parsedUrl);
-  if (blockedReason) {
-    return c.json({ error: blockedReason }, 400);
-  }
-
-  const startTime = performance.now();
-  let status = 0;
-  let statusText = '';
-  // Where a 3xx points. The check does not follow redirects (see below), so
-  // this is the one "final URL" fact the playground can show without guessing.
-  let redirectTo: string | null = null;
-  // Bez pocatecni hodnoty: prirazuje se v try i v catch, takze inicializace
-  // na false byla mrtva (a lint na ni upozornil).
-  let success: boolean;
-  let errorMessage = '';
-
-  try {
-    // Perform a HEAD/GET request with timeout
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 6000);
-
-    const response = await fetch(parsedUrl.toString(), {
-      method: 'GET',
-      headers: {
-        'User-Agent': 'BloodKings-Monitoring-Playground/1.0',
-        // Stačí ověřit dostupnost — celé tělo odpovědi tahat nemusíme.
-        Range: 'bytes=0-0',
-      },
-      // Bez 'manual' by šlo kontrolu cíle obejít přesměrováním z veřejné
-      // adresy na interní. Redirect proto vracíme jako výsledek, nenásledujeme ho.
-      redirect: 'manual',
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-    status = response.status;
-    statusText = response.statusText;
-    const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
-    if (location) {
-      try {
-        redirectTo = new URL(location, parsedUrl).toString();
-      } catch {
-        redirectTo = null;
-      }
-    }
-    success = response.status >= 200 && response.status < 400;
-  } catch (err: any) {
-    success = false;
-    errorMessage = err.name === 'AbortError' ? 'Connection timed out (6s).' : err.message;
-  }
-
-  const endTime = performance.now();
-  const latencyMs = Math.round(endTime - startTime);
-
-  // Only the total round-trip is actually measured. The old "breakdown"
-  // (dns/tcp/tls/http) was fabricated as fixed percentages of the total -
-  // Workers fetch cannot observe those stages, so we don't pretend it can.
-  return c.json({
-    url: parsedUrl.toString(),
-    host: parsedUrl.hostname,
-    success,
-    status,
-    // HTTP/2 answers carry no reason phrase. An empty one stays empty: a
-    // made-up "Failed" next to a 404 read as an outage in the playground.
-    statusText: statusText || (status ? '' : 'Failed'),
-    latencyMs,
-    redirectTo,
-    error: errorMessage,
-    timestamp: new Date().toISOString(),
-  });
-});
-
-// 6. GET /api/agents - Current agent versions (for the download page).
+// 3. GET /api/agents - Current agent versions (for the download page).
 // Read from the monitoring-agent repository, see agent-versions.ts.
 app.get('/api/agents', async (c) => {
   const token = c.env?.GITHUB_TOKEN;
@@ -503,7 +263,7 @@ app.get('/api/agents', async (c) => {
     return c.json(agents);
   } catch (err: any) {
     // No invented fallback: a version nobody read is null, the site shows a
-    // dash, and the status code says the answer is incomplete - as /api/stats does.
+    // dash, and the status code says the answer is incomplete.
     const partial = err instanceof AgentVersionsIncomplete ? err.versions : NO_AGENT_VERSIONS;
     return c.json({ ...partial, source: AGENT_SOURCE_REPO, updatedAt: null, error: err.message }, 503);
   }
@@ -522,7 +282,7 @@ function watchdogDeps(env: Bindings | undefined): WatchdogDeps {
   };
 }
 
-// 7. GET /api/watchdog - stav hlídače na vyžádání.
+// 4. GET /api/watchdog - stav hlídače na vyžádání.
 // Existuje proto, aby šlo ověřit, že hlídač funguje, bez čekání na výpadek.
 // Every call used to ask the hosting and Discord again, and anyone may call
 // it. One answer now serves a minute, its checkedAt says how old it is. The
@@ -549,7 +309,7 @@ app.get('/api/watchdog', async (c) => {
 });
 
 /**
- * 7b. POST /api/watchdog/test - pošle zkušební zprávu do Discordu.
+ * 4b. POST /api/watchdog/test - pošle zkušební zprávu do Discordu.
  *
  * Ověření přes GET pozná smazaný webhook, ale ne to, jestli zpráva opravdu
  * dorazí do kanálu (chybějící oprávnění, blokace obsahu). Tohle projde celou

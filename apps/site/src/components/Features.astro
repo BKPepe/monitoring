@@ -1,0 +1,54 @@
+---
+// /features/ - what the product does, a name and a sentence per line, and
+// what it does not. All copy comes from src/i18n/{en,cs}.ts (features).
+// The ids are addresses people link to, #routers is on the front page.
+import { demoUrl } from '../config';
+import { dicts, type Lang } from '../i18n';
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const t = dicts[lang].features;
+const prefix = lang === 'cs' ? '/cs' : '';
+---
+
+<header class="page-head container">
+  <h1>{t.title}</h1>
+  <p>{t.lead}</p>
+</header>
+
+{
+  t.parts.map((part) => (
+    <section class="part part-dense" id={part.id} aria-labelledby={`${part.id}-title`}>
+      <div class="container part-grid">
+        <h2 id={`${part.id}-title`}>{part.title}</h2>
+        <dl class="rows">
+          {part.items.map((item) => (
+            <div>
+              <dt>{item.name}</dt>
+              <dd>{item.text}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </section>
+  ))
+}
+
+<section class="part part-dense" id="limits" aria-labelledby="limits-title">
+  <div class="container part-grid">
+    <h2 id="limits-title">{t.limits.title}</h2>
+    <div>
+      <div class="text">
+        <ul>
+          {t.limits.items.map((item) => <li>{item}</li>)}
+        </ul>
+      </div>
+      <div class="buttons">
+        <a href={`${prefix}/download/`} class="btn btn-primary btn-lg">{t.install}</a>
+        <a href={demoUrl(lang)} class="btn btn-ghost btn-lg" rel="noopener">{t.demo}</a>
+      </div>
+    </div>
+  </div>
+</section>

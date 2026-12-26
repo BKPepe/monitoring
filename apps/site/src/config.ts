@@ -11,8 +11,11 @@
  */
 export const API_ORIGIN: string = import.meta.env.PUBLIC_API_ORIGIN ?? 'https://api.bloodkings.eu';
 
-/** Repozitář, ze kterého worker agreguje statistiky a changelog. */
+/** The project's repository. */
 export const GITHUB_REPO_URL = 'https://github.com/BKPepe/monitoring';
+
+/** The home of Blood Kings, whose name stands in the footer. */
+export const PORTAL_URL = 'https://bloodkings.eu/';
 
 /** Where the agent scripts are developed; "read the script first" links here. */
 export const AGENTS_SOURCE_URL = 'https://github.com/BKPepe/monitoring-agent/blob/main/vps-agent';
@@ -34,18 +37,3 @@ export function demoUrl(lang: 'en' | 'cs'): string {
  */
 export const RELEASE_ZIP_URL = `${GITHUB_REPO_URL}/releases/latest/download/bloodkings-monitoring.zip`;
 export const RELEASE_SUMS_URL = `${GITHUB_REPO_URL}/releases/latest/download/SHA256SUMS`;
-
-/**
- * Minutes a clean install took when timed from the text of /download/ alone.
- * null shows "—" instead of a promise nobody measured.
- *
- * Timed on 2026-09-24 against the flow this guide describes: the release ZIP
- * built by release.yml's own steps, a clean php:8.2-apache + MySQL 8.4 pair,
- * every step scripted in a browser - checksum, upload, empty database,
- * /app/setup (connection, config.php, tables, first account), the cron line
- * it shows, then the wait for the first collector run. 17 and 28 seconds in
- * two runs, bounded by the next cron minute: 1 minute. The guide says that
- * FTP and the hosting panel come on top. Set it back to null if the installer
- * flow changes, until it is timed again.
- */
-export const MEASURED_INSTALL_MINUTES: number | null = 1;

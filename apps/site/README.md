@@ -1,46 +1,31 @@
-# Astro Starter Kit: Basics
+# apps/site
 
-```sh
-npm create astro@latest -- --template basics
-```
+The website of the project, [monitoring.bloodkings.eu](https://monitoring.bloodkings.eu):
+static pages in Astro on Cloudflare Pages, in English and in Czech (`/cs/`).
 
-> 🧑‍🚀 **Seasoned astronaut?** Delete this file. Have fun!
+## Commands
 
-## 🚀 Project Structure
+From the root of the repository:
 
-Inside of your Astro project, you'll see the following folders and files:
+| Command | What it does |
+|---|---|
+| `npm run dev:site` | The site on http://localhost:4321 |
+| `npm run build -w apps/site` | Builds it into `apps/site/dist` |
+| `npm run test -w apps/site` | The tests, they render every page in both languages |
 
-```text
-/
-├── public/
-│   └── favicon.svg
-├── src
-│   ├── assets
-│   │   └── astro.svg
-│   ├── components
-│   │   └── Welcome.astro
-│   ├── layouts
-│   │   └── Layout.astro
-│   └── pages
-│       └── index.astro
-└── package.json
-```
+## Where things are
 
-To learn more about the folder structure of an Astro project, refer to [our guide on project structure](https://docs.astro.build/en/basics/project-structure/).
+- The words are in `src/i18n/en.ts` and `src/i18n/cs.ts`. A key missing in one of
+  them is a type error. The topics of the documentation are in `src/pages/docs.astro`
+  and `src/pages/cs/docs.astro`.
+- The commands of the install guide are in `src/components/InstallServer.astro`.
+  The steps for the scripts come from the app (`apps/monitor/src/lib/agent-install.ts`).
+- The pictures in `src/assets/shots` show the app over example data. Take them
+  again when the look of what they show changes.
+- Versions and releases come from the Worker (`apps/worker`), the address is in
+  `src/config.ts`.
+- A page that is gone needs a line in `public/_redirects`.
+- The privacy page appears once `SITE_OPERATOR` and `SITE_CONTACT` are set, and the
+  visit counter with `SITE_ANALYTICS_TOKEN` (`src/lib/site-facts.js`).
 
-## 🧞 Commands
-
-All commands are run from the root of the project, from a terminal:
-
-| Command                   | Action                                           |
-| :------------------------ | :----------------------------------------------- |
-| `npm install`             | Installs dependencies                            |
-| `npm run dev`             | Starts local dev server at `localhost:4321`      |
-| `npm run build`           | Build your production site to `./dist/`          |
-| `npm run preview`         | Preview your build locally, before deploying     |
-| `npm run astro ...`       | Run CLI commands like `astro add`, `astro check` |
-| `npm run astro -- --help` | Get help using the Astro CLI                     |
-
-## 👀 Want to learn more?
-
-Feel free to check [our documentation](https://docs.astro.build) or jump into our [Discord server](https://astro.build/chat).
+Why it looks the way it does is in [DESIGN.md](DESIGN.md), in Czech.

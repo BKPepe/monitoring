@@ -1,0 +1,23 @@
+---
+// The questions people ask first. The same list goes to search engines
+// (lib/faq.ts).
+import DocsPart from './DocsPart.astro';
+import Fold from './Fold.astro';
+import { dicts, type Lang } from '../i18n';
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const t = dicts[lang].docs;
+---
+
+<DocsPart title={t.faqTitle}>
+  {
+    t.faq.map((item) => (
+      <Fold title={item.q}>
+        <p>{item.a}</p>
+      </Fold>
+    ))
+  }
+</DocsPart>

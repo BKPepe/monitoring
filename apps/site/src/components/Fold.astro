@@ -1,0 +1,24 @@
+---
+// One closed line that opens on a click. What a reader may not need waits
+// behind it: a step for few, a topic of the documentation, an older release.
+// The id is on the <details> itself, so a link to it opens the line as well
+// (lib/open-fold.ts). The look is in global.css, the releases use it too.
+interface Props {
+  title: string;
+  id?: string;
+}
+const { title, id } = Astro.props;
+---
+
+<details class="fold" id={id}>
+  <summary><h3>{title}</h3></summary>
+  <div class="fold-body text">
+    <slot />
+  </div>
+</details>
+
+<script>
+  import { watchFolds } from '../lib/open-fold';
+
+  watchFolds();
+</script>

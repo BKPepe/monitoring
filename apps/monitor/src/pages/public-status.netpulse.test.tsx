@@ -6,9 +6,9 @@ import { LanguageProvider } from '@/context/language-context';
 import { PublicStatusPage } from './public-status';
 
 /**
- * The NetPulse look of the public page (w2m): the public services score
- * beside the verdict, the 30/90-day switch of the strips, the probe places
- * with drawn flags. Each keeps the honesty rules: "—" only for the server's
+ * The figures of the public page: the public services score on its closed
+ * line, the 30/90-day switch of the strips, the probe places with drawn
+ * flags. Each keeps the honesty rules: "—" only for the server's
  * "not enough data", a failure said as one, no score on a custom page (it
  * would describe services the page does not list). usePublicStatus caches at
  * module level, so every test moves the clock on.
@@ -131,7 +131,7 @@ function renderPage(stub: ReturnType<typeof answering>, path = '/public') {
   );
 }
 
-describe('Veřejná stránka: skóre veřejných služeb u verdiktu', () => {
+describe('Veřejná stránka: skóre veřejných služeb', () => {
   it('kroužek se skóre serveru, popisek „veřejných služeb“ a srážka se jménem služby; ptá se scope=public v jazyce stránky', async () => {
     const stub = answering();
     renderPage(stub);
@@ -277,7 +277,8 @@ describe('Veřejná stránka: seznam služeb se neposouvá pod rukama', () => {
         ],
       })
     );
-    const incident = await screen.findByText('Výpadek: E-shop');
+    const incident = await screen.findByText(/, od (26\. 9\. )?9:00$/);
+    expect(incident.closest('li')?.textContent).toContain('E-shop');
     const service = screen.getByText('Wiki', { selector: 'span' });
     expect(incident.compareDocumentPosition(service) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText('Načítám služby…')).toBeNull();

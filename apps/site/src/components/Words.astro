@@ -1,0 +1,10 @@
+---
+// One text of a page. What stands `between backticks` in it is typed exactly
+// so, a file, a command or a setting, and has the typeface of code.
+interface Props {
+  text: string;
+}
+const parts = Astro.props.text.split('`');
+---
+
+{parts.map((part, i) => (i % 2 ? <code>{part}</code> : part))}

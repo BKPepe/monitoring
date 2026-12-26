@@ -4,10 +4,9 @@
  * The worker's /api/versions names GitHub's releases/latest, the release the
  * fixed ZIP URL serves: a version string, null when nothing is released yet,
  * or an error. Each of the three reads differently on the page, and none of
- * them invents a version. The home page's live panel shows the same answer
- * under "Latest server release".
+ * them invents a version.
  */
-import { API_ORIGIN } from '../config';
+import { askWorker } from './worker';
 
 export type Lang = 'en' | 'cs';
 
@@ -25,7 +24,7 @@ export function readOn(res: Response): string | null {
 
 export async function fetchLatestRelease(): Promise<ReleaseState> {
   try {
-    const res = await fetch(`${API_ORIGIN}/api/versions`);
+    const res = await askWorker('/api/versions');
     if (!res.ok) return { kind: 'error' };
     const body = (await res.json()) as { monitoring?: unknown; latestReleaseDate?: unknown };
     if (body.monitoring === null) return { kind: 'none' };
@@ -64,11 +63,6 @@ function age(readOn: string | null, asOf: string, lang: Lang): string {
   return readOn ? ` (${asOf} ${formatReleaseDate(readOn, lang)})` : '';
 }
 
-/** The bare tag for the live panel, a dash when there is none to show. */
-export function releaseTag(state: ReleaseState, asOf: string, lang: Lang): string {
-  return state.kind === 'release' ? state.tag + age(state.readOn, asOf, lang) : '—';
-}
-
 /** "Latest release: v0.3.0-alpha, 24 Sep 2026", or what is true instead. */
 export function releaseLine(state: ReleaseState, words: ReleaseWords, lang: Lang): string {
   if (state.kind === 'none') return words.none;
@@ -79,7 +73,7 @@ export function releaseLine(state: ReleaseState, words: ReleaseWords, lang: Lang
 
 let pending: Promise<ReleaseState> | null = null;
 
-/** One request a page, shared by the live panel and the install guide. */
+/** One request a page. */
 export function latestRelease(): Promise<ReleaseState> {
   return (pending ??= fetchLatestRelease());
 }

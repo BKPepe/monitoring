@@ -1159,7 +1159,22 @@ $pi_upd = $pdo->prepare("INSERT INTO incident_updates (incident_id, status, mess
 $pi_upd->execute([$pi_id, 'Automaticky detekován výpadek. Důvod: Chybí běžící proces: tajny-proces']);
 $pi_upd->execute([$pi_id, 'Incident převzal: operator-jmeno']);
 $pi_upd->execute([$pi_id, '[operator-jmeno] Měníme zdroj']);
-[, , $pi_anon_raw] = api_get($base, 'action=incidents&scope=public');
+$pdo->prepare("UPDATE incidents SET acknowledged_by = 'operator-jmeno', acknowledged_at = '2026-07-10 08:30:00', created_at = '2026-07-10 08:00:00' WHERE id = ?")
+    ->execute([$pi_id]);
+[, $pi_anon, $pi_anon_raw] = api_get($base, 'action=incidents&scope=public');
+$pi_row = array_column($pi_anon['manualIncidents'] ?? [], null, 'id')[$pi_id] ?? [];
+check('veřejná aktualizace řekne, jestli ji napsal člověk',
+    array_column($pi_row['updates'] ?? [], 'automatic', 'message'),
+    ['Automaticky detekován výpadek.' => true, 'Incident převzat.' => true, 'Měníme zdroj' => false]);
+// The page counts "how long ago" from these, the times beside them have no zone.
+check('časy incidentu jsou i se zónou',
+    [$pi_row['createdAtIso'] ?? null, $pi_row['acknowledgedAtIso'] ?? null, $pi_row['resolvedAtIso'] ?? 'nic'],
+    [date('c', strtotime('2026-07-10 08:00:00')), date('c', strtotime('2026-07-10 08:30:00')), 'nic']);
+$pi_times = array_map(fn($at) => date('c', strtotime($at)),
+    $pdo->query("SELECT created_at FROM incident_updates WHERE incident_id = {$pi_id} ORDER BY created_at")->fetchAll(PDO::FETCH_COLUMN));
+$pi_iso = array_column($pi_row['updates'] ?? [], 'atIso');
+sort($pi_iso);
+check('i čas každé aktualizace', [count($pi_iso), $pi_iso], [3, $pi_times]);
 check_true('veřejná aktualizace nese text poznámky', str_contains($pi_anon_raw, 'Měníme zdroj'));
 check_false('veřejná aktualizace nenese důvod kontroly', str_contains($pi_anon_raw, 'tajny-proces'));
 check_false('veřejná aktualizace nejmenuje operátora', str_contains($pi_anon_raw, 'operator-jmeno'));
@@ -1246,6 +1261,23 @@ check('druhý otevřený incident k témuž monitoru neprojde', $oi_dup_code, 40
     $cookie_jar
 );
 check('incident k neexistujícímu monitoru neprojde', $oi_missing_code, 404);
+
+// What the buttons write by themselves is the app's, a note is somebody's,
+// also one that begins with the app's own sentence.
+foreach ([
+    ['op' => 'ack'],
+    ['op' => 'postmortem', 'postmortem' => 'Vadný disk'],
+    ['op' => 'note', 'message' => 'Postmortem doplněn. Příčinou byl vadný disk.'],
+    ['op' => 'postmortem', 'postmortem' => ''],
+    ['op' => 'resolve'],
+] as $oi_press) {
+    [$oi_press_code] = api_post($base, 'action=incident_action', ['id' => (int)($oi_new['id'] ?? 0)] + $oi_press, $cookie_jar);
+    check('akce nad incidentem projde: ' . $oi_press['op'], $oi_press_code, 200);
+}
+[, $oi_said] = api_get_auth($base, 'action=incidents', $cookie_jar);
+$oi_updates = (array_column($oi_said['manualIncidents'] ?? [], null, 'id')[(int)($oi_new['id'] ?? 0)] ?? [])['updates'] ?? [];
+check('co napsala tlačítka, je zpráva aplikace, poznámka je zpráva člověka',
+    array_column($oi_updates, 'automatic'), [true, true, false, true, true]);
 
 $pdo->exec("DELETE FROM incident_updates WHERE incident_id IN (SELECT id FROM incidents WHERE monitor_id = 96)");
 $pdo->exec("DELETE FROM incidents WHERE monitor_id = 96");

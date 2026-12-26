@@ -17,12 +17,6 @@ describe('jazyky webu', () => {
     expect(keys(dicts.cs)).toEqual(keys(dicts.en));
   });
 
-  // R276: the count is of the public nodes - mostly game servers probed as
-  // hosts; the agents themselves are private. "Agentů online" named them wrong.
-  it('živý panel počítá uzly, ne agenty', () => {
-    expect([dicts.cs.home.panel.agents, dicts.en.home.panel.agents]).toEqual(['Uzlů online', 'Nodes online']);
-  });
-
   // R316: the list left out OpenSSL, which the installer requires.
   it('požadavky na hosting jmenují každé rozšíření, které instalátor kontroluje', () => {
     const installer = readFileSync(new URL('../../../status/installer.php', import.meta.url), 'utf8');
@@ -35,7 +29,7 @@ describe('jazyky webu', () => {
     };
     expect(exts).toContain('openssl');
     for (const lang of ['cs', 'en'] as const) {
-      const php = dicts[lang].server.req.items[0];
+      const php = dicts[lang].install.server.req.items[0];
       for (const ext of exts) expect(php).toContain(names[ext] ?? ext);
     }
   });
@@ -56,19 +50,26 @@ describe('jazyky webu', () => {
   });
 
   it('za jednopísmennou předložkou je nezlomitelná mezera, v odkazu a kódu ne', () => {
-    const out = czTypography({ text: 'Weby a servery v jednom a v síti', href: 'a b', code: 'cd a b' });
+    const out = czTypography({
+      text: 'Weby a servery v jednom a v síti',
+      typed: 'Spusťte v ní `cp a b` a k tomu `ls`',
+      href: 'a b',
+      code: 'cd a b',
+    });
     expect(out.text).toBe('Weby a servery v jednom a v síti');
+    expect(out.typed).toBe('Spusťte v ní `cp a b` a k tomu `ls`');
     expect(out.href).toBe('a b');
     expect(out.code).toBe('cd a b');
   });
 
-  it('úvodní stránka netvrdí, co kód neumí', () => {
+  it('slovník netvrdí, co kód neumí, a řekne, co chybí', () => {
     for (const dict of Object.values(dicts)) {
-      const text = JSON.stringify(dict.home);
+      const text = JSON.stringify(dict);
       // Checks are HTTP(S), TCP and agents; there is no ICMP or UDP probe and
       // no third role; the server has no Docker image.
       expect(text).not.toMatch(/Editor|Read-only|containeri[sz]ation|admin\.php\/setup|v0\.1\.0/);
-      expect(dict.home.limits.items.join(' ')).toMatch(/ICMP/);
+      const limits = dict.features.limits.items.join(' ');
+      for (const missing of [/ICMP/, /UDP/, /SNMP/, /mobil/i]) expect(limits).toMatch(missing);
     }
   });
 });

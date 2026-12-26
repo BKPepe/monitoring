@@ -1,0 +1,22 @@
+---
+// What a missing address answers with, in both languages (pages/404.astro).
+import { dicts, type Lang } from '../i18n';
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const t = dicts[lang].notFound;
+const { download, docs } = dicts[lang].layout;
+const prefix = lang === 'cs' ? '/cs' : '';
+---
+
+<header class="page-head container">
+  <h1>{t.title}</h1>
+  <p>{t.text}</p>
+  <div class="buttons">
+    <a href={`${prefix}/`} class="btn btn-primary btn-lg">{t.home}</a>
+    <a href={`${prefix}/download/`} class="btn btn-ghost btn-lg">{download}</a>
+    <a href={`${prefix}/docs/`} class="btn btn-ghost btn-lg">{docs}</a>
+  </div>
+</header>

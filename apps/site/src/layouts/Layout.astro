@@ -1,16 +1,17 @@
 ---
 import Logo from '../components/Logo.astro';
 import ThemeScript from '../components/ThemeScript.astro';
-import { demoUrl, GITHUB_REPO_URL } from '../config';
+import { demoUrl, GITHUB_REPO_URL, PORTAL_URL } from '../config';
 import { alternates, dicts, langFromPath, withSlash } from '../i18n';
 import { BUILD } from '../lib/build-info';
 import { ANALYTICS_TOKEN, BEACON_SCRIPT, HAS_PRIVACY_PAGE } from '../lib/site-facts.js';
+import sairaLatin from '../../../monitor/src/assets/fonts/saira-condensed-latin-800.woff2?url';
+import sairaLatinExt from '../../../monitor/src/assets/fonts/saira-condensed-latin-ext-800.woff2?url';
 import '../styles/global.css';
 
 interface Props {
   title?: string;
   description?: string;
-  ogImage?: string;
   /** Error pages: kept out of the index and without a canonical, because
    *  Pages serves them for every missing path and none of those URLs is theirs. */
   noindex?: boolean;
@@ -28,11 +29,12 @@ const prefix = lang === 'cs' ? '/cs' : '';
 const {
   title = L.defaultTitle,
   description = L.defaultDescription,
-  ogImage = `${SITE}/og-image.png`,
   noindex = false,
   jsonLd = [],
 } = Astro.props;
 
+// Drawn by src/assets/og-image.html, one for each language.
+const ogImage = `${SITE}/og-image${lang === 'cs' ? '-cs' : ''}.png`;
 const alt = alternates(currentPath);
 const canonical = new URL(currentPath, SITE).href;
 const otherLang = lang === 'cs' ? 'en' : 'cs';
@@ -41,17 +43,13 @@ const otherLang = lang === 'cs' ? 'en' : 'cs';
 // slashless link costs a redirect and never matched aria-current.
 const nav = [
   { href: `${prefix}/features/`, label: L.features },
-  { href: `${prefix}/#routers`, label: L.routers },
-  { href: `${prefix}/docs/`, label: L.docs },
   { href: `${prefix}/download/`, label: L.download },
+  { href: `${prefix}/docs/`, label: L.docs },
   { href: `${prefix}/changelog/`, label: L.changelog },
-  { href: `${prefix}/roadmap/`, label: L.roadmap },
 ];
-const isCurrent = (href: string) => !href.includes('#') && withSlash(href) === currentPath;
+const isCurrent = (href: string) => withSlash(href) === currentPath;
 
 const home = `${prefix}/`;
-// The full install guide, server first (the agent tabs alone left it out).
-const install = `${prefix}/download/#server`;
 // ?lang: the app reads it on the first visit, so the demo opens in the page's language.
 const LIVE_STATUS_URL = demoUrl(lang);
 
@@ -72,11 +70,14 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
     <title>{title}</title>
     <meta name="description" content={description} />
     <meta name="generator" content={Astro.generator} />
-    <meta name="theme-color" content="#0b0d10" />
+    <meta name="theme-color" content="#0a0a0b" />
     <meta name="color-scheme" content="dark light" />
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.json" />
+    <!-- The headings above the fold, so they do not jump when the font lands. -->
+    <link rel="preload" as="font" type="font/woff2" href={sairaLatin} crossorigin />
+    {lang === 'cs' && <link rel="preload" as="font" type="font/woff2" href={sairaLatinExt} crossorigin />}
 
     <meta name="robots" content={noindex ? 'noindex' : 'index, follow'} />
     {
@@ -100,7 +101,6 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={ogImage} />
-    <!-- public/og-image.png, rendered from src/assets/og-image.svg. -->
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content={L.ogImageAlt} />
@@ -137,11 +137,8 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
         </nav>
 
         <div class="header-actions">
-          <div class="lang-switch" role="group" aria-label={L.language}>
-            <a href={alt.en} hreflang="en" lang="en" aria-current={lang === 'en' ? 'true' : undefined}>EN</a>
-            <a href={alt.cs} hreflang="cs" lang="cs" aria-current={lang === 'cs' ? 'true' : undefined}>CS</a>
-          </div>
-
+          <a href={LIVE_STATUS_URL} class="demo-link" rel="noopener">{L.liveStatus}</a>
+          <a href={alt[otherLang]} class="lang-link" hreflang={otherLang} lang={otherLang}>{dicts[otherLang].layout.ownName}</a>
           <button
             type="button"
             class="icon-btn theme-btn"
@@ -161,26 +158,15 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
               ><rect width="20" height="14" x="2" y="3" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg
             >
           </button>
-
-          <a href={GITHUB_REPO_URL} class="icon-btn gh-link" rel="noopener" aria-label="GitHub">
-            <svg viewBox="0 0 24 24" aria-hidden="true" class="filled"
-              ><path
-                d="M12 2C6.48 2 2 6.48 2 12.02c0 4.42 2.87 8.17 6.84 9.5.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.56-1.11-4.56-4.95 0-1.09.39-1.99 1.03-2.69-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.03a9.56 9.56 0 0 1 5 0c1.91-1.3 2.75-1.03 2.75-1.03.55 1.38.2 2.4.1 2.65.64.7 1.03 1.6 1.03 2.69 0 3.85-2.34 4.7-4.57 4.94.36.31.68.92.68 1.86v2.75c0 .27.18.58.69.48A10.02 10.02 0 0 0 22 12.02C22 6.48 17.52 2 12 2z"
-              ></path></svg
-            >
-          </a>
-
-          <a href={install} class="btn btn-primary btn-sm header-cta">{L.install}</a>
-
           <button
             type="button"
-            class="icon-btn menu-btn"
+            class="menu-btn"
             id="menu-toggle"
             aria-expanded="false"
             aria-controls="mobile-menu"
-            aria-label={L.menu}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
+            <span>{L.menu}</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16M4 16h16"></path></svg>
           </button>
         </div>
       </div>
@@ -195,77 +181,52 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
             ))
           }
           <a href={LIVE_STATUS_URL} rel="noopener">{L.liveStatus}</a>
-          <a href={install} class="btn btn-primary">{L.install}</a>
+          <a href={GITHUB_REPO_URL} rel="noopener">GitHub</a>
         </nav>
       </div>
     </header>
 
-    <main id="main" tabindex="-1">
+    <main
+      id="main"
+      tabindex="-1"
+      data-copy={t.copy.copy}
+      data-copied={t.copy.copied}
+      data-copy-failed={t.copy.failed}
+    >
       <slot />
     </main>
 
     <footer class="site-footer">
-      <div class="container footer-grid">
-        <div class="footer-brand">
-          <a href={home} class="brand" aria-label="Blood Kings Monitoring">
-            <Logo />
-            <span class="brand-name">Blood Kings <span class="brand-sub">Monitoring</span></span>
-          </a>
-          <p>{L.footerDesc}</p>
-        </div>
-        <nav class="footer-cols" aria-label={L.footerNav}>
-          <div>
-            <h2>{L.product}</h2>
-            <a href={`${prefix}/features/`}>{L.features}</a>
-            <a href={`${prefix}/#routers`}>{L.routers}</a>
-            <a href={`${prefix}/download/`}>{L.download}</a>
-            <a href={`${prefix}/roadmap/`}>{L.roadmap}</a>
-          </div>
-          <div>
-            <h2>{L.resources}</h2>
-            <a href={`${prefix}/docs/`}>{L.docs}</a>
-            <a href={`${prefix}/changelog/`}>{L.changelog}</a>
-            <a href={GITHUB_REPO_URL} rel="noopener">GitHub</a>
-            <a href="/.well-known/security.txt">security.txt</a>
-          </div>
-          <div>
-            <h2>{L.project}</h2>
-            <a href={`${prefix}/about/`}>{L.about}</a>
-            <a href={LIVE_STATUS_URL} rel="noopener">{L.liveStatus}</a>
-            {HAS_PRIVACY_PAGE && <a href={`${prefix}/privacy/`}>{L.privacy}</a>}
-          </div>
+      <div class="container footer-row">
+        <nav class="footer-links" aria-label={L.footerNav}>
+          {nav.map((item) => <a href={item.href}>{item.label}</a>)}
+          <a href={GITHUB_REPO_URL} rel="noopener">GitHub</a>
+          <a href="/.well-known/security.txt">security.txt</a>
+          {HAS_PRIVACY_PAGE && <a href={`${prefix}/privacy/`}>{L.privacy}</a>}
         </nav>
-      </div>
-
-      <div class="container">
-        <div class="footer-bottom">
-          <p>
-            &copy; {new Date().getFullYear()} Blood Kings{' · '}
-            <a href={`${GITHUB_REPO_URL}/blob/main/LICENSE`} rel="noopener">{L.licence}</a>{' · '}
-            {L.thirdParty}
-          </p>
-          <p class="mono">
-            {
-              shortCommit ? (
-                <a href={`${GITHUB_REPO_URL}/commit/${BUILD.commit}`} rel="noopener">
-                  {L.build} {shortCommit}
-                </a>
-              ) : (
-                <span>{L.build} —</span>
-              )
-            }
-            {' · '}
-            <time datetime={BUILD.date}>{BUILD.date}</time>
-            {' · '}
-            <a href={alt.en} hreflang="en" lang="en">English</a>
-            {' · '}
-            <a href={alt.cs} hreflang="cs" lang="cs">Čeština</a>
-          </p>
-        </div>
+        <p>
+          &copy; {new Date().getFullYear()} <a href={PORTAL_URL} rel="noopener">Blood Kings</a>{' · '}
+          <a href={`${GITHUB_REPO_URL}/blob/main/LICENSE`} rel="noopener">{L.licence}</a>{' · '}
+          {
+            shortCommit ? (
+              <a href={`${GITHUB_REPO_URL}/commit/${BUILD.commit}`} rel="noopener">
+                {L.build} {shortCommit}
+              </a>
+            ) : (
+              <span>{L.build} —</span>
+            )
+          }
+          {' '}<time datetime={BUILD.date}>{BUILD.date}</time>
+        </p>
       </div>
     </footer>
 
     <script>
+      import { addCopyButtons } from '../lib/copy-code';
+
+      const { copy = 'Copy', copied = 'Copied', copyFailed = 'Copy failed' } = document.getElementById('main')?.dataset ?? {};
+      addCopyButtons({ copy, copied, failed: copyFailed });
+
       // Theme: dark -> light -> system -> dark. The choice is stored when the
       // storage allows it; a blocked storage only means it is not remembered.
       const root = document.documentElement;
@@ -282,7 +243,7 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
       const sync = () => {
         const theme = current();
         if (button) button.setAttribute('aria-label', button.dataset[`label${theme[0].toUpperCase()}${theme.slice(1)}`] ?? '');
-        if (themeColor) themeColor.content = root.classList.contains('dark') ? '#0b0d10' : '#ffffff';
+        if (themeColor) themeColor.content = root.classList.contains('dark') ? '#0a0a0b' : '#ffffff';
       };
 
       button?.addEventListener('click', () => {
@@ -339,16 +300,14 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
     position: sticky;
     top: 0;
     z-index: 100;
-    background: color-mix(in oklab, var(--surface-0) 84%, transparent);
-    backdrop-filter: saturate(1.4) blur(14px);
-    -webkit-backdrop-filter: saturate(1.4) blur(14px);
+    background: var(--surface-0);
     border-bottom: 1px solid var(--border);
   }
 
   .header-row {
     display: flex;
-    align-items: center;
-    gap: 1.5rem;
+    align-items: stretch;
+    gap: 2rem;
     height: var(--header-height);
   }
 
@@ -356,84 +315,63 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
     display: inline-flex;
     align-items: center;
     gap: 0.6rem;
-    font-family: var(--font-heading);
-    font-weight: 700;
-    font-size: 1.1rem;
-    letter-spacing: -0.01em;
-    color: var(--text-hi);
     flex-shrink: 0;
+    font-family: var(--font-heading);
+    font-weight: 800;
+    font-size: 1.375rem;
+    line-height: 1;
+    color: var(--text-hi);
   }
 
   .brand-sub {
-    font-weight: 400;
+    font-weight: 600;
     color: var(--text-mid);
   }
 
   .desktop-nav {
     display: flex;
-    gap: 0.25rem;
-    margin-inline: auto;
+    gap: 1.75rem;
   }
 
-  .desktop-nav a {
-    padding: 0.5rem 0.75rem;
-    border-radius: var(--radius-sm);
-    font-size: var(--text-sm);
+  /* The current page is a red line on the edge of the bar, as on the portal. */
+  .desktop-nav a,
+  .demo-link,
+  .lang-link {
+    display: inline-flex;
+    align-items: center;
+    border-block: 2px solid transparent;
+    font-size: 0.9375rem;
     font-weight: 500;
     color: var(--text-mid);
   }
 
   .desktop-nav a:hover,
+  .demo-link:hover,
+  .lang-link:hover,
   .desktop-nav a[aria-current='page'] {
     color: var(--text-hi);
-    background: var(--surface-2);
+  }
+
+  .desktop-nav a[aria-current='page'] {
+    border-bottom-color: var(--brand-600);
   }
 
   .header-actions {
     display: flex;
-    align-items: center;
-    gap: 0.5rem;
+    align-items: stretch;
+    gap: 1.25rem;
     margin-left: auto;
-  }
-
-  .desktop-nav + .header-actions {
-    margin-left: 0;
-  }
-
-  .lang-switch {
-    display: inline-flex;
-    padding: 3px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-full);
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-  }
-
-  .lang-switch a {
-    min-width: 2.25rem;
-    min-height: 1.9rem;
-    display: inline-grid;
-    place-items: center;
-    border-radius: var(--radius-full);
-    color: var(--text-mid);
-  }
-
-  .lang-switch a:hover {
-    color: var(--text-hi);
-  }
-
-  .lang-switch a[aria-current='true'] {
-    background: var(--surface-2);
-    color: var(--text-hi);
   }
 
   .icon-btn {
     display: inline-grid;
     place-items: center;
+    align-self: center;
     width: 2.5rem;
     height: 2.5rem;
+    margin-inline: -0.6rem;
+    border: 0;
     border-radius: var(--radius-sm);
-    border: 1px solid transparent;
     background: transparent;
     color: var(--text-mid);
     cursor: pointer;
@@ -441,10 +379,10 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
 
   .icon-btn:hover {
     color: var(--text-hi);
-    background: var(--surface-2);
   }
 
-  .icon-btn svg {
+  .icon-btn svg,
+  .menu-btn svg {
     width: 1.2rem;
     height: 1.2rem;
     fill: none;
@@ -452,11 +390,6 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
     stroke-width: 2;
     stroke-linecap: round;
     stroke-linejoin: round;
-  }
-
-  .icon-btn svg.filled {
-    fill: currentColor;
-    stroke: none;
   }
 
   .theme-btn svg {
@@ -471,6 +404,14 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
 
   .menu-btn {
     display: none;
+    align-items: center;
+    gap: 0.5rem;
+    border: 0;
+    background: transparent;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--text-hi);
+    cursor: pointer;
   }
 
   .mobile-menu {
@@ -479,26 +420,24 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
   }
 
   .mobile-nav {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    padding-block: 1rem 1.25rem;
+    display: grid;
+    padding-block: 0.25rem 0.75rem;
   }
 
-  .mobile-nav a:not(.btn) {
-    padding: 0.75rem 0.5rem;
-    border-radius: var(--radius-sm);
+  .mobile-nav a {
+    display: flex;
+    align-items: center;
+    min-height: 52px;
+    border-bottom: 1px solid var(--border);
     font-weight: 500;
-    color: var(--text-mid);
+  }
+
+  .mobile-nav a:last-child {
+    border-bottom: 0;
   }
 
   .mobile-nav a[aria-current='page'] {
-    color: var(--text-hi);
-    background: var(--surface-2);
-  }
-
-  .mobile-nav .btn {
-    margin-top: 0.75rem;
+    color: var(--link);
   }
 
   main {
@@ -513,145 +452,101 @@ const shortCommit = BUILD.commit?.slice(0, 7) ?? null;
   .site-footer {
     margin-top: auto;
     border-top: 1px solid var(--border);
-    background: var(--surface-1);
-    padding-block: 3.5rem 2rem;
-  }
-
-  .footer-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.3fr) minmax(0, 2fr);
-    gap: 2.5rem;
-  }
-
-  .footer-brand p {
-    margin-top: 1rem;
-    max-width: 38ch;
+    padding-block: 1.5rem 2rem;
     font-size: var(--text-sm);
   }
 
-  .footer-cols {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 1.5rem;
-  }
-
-  .footer-cols div {
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-  }
-
-  .footer-cols h2 {
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    font-weight: 500;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--text-low);
-    margin-bottom: 0.25rem;
-  }
-
-  .footer-cols a {
-    font-size: var(--text-sm);
-    color: var(--text-mid);
-    width: fit-content;
-  }
-
-  .footer-cols a:hover,
-  .footer-bottom a:hover {
-    color: var(--text-hi);
-  }
-
-  .footer-bottom {
+  .footer-row {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
-    gap: 0.75rem 1.5rem;
-    margin-top: 3rem;
-    padding-top: 1.5rem;
-    border-top: 1px solid var(--border);
+    gap: 0.5rem 2rem;
   }
 
-  .footer-bottom p {
-    font-size: var(--text-xs);
+  .footer-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 1.5rem;
+  }
+
+  .footer-links a,
+  .site-footer p a {
+    color: var(--text-mid);
+  }
+
+  .footer-links a {
+    padding-block: 0.4rem;
+  }
+
+  .footer-links a:hover,
+  .site-footer p a:hover {
+    color: var(--text-hi);
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+  }
+
+  .site-footer p {
     color: var(--text-low);
   }
 
-  .footer-bottom a {
-    color: var(--text-mid);
-    text-decoration: underline;
-    text-decoration-color: var(--border-strong);
-    text-underline-offset: 3px;
-  }
-
-  .mono {
-    font-family: var(--font-mono);
-  }
-
-  @media (max-width: 1100px) {
-    .desktop-nav {
+  @media (max-width: 900px) {
+    .desktop-nav,
+    .demo-link {
       display: none;
     }
     .menu-btn {
-      display: inline-grid;
+      display: inline-flex;
     }
   }
 
-  @media (max-width: 560px) {
+  @media (max-width: 480px) {
     .header-row {
-      gap: 0.5rem;
+      gap: 1rem;
     }
-    .header-cta,
-    .gh-link,
     .brand-sub {
       display: none;
     }
-    .footer-grid {
-      grid-template-columns: 1fr;
+  }
+
+  /* The narrowest phones, and a page at 400 %: the two lines say "Menu", the
+     word is there only for a screen reader. */
+  @media (max-width: 350px) {
+    .header-actions {
+      gap: 0.5rem;
+    }
+    .menu-btn {
+      justify-content: flex-end;
+      min-width: 44px;
+    }
+    .menu-btn span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
     }
   }
 
-  @media (max-width: 360px) {
-    .header-row .brand-name {
-      display: none;
-    }
-    .header-row .header-actions {
-      margin-left: auto;
-    }
-  }
-
-  @media (max-width: 420px) {
-    .footer-cols {
-      grid-template-columns: 1fr 1fr;
-    }
-  }
-
-  /* On a touch screen every link and button here is a finger high. The
-     language switch keeps its size and takes the touch around it. */
+  /* On a touch screen every link and button here is a finger high. */
   @media (pointer: coarse) {
-    .brand {
-      min-height: 44px;
-    }
     .icon-btn {
       width: 44px;
       height: 44px;
     }
-    .lang-switch a {
-      position: relative;
+    .lang-link {
+      min-width: 44px;
+      justify-content: center;
     }
-    .lang-switch a::after {
-      content: '';
-      position: absolute;
-      inset: -0.45rem 0;
-    }
-    .footer-cols div {
-      gap: 0;
-    }
-    .footer-cols a,
-    .footer-bottom a {
+    .footer-links a {
       display: inline-flex;
       align-items: center;
       min-height: 44px;
+    }
+    .site-footer p a {
+      display: inline-block;
+      padding-block: 0.75rem;
+      margin-block: -0.75rem;
     }
   }
 </style>

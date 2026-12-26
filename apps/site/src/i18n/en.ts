@@ -1,14 +1,12 @@
 /**
- * English copy of the layout and the home page. cs.ts has the same shape
- * (the `Dict` type below), so a key missing in one language fails the type
- * check instead of showing up as an empty heading.
+ * English copy of the website. cs.ts has the same shape (the `Dict` type
+ * below), so a key missing in one language fails the type check instead of
+ * showing up as an empty heading. The topics of the documentation are in
+ * pages/docs.astro and pages/cs/docs.astro.
  *
  * Every claim here is backed by the code (apps/status, the agents submodule,
- * apps/worker). Anything not built yet is labelled planned. Numbers only
- * appear with their source; live values are filled in by the page scripts
- * and stay a dash until a real answer arrives.
+ * apps/worker). What is not built yet stands only under changelog.plan.
  */
-import { AGENTS_SOURCE_URL, GITHUB_REPO_URL } from '../config';
 import { ANALYTICS_TOKEN } from '../lib/site-facts.js';
 
 // What the site may say about third parties depends on the visit counter.
@@ -23,407 +21,448 @@ export const en = {
     defaultTitle: 'Self-hosted uptime monitoring: servers, websites, OpenWrt | Blood Kings',
     defaultDescription:
       'Self-hosted uptime monitoring on PHP and MySQL hosting, no Docker needed. Agents for Linux, Windows and OpenWrt, status pages and alerts. Open source, MIT.',
-    ogImageAlt: 'Blood Kings Monitoring - open-source self-hosted monitoring',
+    ogImageAlt:
+      'Blood Kings Monitoring. Watches websites, servers and routers. Under the headline is the overview of the app with example data.',
     features: 'Features',
-    routers: 'Routers',
-    download: 'Download',
+    download: 'Install',
     docs: 'Docs',
-    changelog: 'Changelog',
-    roadmap: 'Roadmap',
-    about: 'About',
-    install: 'Install',
-    liveStatus: 'Live status page',
-    product: 'Product',
-    resources: 'Resources',
-    project: 'Project',
+    changelog: 'What’s new',
+    liveStatus: 'Live demo',
+    ownName: 'English',
     mainNav: 'Main navigation',
     footerNav: 'Footer',
     skipToContent: 'Skip to content',
-    themeLabel: 'Colour theme',
     themeDark: 'Dark theme (click for light)',
     themeLight: 'Light theme (click to follow the system)',
     themeSystem: 'System theme (click for dark)',
     menu: 'Menu',
-    language: 'Language',
-    footerDesc:
-      'Self-hosted monitoring for websites, servers and OpenWrt routers. A value nobody measured stays a dash.',
     licence: 'MIT licence',
-    thirdParty: COUNTER ? 'Visits counted by Cloudflare' : 'No third-party requests',
     privacy: 'Privacy',
     build: 'build',
   },
 
-  home: {
+  copy: { copy: 'Copy', copied: 'Copied', failed: 'Copy failed' },
+
+  // The front page: what it is, what it watches, what happens then, how to start.
+  front: {
     title: 'Self-hosted uptime monitoring: servers, websites, OpenWrt | Blood Kings',
     description:
       'Self-hosted uptime monitoring on PHP and MySQL hosting, no Docker needed. Agents for Linux, Windows and OpenWrt, status pages and alerts. Open source, MIT.',
-
     hero: {
-      eyebrow: 'self-hosted uptime monitoring · PHP and MySQL, no Docker · MIT',
-      titleA: 'See what your network is really doing.',
-      titleB: 'Measured, never guessed.',
-      sub: 'Websites, servers and OpenWrt routers in one self-hosted dashboard. Agents report out over HTTPS, so no monitored machine needs an open port, and a value nobody measured stays a dash, never a made-up zero.',
-      ctaInstall: 'Install',
-      ctaLive: 'Open the live status page',
-      ctaGithub: 'Source on GitHub',
+      title: 'Watches websites, servers and routers.',
+      sub: 'Monitoring that runs on ordinary web hosting with PHP and MySQL. When something stops working, it lets you know. It is free and open source.',
+      install: 'Install',
+      demo: 'Live demo',
+      shotAlt:
+        'The overview in the app: nine monitored services, each with its state, the last 30 days, uptime and response time. At the top a warning that the disk of db01 is filling up.',
+      shotNote: 'The overview in the app, with example data.',
     },
-
-    // The live panel in the hero (components/Dashboard.astro).
-    panel: {
-      title: 'Live from bloodkings.eu',
-      subtitle: "The project's own instance, through our Cloudflare Worker",
-      loading: 'Loading',
-      live: 'Live',
-      stale: 'Stale',
-      unavailable: 'Unavailable',
-      monitors: 'Monitors',
-      agents: 'Nodes online',
-      latency: 'Avg response · 1\u00a0h',
-      uptime: 'Uptime · 30\u00a0days',
-      updated: 'Last check',
-      release: 'Latest server release',
-      healthy: 'All systems operational',
-      degraded: 'Some systems are degraded',
-      down: 'Some systems are down',
-      maintenance: 'Scheduled maintenance in progress',
-      unknown: 'No fresh measurement, so no verdict',
-      staleLine: 'The newest measurement is older than 20 minutes.',
-      loadError: 'Live data could not be loaded right now. Every value stays a dash until a real answer arrives.',
-      waiting: 'Waiting for the first answer…',
-      source: 'Polled every minute; the worker caches answers for up to 5 minutes.',
-    },
-
-    facts: [
-      { label: 'No inbound port on monitored machines', href: '/docs/#architecture' },
-      { label: 'POSIX sh agent for OpenWrt & Turris', href: `${AGENTS_SOURCE_URL}/agent_openwrt.sh` },
-      { label: 'Server: PHP + MySQL', href: '/docs/#requirements' },
-      { label: 'MIT licence', href: `${GITHUB_REPO_URL}/blob/main/LICENSE` },
-      { label: 'English & Czech', href: '/cs/' },
-      {
-        label: COUNTER ? 'One outside script, the visit counter' : 'This site makes no third-party requests',
-        href: `${GITHUB_REPO_URL}/blob/main/apps/site/astro.config.mjs`,
-      },
-    ],
-    factsLabel: 'Facts, each linked to its proof',
-
-    routers: {
-      eyebrow: 'OpenWrt · Turris OS',
-      title: 'Your router, measured from the inside.',
-      lead: 'One POSIX shell script, started by cron every minute. No resident daemon, no bash, no Python. It reads what the router already knows through ubus, /proc and /sys and sends it out over HTTPS.',
-      items: [
-        {
-          icon: 'ports',
-          title: 'The LAN switch, port by port',
-          body: 'Which sockets carry a link, at what negotiated speed, what each port and the device on the other end could do, and how many devices the bridge has learnt behind each one.',
-        },
-        {
-          icon: 'gauge',
-          title: 'WAN against the line you pay for',
-          body: 'Enter the speed in your contract and the dashboard compares it with what the WAN link and the router’s own ports can carry, so a slow line and a router bottleneck look different.',
-        },
-        {
-          icon: 'wifi',
-          title: 'Wi-Fi radios, without scanning',
-          body: 'Band, channel width, clients and signal per radio, and how busy the channel is from counters the driver already keeps. No scan of the air around you is started.',
-        },
-        {
-          icon: 'signal',
-          title: 'An LTE backup you can check',
-          body: 'With a Huawei HiLink modem as the backup line, the agent reads its signal (RSRP, SINR, RSSI) and registration, so you know it works before you need it.',
-        },
-        {
-          icon: 'disk',
-          title: 'Disks with SMART',
-          body: 'Router disks are read with smartctl at most once an hour, so a sleeping disk is not woken every minute.',
-        },
-        {
-          icon: 'key',
-          title: 'Remote actions: opt-in and signed',
-          body: 'Six actions (restart WAN, WireGuard or a service, reconnect PPPoE, renew DHCP, reboot) run only when enabled in the router’s own config, only with a valid HMAC signature, and never twice for one request. Allow it, and a lost WAN is restarted without you while the router runs on its backup.',
-        },
-      ],
-      privacyTitle: 'MAC addresses never leave the router',
-      privacyBody:
-        'Per-port device counts are sent, not identifiers. Hostnames and device IPs stay on the box too, unless you opt in to a named device list.',
-      costTitle: 'What a run costs',
-      costForks: '182',
-      costForksLabel: 'process forks per warm run',
-      costNote:
-        'Agent 0.1.9 in the project’s busybox e2e harness, not on a physical router. On your router the agent reports the CPU time of its previous run, so the dashboard shows the real cost.',
-      costLink: 'How it is measured',
-      diagram: {
-        title: 'Data flow of the OpenWrt agent (illustration, not live data)',
-        router: 'Your router',
-        cron: 'cron · every minute',
-        wan: 'WAN',
-        lan: 'LAN',
-        radios: 'Wi-Fi radios',
-        lte: 'LTE backup',
-        disk: 'disk',
-        stays: 'Stays on the router',
-        staysList: 'MACs · hostnames · device IPs',
-        leaves: 'HTTPS POST, outbound only',
-        server: 'Your server',
-        serverSub: 'PHP + MySQL',
-      },
-    },
-
     watches: {
-      eyebrow: 'What it watches',
-      title: 'One dashboard for the things that break at home and at work.',
-      lead: 'Each card says how far it is built, and “Partial” means exactly that.',
-      available: 'Available',
-      partial: 'Partial',
-      more: 'All features',
-      cards: [
+      title: 'What it watches',
+      head: ['What', 'What you learn', 'What it needs'],
+      rows: [
         {
           icon: 'globe',
-          status: 'available',
-          title: 'Websites, certificates & domains',
-          body: 'HTTP(S) checks with an optional keyword in the page and TCP port checks, with a warning before a TLS certificate or the registration of a domain ends. Minecraft, TeamSpeak and Discord servers too.',
+          name: 'Websites',
+          learn: 'Whether they respond, how fast, and when the certificate or the domain expires.',
+          need: 'Just the address',
         },
         {
           icon: 'server',
-          status: 'available',
-          title: 'Servers',
-          body: 'Agents for Linux (Bash or Python), Windows (PowerShell) and Docker: CPU, memory, disks and network, plus SMART and waiting system updates on Linux.',
+          name: 'Servers',
+          learn: 'Processor, memory, disks and network, on Linux also pending updates.',
+          need: 'A script for Linux, Windows or Docker',
         },
         {
           icon: 'router',
-          status: 'available',
-          title: 'OpenWrt & Turris routers',
-          body: 'Switch ports, WAN, Wi-Fi radios, LTE backup, SMART disks and opt-in signed remote actions, from one shell script.',
+          name: 'Routers',
+          learn: 'Internet, ports, Wi-\u2060Fi, disks and whether the LTE backup will work.',
+          need: 'A script for OpenWrt or Turris OS',
+        },
+        {
+          icon: 'headset',
+          name: 'TeamSpeak, Minecraft, Discord',
+          learn: 'Whether they are up and how many people are online.',
+          need: 'Just the address, for Discord the server ID',
         },
         {
           icon: 'heart',
-          status: 'available',
-          title: 'Heartbeats & watchdog',
-          body: 'Cron jobs and backups report in on their own. A Cloudflare Worker outside your server notices when the collector itself stops.',
-        },
-        {
-          icon: 'status',
-          status: 'available',
-          title: 'Status pages & incidents',
-          body: 'A public status page with incidents, planned maintenance, e-mail subscribers, SVG badges and an RSS feed.',
-        },
-        {
-          icon: 'bell',
-          status: 'available',
-          title: 'Alerts & integrations',
-          body: 'E-mail, SMS (Twilio), WhatsApp (CallMeBot), Discord, Slack, Telegram, Pushover and PagerDuty, and a Prometheus exporter. Outages found together come as one message, and quiet hours hold back what can wait.',
-        },
-        {
-          icon: 'lock',
-          status: 'available',
-          title: 'Accounts',
-          body: 'Two-factor sign-in (TOTP), OAuth with GitHub, Google, Discord or GitLab, and two roles: admin and user.',
-        },
-        {
-          icon: 'nodes',
-          status: 'partial',
-          title: 'Checks from more than one place',
-          body: 'Checks run from your server. Add your own probe nodes (a PHP script for another host, or a Cloudflare Worker for websites) to confirm from elsewhere.',
-        },
-        {
-          icon: 'wrench',
-          status: 'available',
-          title: 'Small repairs',
-          body: 'Once you allow it, the monitoring restarts a stopped service or a lost WAN, or switches a rented server on (SolusVM). At most three tries a day, and it tells you when it gives up.',
+          name: 'Backups and jobs',
+          learn: 'That a job has not reported in on time, so it probably did not run.',
+          need: 'One line at the end of the job',
         },
       ],
+      more: 'All features and what it does not do',
     },
-
-    live: {
-      eyebrow: 'Live proof',
-      title: 'This page is watched by the product it describes.',
-      lead: 'Both panels below talk to our Cloudflare Worker right now. When a request fails you see a dash or an error, never a stand-in number.',
+    then: {
+      title: 'When something breaks',
+      items: [
+        {
+          title: 'It lets you know',
+          body: 'By e-mail, SMS, Telegram, Discord, Slack, WhatsApp, Pushover or PagerDuty. Several outages at once arrive in one message.',
+        },
+        {
+          title: 'It tells everyone else',
+          body: 'On a public status page with your name and logo. People can sign up for e-mail alerts there.',
+        },
+        {
+          title: 'It tries to fix it',
+          body: 'It restarts a stopped service or the internet connection of a router, and switches a rented server on. Only when you allow it.',
+        },
+        { title: 'It makes nothing up', body: 'What nobody measured is a dash, not a zero.' },
+      ],
+      mailAlt: 'An e-mail alert saying that the website shop.example.org does not respond.',
+      statusAlt:
+        'The public status page on a phone: shop.example.org is down, the page says since when and what the administrator wrote about it, and all services follow.',
+      note: 'An alert and the status page, with example data.',
     },
-
-    how: {
-      eyebrow: 'How it works',
-      title: 'From a PHP host to your first alert.',
+    router: {
+      title: 'Sees the router from the inside',
+      body: 'Which ports are up and how fast, how many devices are behind each of them, and whether the router can keep up with the line you pay for. The MAC addresses of your devices never leave the router.',
+      more: 'What it does for routers',
+      shotAlt:
+        'The ports of a router in the app: WAN, the LTE backup and five LAN ports, each with its speed and the number of devices.',
+      note: 'The ports of a router in the app, with example data.',
+    },
+    start: {
+      title: 'How to start',
       steps: [
         {
-          title: 'Put the server on a PHP host',
-          body: 'PHP 8.2+ (the project’s CI runs 8.4) with MySQL or MariaDB, and cron running cron.php every minute. Shared hosting is enough; the server needs no container. The release ZIP carries the built /app dashboard, so only a build from source needs Node.js.',
-          // Step 1 shows the install summary (components/InstallServer.astro)
-          // instead of commands of its own: the guide exists once.
-          code: '',
-          after: '',
+          title: 'Upload the ZIP to your hosting',
+          body: 'PHP 8.2, a MySQL database and cron every minute are enough.',
         },
+        { title: 'Open the installer', body: 'It creates the tables and your account.' },
         {
-          title: 'Register an agent',
-          body: 'Add the machine in your app (Infrastructure → Add New Monitor) and run the commands it prints with your address and key, or register many machines with one token. The agent sends its report out over HTTPS; nothing on the machine listens for connections.',
-          code: '',
-          after: '',
-        },
-        {
-          title: 'Get alerted and publish status',
-          body: 'Connect the alert channels you use (Discord, Slack and Telegram can also be set per monitor), then share the public status page with incidents and maintenance notes.',
-          code: '',
-          after: '',
+          title: 'Add what to watch',
+          body: 'A website by its address, a server or a router with a command the app gives you.',
         },
       ],
-      docsLink: 'Read the full setup guide',
-    },
-
-    install: {
-      eyebrow: 'Install an agent',
-      title: 'Pick a platform, read the script, run the commands.',
-      lead: 'Replace https://YOUR-DOMAIN with the address of your own server and YOUR_AGENT_KEY with the key of the monitor. Your app prints the same commands with both filled in.',
-    },
-
-    limits: {
-      eyebrow: 'Honest scope',
-      title: 'What it doesn’t do (yet)',
-      items: [
-        'No ICMP ping and no UDP checks. The “port” check is a TCP connect.',
-        'No shared probe network. Checks run from your server unless you add your own probe nodes.',
-        'No SNMP. A device without an agent is watched from outside only (HTTP, TCP).',
-        'No native mobile app yet, it is on the roadmap. The dashboard at /app works in a phone browser.',
-        'Two roles only: admin and user.',
-        'The router agent needs cron and ubus, so it runs on OpenWrt and Turris OS, not on vendor firmware.',
-      ],
-      roadmap: 'See the roadmap',
-    },
-
-    faq: {
-      eyebrow: 'FAQ',
-      title: 'Questions people ask first',
-      items: [
-        {
-          q: 'Is it free?',
-          a: 'Yes. It is MIT-licensed, there is no paid tier and no account with us. You run it on your own host.',
-        },
-        {
-          q: 'What does the server need?',
-          a: 'A web host with PHP 8.2 or newer, MySQL or MariaDB, and cron to run cron.php every minute. Shared hosting works; the server needs no Docker. The release ZIP already carries the built /app dashboard; only a build from source needs Node.js.',
-        },
-        {
-          q: 'Does my router need an open port?',
-          a: 'No. Agents only make outbound HTTPS requests to your server. Remote actions, if you enable them, arrive in the answer to the agent’s own request.',
-        },
-        {
-          q: 'Can it repair something by itself?',
-          a: 'Three things, and each only after you allow it. It restarts a service you named on a Linux server, restarts a lost WAN while the router runs on its backup, and switches a rented server on through its SolusVM panel (never off). It tries at most three times a day and never during planned maintenance.',
-        },
-        {
-          q: 'How heavy is the OpenWrt agent?',
-          a: 'It is started by cron once a minute and exits; nothing stays resident. In the project’s busybox test harness agent 0.1.9 makes about 182 forks per warm run. On your router it reports the CPU time of its previous run, so you see the real cost.',
-        },
-        {
-          q: 'Where does my data go?',
-          a: `Only to the server you point the agents at. MAC addresses, hostnames and device IPs stay on the router. Per-port counts are sent instead, unless you opt in to a named device list. ${COUNTER ? 'This website loads one script from elsewhere, the visit counter of Cloudflare.' : 'This website loads nothing from third parties.'}`,
-        },
-        {
-          q: 'Why do some values show a dash?',
-          a: 'A dash means nobody measured it: the sensor or package is missing, the first sample is still warming up, or the data is stale. A zero would be a measurement, so the app never prints one it did not take.',
-        },
-        {
-          q: 'Does it run on Turris OS?',
-          a: 'Yes. The router agent is developed against a Turris Omnia, and the installer adds its cron line through crontab, which Turris OS (cronie) honours.',
-        },
-        {
-          q: 'Can I use it without routers?',
-          a: 'Yes. Website, TCP port and heartbeat checks need no agent at all, and there are agents for Linux, Windows and Docker.',
-        },
-      ],
-    },
-
-    story: {
-      eyebrow: 'Why it exists',
-      title: 'Built for one home network first.',
-      body: [
-        'It started with a Turris Omnia at home: the WAN on an SFP module, an LTE modem as the backup line and an mSATA disk. A plain uptime check could say whether the house was online, but not why it was slow or whether the backup would work.',
-        'So the agent learnt to read the router itself, and one rule stuck: if it was not measured, show a dash. The same rule runs through the dashboard, the status page and this website.',
-      ],
-      link: 'More about the project',
-      markLabel: 'not measured',
+      install: 'Install',
+      docs: 'Documentation',
     },
   },
 
-  // The one server install guide (components/InstallServer.astro): in full on
-  // /download/#server and as the docs Quick Start, as a four-step summary in
-  // the home page's "How it works". Commands live in the component; they are
-  // the same in both languages.
-  server: {
-    copy: 'Copy',
-    copied: 'Copied',
-    copyFailed: 'Copy failed',
-    time: 'Measured install time',
-    timeUnmeasured: 'not timed yet; the figure from a timed clean install will replace the dash',
-    timeMeasured:
-      'from the release ZIP to the first collector run on a clean PHP 8.2 and MySQL server, following this guide; uploading over FTP and clicking through your hosting panel come on top',
-    fullGuide: 'All seven steps on the download page',
-    summaryLabel: 'The server install in four steps',
-    summary: [
+  // /features/: a name and a sentence per line, grouped by what is watched.
+  features: {
+    title: 'What it does',
+    lead: 'Everything here is in the released version. What is missing is at the end.',
+    parts: [
       {
-        title: 'Download',
-        text: 'bloodkings-monitoring.zip from the latest release. Upload status/ and app/ to your hosting.',
+        id: 'websites',
+        title: 'Websites and domains',
+        items: [
+          {
+            name: 'Response',
+            text: 'Whether the website responds, how fast, and if you like, whether a certain word is on the page.',
+          },
+          {
+            name: 'Certificate',
+            text: 'An alert 14 days before it expires, or as many as you set. It also spots a certificate that browsers refuse.',
+          },
+          {
+            name: 'Domain',
+            text: 'An alert 30, 14, 7 and 1 day before the registration ends. It asks the registry, so it does not matter where you bought the domain. For .eu and .de you enter the date yourself.',
+          },
+          {
+            name: 'Ports and games',
+            text: 'Any TCP port, Minecraft, TeamSpeak and Discord, with the number of people online.',
+          },
+        ],
       },
-      { title: 'Empty database', text: 'Create a database and its user in your hosting panel. Nothing to import.' },
       {
-        title: 'Installer',
-        text: 'Open /app/setup: it writes config.php, creates the tables and the first account.',
+        id: 'servers',
+        title: 'Servers',
+        items: [
+          { name: 'Load', text: 'Processor, memory, disks and network. The script is for Linux, Windows and Docker.' },
+          { name: 'Disk health', text: 'An alert when a disk itself reports that it is failing (SMART).' },
+          {
+            name: 'Updates',
+            text: 'How many are pending on Linux and how many of them are security fixes. It installs nothing.',
+          },
+          { name: 'Services', text: 'It finds what runs on the server and offers to watch it.' },
+          {
+            name: 'No open port',
+            text: 'The script sends a report every five minutes and exits. Nothing listens on the server.',
+          },
+        ],
       },
-      { title: 'Cron every minute', text: 'Add the line the installer shows. It turns green at the first run.' },
+      {
+        id: 'routers',
+        title: 'OpenWrt and Turris routers',
+        items: [
+          { name: 'Ports', text: 'Which ones are up, how fast, and how many devices are behind each.' },
+          { name: 'Internet', text: 'Whether the line and the router can handle the speed you pay for.' },
+          { name: 'Wi-\u2060Fi', text: 'Channel, clients, signal and load. It does not scan the air around you.' },
+          {
+            name: 'LTE backup',
+            text: 'The signal and the connection of a Huawei HiLink modem, so you know that the backup will work.',
+          },
+          {
+            name: 'Privacy',
+            text: 'The MAC addresses of your devices never leave the router. Their names and IP addresses do so only when you turn on the list of devices.',
+          },
+        ],
+      },
+      {
+        id: 'jobs',
+        title: 'Backups and jobs',
+        items: [
+          {
+            name: 'Backups and cron',
+            text: 'The job reports in when it finishes. If it does not do so in time, you get an alert.',
+          },
+          {
+            name: 'The monitoring itself',
+            text: 'A watchdog at Cloudflare notices when the checks stop. You deploy it to your own account.',
+          },
+        ],
+      },
+      {
+        id: 'alerts',
+        title: 'Alerts',
+        items: [
+          {
+            name: 'Where they go',
+            text: 'E-\u2060mail, SMS (Twilio or SMSbrána.cz), WhatsApp (CallMeBot), Telegram, Discord, Slack, Pushover and PagerDuty.',
+          },
+          {
+            name: 'Fewer messages',
+            text: 'What goes down together arrives in one message, and everybody finds only their own services in it.',
+          },
+          { name: 'Quiet hours', text: 'During the hours you set, only what cannot wait gets through.' },
+          {
+            name: 'When nobody reacts',
+            text: 'An outage nobody takes over goes to another address (a webhook).',
+          },
+        ],
+      },
+      {
+        id: 'status-pages',
+        title: 'Status pages',
+        items: [
+          {
+            name: 'What they show',
+            text: 'Only the services you choose, without their addresses. Also outages and planned maintenance.',
+          },
+          {
+            name: 'Look',
+            text: 'Your logo, colour and links. You can have several pages, each with its own services.',
+          },
+          {
+            name: 'Subscribing',
+            text: 'By e-\u2060mail or RSS. You can also put a badge with the state on your own website.',
+          },
+        ],
+      },
+      {
+        id: 'repairs',
+        title: 'Small repairs',
+        items: [
+          {
+            name: 'What it repairs',
+            text: 'It restarts a stopped service on Linux and the internet connection of a router. It switches a rented server on through the SolusVM panel.',
+          },
+          {
+            name: 'When',
+            text: 'Only when you allow it, at most three times a day and never during maintenance. If it does not help, you get a message.',
+          },
+          { name: 'Tried out', text: 'So far only in tests, not on a real server.' },
+        ],
+      },
+      {
+        id: 'accounts',
+        title: 'Accounts and other tools',
+        items: [
+          {
+            name: 'Sign-in',
+            text: 'With a password and a code from your phone, or through GitHub, Google, Discord or GitLab.',
+          },
+          {
+            name: 'Two kinds of accounts',
+            text: 'An administrator sees and changes everything, a user sees only the services you give them.',
+          },
+          { name: 'Prometheus', text: 'Prometheus or Grafana can read the measured values as well.' },
+        ],
+      },
     ],
-    req: {
-      title: 'Check what the hosting offers',
+    limits: {
+      title: 'What it does not do',
       items: [
-        'PHP 8.2 or newer with the PDO MySQL, cURL, mbstring and OpenSSL extensions',
-        'A MySQL or MariaDB database',
-        "A cron job every minute (cPanel's Cron Jobs is enough)",
-        'Apache with .htaccess and mod_rewrite, as on most shared hosting',
-        'One domain or subdomain whose root holds both /status and /app: the app talks to /status on its own host',
-        'Outbound HTTP and HTTPS from the hosting, for the checks',
+        'No ICMP ping and no UDP checks. The “port” check is a TCP connection.',
+        'No SNMP. A device without the script is watched from outside only.',
+        'Checks run from your server. From elsewhere only when you put a probe of your own there.',
+        'No native mobile app yet. The app works in the browser of a phone.',
+        'The router script needs OpenWrt or Turris OS, not the firmware the router came with.',
       ],
-      where:
-        'Put it outside the network you watch. A server at home goes down with the home line, and then nothing is left to tell you.',
     },
-    upload: {
-      title: 'Download and upload',
-      button: 'Download bloodkings-monitoring.zip',
-      line: 'Latest release:',
-      asOf: 'as of',
-      lineNone:
-        'No release has been published yet, so the button has nothing to download. Until the first one, build the two folders from the source as shown below.',
-      lineError:
-        'The latest version could not be loaded. The button still downloads the latest release, if there is one.',
-      text: 'Unzip it and upload status/ into public_html/status/ and app/ into public_html/app/. Keep app/.htaccess: without it, reloading a page inside the app answers 404. To check the download against the published checksum, save SHA256SUMS next to the ZIP and run:',
-      sourceTitle: 'Rather build it yourself? The same two folders from the source',
-      sourceText: 'With git and Node.js 22 on your computer:',
-      sourceAfter:
-        'Then upload apps/status/ (without its tests/ folder) as status/ and apps/monitor/dist/ (with its .htaccess) as app/. The agents belong next to agent_api.php: that is where they download from and update themselves from.',
+    install: 'Install',
+    demo: 'Live demo',
+  },
+
+  // /download/: the server in four steps (components/InstallServer.astro) and
+  // the script for a machine (components/AgentSelector.astro). The commands
+  // are in the components, they are the same in both languages.
+  install: {
+    title: 'Install',
+    lead: 'First the server, in four steps. Then you add what it should watch.',
+    server: {
+      title: 'The server',
+      intro:
+        'Ordinary web hosting is enough. Choose one outside the network you are going to watch: a server at home goes down with the line at home, and nobody is left to tell you.',
+      db: {
+        title: 'Create an empty database',
+        text: 'In your hosting panel, create a MySQL database and a user with all rights to it. Write down the name, the user and the password.',
+      },
+      upload: {
+        title: 'Download the ZIP and upload it',
+        button: 'Download the ZIP',
+        line: 'Latest release:',
+        asOf: 'as of',
+        lineNone:
+          'No release has been published yet, so the button has nothing to download. Until the first one, build it from the source as shown below.',
+        lineError:
+          'The latest version could not be loaded. The button still downloads the latest release, if there is one.',
+        text: 'Unzip `bloodkings-monitoring.zip` and upload the folders `status/` and `app/` to the root of your website, usually `public_html/`. Do not leave out the hidden file `app/.htaccess`.',
+      },
+      setup: {
+        title: 'Open the installer',
+        text: 'It tests the database, creates the tables and then your account. Open it right after the upload. Until an account exists, anyone who finds the address can create it.',
+      },
+      cron: {
+        title: 'Add the cron job',
+        text: 'The installer shows a line to run every minute, you add it in your hosting panel. After the first check it turns green and the server is running.',
+      },
+      req: {
+        title: 'What exactly the hosting must offer',
+        items: [
+          'PHP 8.2 or newer with the PDO MySQL, cURL, mbstring and OpenSSL extensions',
+          'A MySQL or MariaDB database',
+          'A cron job every minute (Cron Jobs in cPanel is enough)',
+          'Apache with `.htaccess` and `mod_rewrite`, as on most shared hosting',
+          'One domain or subdomain whose root holds both `/status` and `/app`',
+          'HTTPS on that domain, because passwords and agent keys go through it',
+          'Outbound HTTP and HTTPS, for the checks',
+        ],
+      },
+      verify: {
+        title: 'Check the downloaded file',
+        text: 'Save `SHA256SUMS` next to the ZIP and run:',
+        link: 'Download SHA256SUMS',
+      },
+      manual: {
+        title: 'Install by hand, without the installer',
+        schema: 'Import the tables from `status/schema.sql` into the empty database:',
+        config: 'In `status/` copy `config.sample.php` to `config.php` and fill in the connection:',
+        keys: 'Add `CRON_KEY` to the same file, any long random text. While it is empty, anyone who knows the address of `cron.php` can start the checks. You create the first account at `/app/setup`.',
+      },
+      cronLine: {
+        title: 'The command for cron',
+        cpanel:
+          'In cPanel it goes into the Command field of Cron Jobs, with Once Per Minute chosen. `USER` is your account at the hosting:',
+        crontab: 'On your own server add it to the crontab, with the stars:',
+      },
+      source: {
+        title: 'Build it from the source',
+        text: 'With git and Node.js 22 on your computer:',
+        after:
+          'Then upload `apps/status/` without its folder `tests/` as `status/`, and `apps/monitor/dist/` with its `.htaccess` as `app/`.',
+      },
+      check: {
+        title: 'Make sure the checks are running',
+        text: 'Open it in a browser, or run:',
+        after:
+          'Look for `"stale": false` and a time in `lastRunAt`. When `lastRunAt` is `null`, the checks have never run. Then look at the cron line and the path in it.',
+      },
+      update: {
+        title: 'Update to a new version',
+        text: 'Back up the database, download the new ZIP and upload the folders `status/` and `app/` over the old ones. Your settings in `config.php` are not in the ZIP, so they stay. The server updates the database by itself the next time it runs.',
+      },
     },
-    db: {
-      title: 'Create an empty database',
-      text: 'Create a MySQL or MariaDB database and a user with all privileges on it (in cPanel: MySQL Databases), and note the name, the user and the password. Leave it empty: the installer creates the tables. Only if you prefer to do everything by hand, import status/schema.sql yourself:',
+    agents: {
+      title: 'What it should watch',
+      intro:
+        'You add websites, domains and game servers in the app, by their address. A server or a router gets a small script.',
     },
-    config: {
-      title: 'Run the installer',
-      text: 'Open https://YOUR-DOMAIN/app/setup. It checks PHP, tests the database login, writes status/config.php (or shows the file to upload when PHP may not write there), creates the tables and then the first administrator. There is no default account or password, and the installer refuses to run again once an account exists. Until then it is open to anyone who finds the address, so create the database before the upload and run the installer right after it. By hand instead: copy config.sample.php to config.php in status/ and fill in the connection:',
-      optional:
-        'Optional keys go into the same file as constants, in capitals, or later into the app under Settings: CRON_KEY, AGENT_REGISTRATION_TOKEN and METRICS_TOKEN. The installer gives every new install its own CRON_KEY. On the manual path it stays empty until you set one, and while it is empty anyone who knows the address of cron.php can start a collection run.',
-      keep: 'config.php holds the database password. It is not in the ZIP, and uploading a new release does not overwrite it.',
+    licence: {
+      title: 'Licence',
+      text: 'MIT. The bundled PHPMailer sends the e-\u2060mails and has a licence of its own, LGPL-2.1.',
+      notices: 'Bundled licences',
+      source: 'Source code on GitHub',
     },
-    cron: {
-      title: 'Run the collector every minute',
-      text: "One cron job runs every check. The installer's last step shows this line with your server's real path to PHP and to cron.php. In cPanel open Cron Jobs, choose Once Per Minute (* * * * *) and put the command into the Command field. USER is your hosting account; cPanel shows the home directory on its main page.",
-      crontab: 'Without cPanel, the same job as a line for crontab -e:',
+  },
+
+  // /docs/: the topics are in the pages themselves, here is what both share.
+  docs: {
+    title: 'Documentation',
+    lead: 'Open the topic you need.',
+    openAll: 'Open all',
+    closeAll: 'Close all',
+    data: {
+      title: 'Where your data goes',
+      lead: 'Nowhere from your server, except for this:',
+      items: [
+        'Alerts go to the channels you set.',
+        'The registry of a domain is asked when its registration ends. It gets only the name.',
+        'The server asks ip-api.com where it stands on the map, and ipapi.co about your probes. The two services learn those IP addresses.',
+        'And what you turn on yourself: sign-in through GitHub, Google, Discord or GitLab, and the SolusVM panel.',
+      ],
+      router:
+        'The MAC addresses of your devices never leave the router. Their names and IP addresses do so only when you turn on the list of devices.',
+      site: COUNTER
+        ? 'This website loads one script from elsewhere, the visit counter of Cloudflare.'
+        : 'This website loads nothing from third parties.',
     },
-    admin: {
-      title: 'Log in',
-      text: 'Log in at https://YOUR-DOMAIN/app/ with the account the installer created. After the manual path, /app/setup creates that first account instead.',
+    faqTitle: 'Questions',
+    faq: [
+      { q: 'Is it free?', a: 'Yes. The licence is MIT, there is no paid version and no account with us.' },
+      {
+        q: 'Do I have to open a port on the router or the server?',
+        a: 'No. The script only sends reports to your server over HTTPS. Remote actions, when you turn them on, come in the answer to such a report.',
+      },
+      {
+        q: 'How much load does it put on the router?',
+        a: 'Cron starts the script once a minute and nothing stays in memory after it. The app shows how much processor time the last run took.',
+      },
+      {
+        q: 'Why do some values show a dash?',
+        a: 'Nobody measured them. A sensor or a package is missing, the first measurement is still to come, or the data is old. A zero would be a measurement.',
+      },
+      { q: 'Does it work on Turris OS?', a: 'Yes, the router script is developed on a Turris Omnia.' },
+      {
+        q: 'Is it any use without routers?',
+        a: 'Yes. Websites, ports and backups need no script at all, and there is one for Linux, Windows and Docker.',
+      },
+    ],
+  },
+
+  // /changelog/: the plans, then the releases the worker reads from GitHub.
+  changelog: {
+    title: 'What’s new',
+    lead: 'What is coming and what each version brought.',
+    plan: {
+      title: 'What we plan',
+      items: [
+        { name: 'Separate projects', text: 'Several projects and teams on one server.' },
+        { name: 'A stable API', text: 'Version 1.0 and a documented way from one version to the next.' },
+        { name: 'A mobile app', text: 'Alerts straight to a phone with iOS or Android.' },
+      ],
     },
-    check: {
-      title: 'Check that it runs',
-      text: 'The installer waits for the first collector run and turns green when it lands, within a minute of adding the cron job. To check it later, or after the manual path (the address also opens in a browser):',
-      after:
-        'Look for a lastRunAt time and "stale": false. "stale": true with lastRunAt null means the collector has never run: check the cron line and its path.',
+    releases: {
+      title: 'Releases',
+      waiting: 'Loading the releases…',
+      old: 'GitHub is not responding right now. The list is from {date}, a newer release may be missing.',
+      none: 'No version has been released yet.',
+      error: 'The releases could not be loaded.',
+      empty: 'This version has no notes.',
+      one: 'This release on GitHub',
+      all: 'All releases on GitHub',
     },
-    next: 'Next: add monitors in the app, and agents on the machines and routers you want to see inside.',
-    nextLink: 'Install an agent',
+  },
+
+  notFound: {
+    title: 'This page does not exist',
+    text: 'The address is wrong or the page has moved. Try one of these:',
+    home: 'Front page',
   },
 };
 

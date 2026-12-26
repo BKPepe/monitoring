@@ -1,15 +1,49 @@
-import { Moon, Sun } from 'lucide-react';
+import { LogIn, Moon, Sun } from 'lucide-react';
+import { Link } from 'react-router';
 import { useLanguage } from '@/context/language-context';
 import { BRAND_ICON } from '@/lib/brand';
 import { useTheme } from '@/lib/use-theme';
 import { cn } from '@/lib/utils';
 
+function useThemeSwitch() {
+  const { t } = useLanguage();
+  const { theme, toggle } = useTheme();
+  const label =
+    theme === 'dark'
+      ? t('header.switch_light', 'Přepnout na světlý motiv')
+      : t('header.switch_dark', 'Přepnout na tmavý motiv');
+  return { theme, toggle, label };
+}
+
+/** The theme switch of a phone, in words at the end of the page. The icon is the theme it leads to. */
+export function PublicThemeLink() {
+  const { theme, toggle, label } = useThemeSwitch();
+  const Icon = theme === 'dark' ? Sun : Moon;
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex min-h-11 items-center gap-1.5 rounded-sm text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none sm:hidden"
+    >
+      <Icon aria-hidden="true" className="size-3.5 shrink-0" />
+      {label}
+    </button>
+  );
+}
+
 /**
- * The slim bar of the public page: the brand, the language and the theme -
- * the only things an anonymous visitor needs from a header. The private
- * app's sidebar and bell stay out (the page is deliberately outside
- * AppShell); the brand is a name, not a heading, because the page's one h1
- * is the page title in the verdict below.
+ * The slim bar of the public page: the brand, the way into the app, the
+ * language and the theme. The private app's sidebar and bell stay out (the
+ * page is deliberately outside AppShell). The brand is a name, not a heading,
+ * because the page's one h1 is the page title in the verdict below.
+ *
+ * On a phone the theme is at the end of the page (PublicThemeLink). Beside it
+ * there was room for one language only, and nobody could tell whether "EN" was
+ * the language of the page or the one to switch to (outside review, 12/2026).
+ *
+ * The sign-in is a plain link to the app: nothing else led there, and an
+ * administrator who opened the public page had to know the address. Somebody
+ * signed in already lands on the overview.
  */
 export function PublicHeader({
   siteTitle,
@@ -22,11 +56,7 @@ export function PublicHeader({
   portalUrl: string;
 }) {
   const { t, lang, setLang } = useLanguage();
-  const { theme, toggle } = useTheme();
-  const themeLabel =
-    theme === 'dark'
-      ? t('header.switch_light', 'Přepnout na světlý motiv')
-      : t('header.switch_dark', 'Přepnout na tmavý motiv');
+  const { theme, toggle, label: themeLabel } = useThemeSwitch();
 
   const brand = (
     <>
@@ -37,9 +67,9 @@ export function PublicHeader({
       ) : (
         <img src={BRAND_ICON} alt="" aria-hidden="true" className="size-9 shrink-0" />
       )}
-      <span className="min-w-0 leading-tight">
-        <span className="block truncate text-sm font-semibold">{siteTitle}</span>
-        <span className="micro-label block truncate">{t('public.title', 'Stav služeb')}</span>
+      {/* Two lines on a phone rather than a name cut in half. */}
+      <span className="min-w-0 text-sm leading-tight font-semibold text-balance max-sm:line-clamp-2 sm:truncate sm:text-base">
+        {siteTitle}
       </span>
     </>
   );
@@ -58,6 +88,15 @@ export function PublicHeader({
           <div className="flex min-w-0 items-center gap-2.5">{brand}</div>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
+          <Link
+            to="/"
+            title={t('btn.login', 'Přihlásit se')}
+            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex h-11 min-w-11 items-center justify-center rounded-lg px-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none sm:h-9"
+          >
+            {/* A phone has room for the icon only, the words stay for a reader. */}
+            <LogIn aria-hidden="true" className="size-5 sm:hidden" />
+            <span className="max-sm:sr-only">{t('btn.login', 'Přihlásit se')}</span>
+          </Link>
           {/* CS / EN: the pressed one is said out loud, not only painted. */}
           <div
             role="group"
@@ -87,7 +126,7 @@ export function PublicHeader({
             onClick={toggle}
             aria-label={themeLabel}
             title={themeLabel}
-            className="text-muted-foreground hover:bg-raised hover:text-foreground focus-visible:ring-ring grid size-11 shrink-0 place-items-center rounded-lg border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none sm:size-9"
+            className="text-muted-foreground hover:bg-raised hover:text-foreground focus-visible:ring-ring grid size-9 shrink-0 place-items-center rounded-lg border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none max-sm:hidden"
           >
             {theme === 'dark' ? (
               <Moon aria-hidden="true" className="size-4" />

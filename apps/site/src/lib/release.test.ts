@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetchReleases } from './github';
-import { fetchLatestRelease, formatReleaseDate, releaseLine, releaseTag } from './release';
+import { fetchLatestRelease, formatReleaseDate, releaseLine } from './release';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -49,17 +49,10 @@ describe('poslední vydání', () => {
     const state = await fetchLatestRelease();
     expect(state).toEqual({ ...release, readOn: '2026-10-01' });
     expect(releaseLine(state, words, 'en')).toBe('Latest release: v0.3.0-alpha, 24 Sep 2026 (as of 1 Oct 2026)');
-    expect(releaseTag(state, 'zjištěno', 'cs')).toBe('v0.3.0-alpha (zjištěno 1. 10. 2026)');
     answer([], 200, old);
     expect(await fetchReleases()).toEqual({ releases: [], readOn: '2026-10-01' });
     answer([]);
     expect(await fetchReleases()).toEqual({ releases: [], readOn: null });
-  });
-
-  it('živý panel má tag, nebo pomlčku', () => {
-    expect(releaseTag(release, 'as of', 'en')).toBe('v0.3.0-alpha');
-    expect(releaseTag({ kind: 'none' }, 'as of', 'en')).toBe('—');
-    expect(releaseTag({ kind: 'error' }, 'as of', 'en')).toBe('—');
   });
 
   it('datum bere jako kalendářní den v UTC a nic si nevymýšlí', () => {

@@ -705,8 +705,12 @@ const translations: Record<string, { cs: string; en: string }> = {
   // One service down: the headline names it. "Řešíme" only when an open
   // incident covers every service that is down.
   'public.down_named': { cs: '{name} mimo provoz', en: '{name} is down' },
-  'public.down_named_handled': { cs: '{name} mimo provoz - řešíme', en: '{name} is down - we are on it' },
-  'public.handled_suffix': { cs: '{text} - řešíme', en: '{text} - we are on it' },
+  // A dash stays with the words before it, a line never begins with one.
+  'public.down_named_handled': {
+    cs: '{name} mimo provoz\u00a0– řešíme',
+    en: '{name} is down\u00a0– we are on it',
+  },
+  'public.handled_suffix': { cs: '{text}\u00a0– řešíme', en: '{text}\u00a0– we are on it' },
   'public.load_error': { cs: 'Data se nepodařilo načíst.', en: 'Could not load the data.' },
   // W1-A1: a failed request is its own verdict, never "all online".
   'public.state_unknown': { cs: 'Stav se nepodařilo zjistit', en: 'Could not determine the status' },
@@ -739,10 +743,11 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: '{services} degraded or in an unknown state',
   },
   'public.services_failed': { cs: 'Seznam služeb se nepodařilo načíst.', en: 'Could not load the list of services.' },
-  'public.stat_online': { cs: 'Online', en: 'Online' },
-  'public.stat_down': { cs: 'Mimo provoz', en: 'Down' },
   'public.stat_uptime': { cs: 'Dostupnost 30 dní', en: 'Availability, 30 days' },
-  'public.regions_all': { cs: 'Zobrazit všechna místa ({n})', en: 'Show all places ({n})' },
+  'public.regions_failed': {
+    cs: 'Místa měření se nepodařilo načíst.',
+    en: 'Could not load the measurement locations.',
+  },
   'public.regions': { cs: 'Místa měření', en: 'Measurement locations' },
   'public.loading_services': { cs: 'Načítám služby…', en: 'Loading services…' },
   'public.uncategorised': { cs: 'Ostatní', en: 'Other' },
@@ -758,17 +763,14 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Daily availability, last {days} days',
   },
   'public.discord_online': { cs: '{n} online', en: '{n} online' },
-  'public.incidents': { cs: 'Incidenty', en: 'Incidents' },
   'public.incidents_failed': {
     cs: 'Incidenty se nepodařilo načíst. Ohlášený incident tu teď nemusí být vidět.',
     en: 'Failed to load the incidents. An announced incident may not be visible here right now.',
   },
   'public.events_failed': { cs: 'Poslední události se nepodařilo načíst.', en: 'Failed to load the recent events.' },
   'public.incident_open': { cs: 'Probíhá', en: 'Ongoing' },
-  'public.incident_resolved': { cs: 'Vyřešeno', en: 'Resolved' },
   'public.in_maintenance': { cs: '{services} v plánované údržbě', en: '{services} in planned maintenance' },
   'public.maintenance_until': { cs: '(do {until})', en: '(until {until})' },
-  'public.stat_regions': { cs: 'Míst měření', en: 'Vantage points' },
   'public.auto_refresh': { cs: 'obnovuje se každou minutu', en: 'refreshes every minute' },
   'public.footer_rights': { cs: 'Všechna práva vyhrazena.', en: 'All rights reserved.' },
   'public.powered_by': { cs: 'Poháněno', en: 'Powered by' },
@@ -778,13 +780,13 @@ const translations: Record<string, { cs: string; en: string }> = {
   'public.win_30d': { cs: '30 dní', en: '30 days' },
   'public.win_since': {
     cs: 'Data od {date}, delší okna pokrývají jen tuto dobu.',
-    en: 'Data from {date}; the longer windows cover only this time.',
+    en: 'Data from {date}, the longer windows cover only this time.',
   },
   'public.win_90d': { cs: '90 dní', en: '90 days' },
   'public.latency_30d': { cs: 'Odezva 30 dní', en: 'Latency 30 days' },
   'public.latency_hint': {
-    cs: 'Každý bod je denní průměr odezvy; rozsah vpravo je nejlepší–nejhorší den. Mezera = den bez měření.',
-    en: 'Each point is a daily average response time; the range on the right is best–worst day. A gap = a day without measurements.',
+    cs: 'Každý bod je denní průměr odezvy, čísla vpravo nahoře jsou nejlepší a nejhorší den. Mezera je den bez měření.',
+    en: 'Each point is the average response of one day, the numbers at the top right are the best and the worst day. A gap is a day without measurements.',
   },
   'public.upcoming_maintenance': { cs: 'Plánovaná údržba', en: 'Scheduled maintenance' },
   'public.upd_open': { cs: 'Nahlášeno', en: 'Reported' },
@@ -793,6 +795,26 @@ const translations: Record<string, { cs: string; en: string }> = {
   'public.upd_monitoring': { cs: 'Sledujeme', en: 'Monitoring' },
   'public.upd_resolved': { cs: 'Vyřešeno', en: 'Resolved' },
   'public.postmortem': { cs: 'Co se stalo (postmortem)', en: 'What happened (postmortem)' },
+  'public.now_lasts': { cs: 'Trvá {time}.', en: 'Ongoing for {time}.' },
+  'public.now_since': { cs: '{lasts}, od {at}', en: '{lasts}, since {at}' },
+  'public.now_more': { cs: 'Další v seznamu níže: {n}.', en: 'More in the list below: {n}.' },
+  'public.taken_over': { cs: 'Řešíme to od {at}.', en: 'We have been on it since {at}.' },
+  'public.updates_earlier': { cs: 'Předchozí zprávy ({n})', en: 'Earlier updates ({n})' },
+  'public.online_of': { cs: '{online} z {total} online', en: '{online} of {total} online' },
+  'public.days_ago': { cs: 'před {days} dny', en: '{days} days ago' },
+  'public.today': { cs: 'dnes', en: 'today' },
+  'public.col_uptime': { cs: 'Dostupnost', en: 'Availability' },
+  'public.strip_legend': {
+    cs: 'Sloupek je jeden den, vpravo je dnešek. Čím je vyšší, tím delší výpadek ten den byl. Barvu má jen to, co ještě trvá.',
+    en: 'A bar is one day, today is on the right. The taller it is, the longer the outage that day. Only what is still going on has a colour.',
+  },
+  'public.past_outages': { cs: 'Dřívější výpadky', en: 'Past outages' },
+  'public.past_last': { cs: 'poslední skončil {ago}', en: 'the last one ended {ago}' },
+  'public.past_lasted': { cs: 'trval {time}', en: 'lasted {time}' },
+  'public.past_until': { cs: 'do {at}', en: 'until {at}' },
+  'public.score_title': { cs: 'Skóre a dostupnost', en: 'Score and availability' },
+  'public.score_note': { cs: '{score} ze 100', en: '{score} of 100' },
+  'public.uptime_note': { cs: 'všechny služby {pct} % za 30 dní', en: 'all services {pct} % in 30 days' },
   'pubsub.box_title': { cs: 'Upozornění na výpadky e-mailem', en: 'Outage notifications by e-mail' },
   'pubsub.box_placeholder': { cs: 'vas@email.cz', en: 'you@example.com' },
   'pubsub.box_subscribe': { cs: 'Odebírat', en: 'Subscribe' },
@@ -804,7 +826,7 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Request received. If you receive an e-mail, open the link and confirm your subscription on the page.',
   },
   'pubsub.box_hint': {
-    cs: 'Upozorníme vás na výpadky a obnovení služeb. Odkaz pro odhlášení najdete v každém upozornění.',
+    cs: 'Upozorníme vás na výpadky a obnovení služeb. Odkaz pro odhlášení najdete v\u00a0každém upozornění.',
     en: 'We only send outage and recovery alerts. Each alert contains an unsubscribe link.',
   },
   'pubsub.failed': { cs: 'Operace se nepodařila.', en: 'The operation failed.' },
@@ -1060,12 +1082,11 @@ const translations: Record<string, { cs: string; en: string }> = {
   'public.range_90d': { cs: 'Posledních 90 dní', en: 'Last 90 days' },
   'public.history_range_failed': {
     cs: 'Historii za {days} dní se nepodařilo načíst, zobrazeno posledních {shown} dní.',
-    en: 'Could not load the {days}-day history; showing the last {shown} days.',
+    en: 'Could not load the {days}-day history, showing the last {shown} days.',
   },
   'public.uptime_90d': { cs: 'Dostupnost 90 dní', en: 'Availability, 90 days' },
   'public.response': { cs: 'Odezva', en: 'Response time' },
   'public.latency_90d': { cs: 'Odezva 90 dní', en: 'Latency 90 days' },
-  'public.past_incidents': { cs: 'Historie incidentů', en: 'Incident history' },
   'public.maintenance_from': { cs: 'od {from}', en: 'from {from}' },
   // The score of the public set only (availability, latency, alerts, data
   // freshness) - named so, not as the health of the whole network.
@@ -1073,7 +1094,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'public.health_failed': { cs: 'Skóre se nepodařilo načíst.', en: 'Could not load the score.' },
   'public.health_stale': {
     cs: 'Obnovení skóre selhalo, platí poslední známé.',
-    en: 'The score could not be refreshed; this is the last known one.',
+    en: 'The score could not be refreshed, this is the last known one.',
   },
   'public.health_scored': { cs: 'Hodnoceno služeb: {scored} z {total}', en: 'Services scored: {scored} of {total}' },
   'public.health_deductions': { cs: 'Co ubírá body', en: 'What costs points' },
@@ -5118,8 +5139,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   'app_shell.close_nav': { cs: 'Zavřít navigaci', en: 'Close Navigation' },
 
   // Header
-  'header.switch_light': { cs: 'Přepnout na světlý motiv', en: 'Switch to Light Theme' },
-  'header.switch_dark': { cs: 'Přepnout na tmavý motiv', en: 'Switch to Dark Theme' },
+  'header.switch_light': { cs: 'Přepnout na světlý motiv', en: 'Switch to light theme' },
+  'header.switch_dark': { cs: 'Přepnout na tmavý motiv', en: 'Switch to dark theme' },
   'header.notifications_aria': { cs: 'Upozornění', en: 'Notifications' },
   'header.all_ok': { cs: 'Vše OK', en: 'All OK' },
   'header.outage_label': { cs: 'Výpadek', en: 'Outage' },
@@ -5540,7 +5561,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'asset.health_caption': { cs: 'Zdraví: {name}', en: 'Health: {name}' },
   'asset.score_summary': { cs: 'Co ubírá body: {count} · {worst}', en: 'Points off: {count} · {worst}' },
   'asset.score_summary_none': { cs: 'Nic body neubírá.', en: 'Nothing takes points off.' },
-  'public.health_summary': { cs: 'Co ubírá body: {count} · {worst}', en: 'Points off: {count} · {worst}' },
   'asset.health_failed': {
     cs: 'Skóre zdraví se nepodařilo zjistit.',
     en: 'The health score could not be determined.',

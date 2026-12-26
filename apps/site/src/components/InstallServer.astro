@@ -1,36 +1,25 @@
 ---
-// InstallServer.astro - the one install guide for the central server.
-//
-// Home, /download/ and the docs used to give three different installs, none
-// of them complete (no /app, no release, the schema by hand). This component
-// is the only copy: variant="full" on /download/#server and as the docs Quick
-// Start, "summary" (four steps and a link to the full guide) in the home
-// page's "How it works". The words are in src/i18n (server), the commands
-// here: they are the same in both languages.
+// The one install guide for the server: four steps everybody needs, and
+// behind closed lines what only some do. The words are in src/i18n
+// (install.server), the commands here, they are the same in both languages.
 //
 // The facts it states, each tied to the PHP by lib/install-server.test.ts:
 // config keys are read upper-case (get_setting in db.php), an empty CRON_KEY
 // leaves cron.php open over HTTP and the installer sets one, schema.sql
-// creates no account and the installer locks once one exists, and
+// creates no account and the installer locks once one exists, the server
+// updates its database when the version changes (db.php), and
 // collection_health answers lastRunAt and stale (api.php). The release ZIP
 // comes from .github/workflows/release.yml.
-import { MEASURED_INSTALL_MINUTES, RELEASE_SUMS_URL, RELEASE_ZIP_URL } from '../config';
+import Fold from './Fold.astro';
+import Words from './Words.astro';
+import { RELEASE_SUMS_URL, RELEASE_ZIP_URL } from '../config';
 import { dicts, type Lang } from '../i18n';
 
 interface Props {
   lang: Lang;
-  variant?: 'full' | 'summary';
-  /** The level of the step headings: 3 under an h2 (download, docs), 4 inside a card. */
-  headingLevel?: 3 | 4;
 }
-
-const { lang, variant = 'full', headingLevel = 3 } = Astro.props;
-const t = dicts[lang].server;
-const prefix = lang === 'cs' ? '/cs' : '';
-const Heading = `h${headingLevel}` as 'h3' | 'h4';
-
-const measured = MEASURED_INSTALL_MINUTES === null ? '—' : `${MEASURED_INSTALL_MINUTES} min`;
-const measuredNote = MEASURED_INSTALL_MINUTES === null ? t.timeUnmeasured : t.timeMeasured;
+const { lang } = Astro.props;
+const t = dicts[lang].install.server;
 
 // --recursive: the agents are a submodule, and the server serves them to
 // the routers from status/ (the https URL in .gitmodules needs no SSH key).
@@ -55,305 +44,167 @@ const configLines = [
 ].join('\n');
 ---
 
-{
-  variant === 'summary' ? (
-    <div class="install-summary">
-      <ol class="summary-list" aria-label={t.summaryLabel}>
-        {t.summary.map((step) => (
-          <li>
-            <Heading>{step.title}</Heading>
-            <p>{step.text}</p>
-          </li>
-        ))}
-      </ol>
-      <p class="install-time">
-        {t.time}: <strong>{measured}</strong> <span>({measuredNote})</span>
+<div class="install-server">
+  <p class="intro">{t.intro}</p>
+
+  <ol class="steps">
+    <li>
+      <h3>{t.db.title}</h3>
+      <p>{t.db.text}</p>
+    </li>
+    <li>
+      <h3>{t.upload.title}</h3>
+      <a class="btn btn-primary btn-lg" href={RELEASE_ZIP_URL} data-release="download">{t.upload.button}</a>
+      <p
+        class="release-line"
+        data-release="line"
+        data-lang={lang}
+        data-word-line={t.upload.line}
+        data-word-as-of={t.upload.asOf}
+        data-word-none={t.upload.lineNone}
+        data-word-error={t.upload.lineError}
+        aria-live="polite"
+      >
+        {t.upload.line} —
       </p>
-      <a class="summary-link" href={`${prefix}/download/#server`}>
-        {t.fullGuide} →
-      </a>
-    </div>
-  ) : (
-    <div class="install-server" data-copy={t.copy} data-copied={t.copied} data-copy-failed={t.copyFailed}>
-      <p class="install-time">
-        {t.time}: <strong>{measured}</strong> <span>({measuredNote})</span>
-      </p>
-      <ol class="install-steps">
-        <li>
-          <Heading>{t.req.title}</Heading>
-          <ul class="install-req">
-            {t.req.items.map((item) => (
-              <li>{item}</li>
-            ))}
-          </ul>
-          <p class="install-note">{t.req.where}</p>
-        </li>
+      <p><Words text={t.upload.text} /></p>
+    </li>
+    <li>
+      <h3>{t.setup.title}</h3>
+      <div class="code"><pre><code>https://YOUR-DOMAIN/app/setup</code></pre></div>
+      <p>{t.setup.text}</p>
+    </li>
+    <li>
+      <h3>{t.cron.title}</h3>
+      <p>{t.cron.text}</p>
+    </li>
+  </ol>
 
-        <li>
-          <Heading>{t.upload.title}</Heading>
-          <div class="install-download">
-            <a class="btn btn-primary" href={RELEASE_ZIP_URL} data-release="download">
-              {t.upload.button}
-            </a>
-            <a class="install-sums" href={RELEASE_SUMS_URL}>
-              SHA256SUMS
-            </a>
-          </div>
-          <p
-            class="release-line"
-            data-release="line"
-            data-lang={lang}
-            data-word-line={t.upload.line}
-            data-word-as-of={t.upload.asOf}
-            data-word-none={t.upload.lineNone}
-            data-word-error={t.upload.lineError}
-            aria-live="polite"
-          >
-            {t.upload.line} —
-          </p>
-          <p>{t.upload.text}</p>
-          <div class="install-code"><pre tabindex="0"><code>sha256sum -c SHA256SUMS --ignore-missing</code></pre></div>
-          <p class="install-subhead">{t.upload.sourceTitle}</p>
-          <p>{t.upload.sourceText}</p>
-          <div class="install-code"><pre tabindex="0"><code>{sourceBuild}</code></pre></div>
-          <p>{t.upload.sourceAfter}</p>
-        </li>
-
-        <li>
-          <Heading>{t.db.title}</Heading>
-          <p>{t.db.text}</p>
-          <div class="install-code"><pre tabindex="0"><code>mysql -u YOUR_DB_USER -p YOUR_DB_NAME &lt; schema.sql</code></pre></div>
-        </li>
-
-        <li>
-          <Heading>{t.config.title}</Heading>
-          <p>{t.config.text}</p>
-          <div class="install-code"><pre tabindex="0"><code>{configLines}</code></pre></div>
-          <p>{t.config.optional}</p>
-          <p class="install-note">{t.config.keep}</p>
-        </li>
-
-        <li>
-          <Heading>{t.cron.title}</Heading>
-          <p>{t.cron.text}</p>
-          {/* cPanel's Command field takes the command alone: the five stars
-              come from the schedule picker, and pasted in front they break it. */}
-          <div class="install-code"><pre tabindex="0"><code>{cronCommand}</code></pre></div>
-          <p>{t.cron.crontab}</p>
-          <div class="install-code"><pre tabindex="0"><code>{`* * * * * ${cronCommand}`}</code></pre></div>
-        </li>
-
-        <li>
-          <Heading>{t.admin.title}</Heading>
-          <p>{t.admin.text}</p>
-        </li>
-
-        <li>
-          <Heading>{t.check.title}</Heading>
-          <p>{t.check.text}</p>
-          <div class="install-code"><pre tabindex="0"><code>curl -s "https://YOUR-DOMAIN/status/api.php?action=collection_health"</code></pre></div>
-          <p>{t.check.after}</p>
-          <p>
-            {t.next} <a href={`${prefix}/download/#agents`}>{t.nextLink} →</a>
-          </p>
-        </li>
-      </ol>
-    </div>
-  )
-}
+  <div class="folds">
+    <Fold id="requirements" title={t.req.title}>
+      <ul>
+        {t.req.items.map((item) => <li><Words text={item} /></li>)}
+      </ul>
+    </Fold>
+    <Fold id="verify" title={t.verify.title}>
+      <p><Words text={t.verify.text} /></p>
+      <div class="code"><pre><code>sha256sum -c SHA256SUMS --ignore-missing</code></pre></div>
+      <p><a href={RELEASE_SUMS_URL} data-release="download">{t.verify.link}</a></p>
+    </Fold>
+    <Fold id="cron" title={t.cronLine.title}>
+      <p><Words text={t.cronLine.cpanel} /></p>
+      {/* cPanel's Command field takes the command alone: the five stars come
+          from the schedule picker, and pasted in front they break it. */}
+      <div class="code"><pre><code>{cronCommand}</code></pre></div>
+      <p>{t.cronLine.crontab}</p>
+      <div class="code"><pre><code>{`* * * * * ${cronCommand}`}</code></pre></div>
+    </Fold>
+    <Fold id="check" title={t.check.title}>
+      <p>{t.check.text}</p>
+      <div class="code"><pre><code>curl -s "https://YOUR-DOMAIN/status/api.php?action=collection_health"</code></pre></div>
+      <p><Words text={t.check.after} /></p>
+    </Fold>
+    <Fold id="update" title={t.update.title}>
+      <p><Words text={t.update.text} /></p>
+    </Fold>
+    <Fold id="manual" title={t.manual.title}>
+      <p><Words text={t.manual.schema} /></p>
+      <div class="code"><pre><code>mysql -u YOUR_DB_USER -p YOUR_DB_NAME &lt; schema.sql</code></pre></div>
+      <p><Words text={t.manual.config} /></p>
+      <div class="code"><pre><code>{configLines}</code></pre></div>
+      <p><Words text={t.manual.keys} /></p>
+    </Fold>
+    <Fold id="source" title={t.source.title}>
+      <p>{t.source.text}</p>
+      <div class="code"><pre><code>{sourceBuild}</code></pre></div>
+      <p><Words text={t.source.after} /></p>
+    </Fold>
+  </div>
+</div>
 
 <script>
-  import { addCopyButtons } from '../lib/copy-code';
   import { fillReleaseInfo } from '../lib/release';
 
-  for (const guide of document.querySelectorAll<HTMLElement>('.install-server')) {
-    const { copy = 'Copy', copied = 'Copied', copyFailed = 'Copy failed' } = guide.dataset;
-    addCopyButtons(guide, '.install-code', { copy, copied, failed: copyFailed });
-  }
   // The line under the download button: the latest release, "none yet", or
   // "could not be loaded" - never a version written into the page.
-  if (document.querySelector('[data-release]')) fillReleaseInfo();
+  fillReleaseInfo();
 </script>
 
 <style>
-  /* A download that does not exist yet is no call to action (V-21). */
-  .btn.is-disabled {
-    opacity: 0.5;
-    pointer-events: none;
-    cursor: default;
-  }
-
-  /* --text-mid, not --text-low, for body-size text: dark --text-low on a
-     card is 3.8:1, under the 4.5:1 WCAG asks for (PA-3). */
-  .install-time {
-    font-size: var(--text-sm);
-    color: var(--text-mid);
-  }
-
-  .install-time strong {
-    font-family: var(--font-mono);
+  .intro {
+    max-width: 62ch;
+    font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
     color: var(--text-hi);
   }
 
-  .install-steps {
-    list-style: decimal;
-    padding-left: 1.5rem;
+  .steps {
+    margin-top: 1.75rem;
+    list-style: none;
+    counter-reset: step;
+  }
+
+  .steps li {
+    counter-increment: step;
+    position: relative;
     display: grid;
-    gap: 2rem;
-    margin-top: 1.5rem;
+    justify-items: start;
+    gap: 0.6rem;
+    padding: 1.4rem 0 1.4rem 3.75rem;
+    border-top: 1px solid var(--border);
   }
 
-  .install-steps > li {
-    min-width: 0;
+  .steps li::before {
+    content: counter(step);
+    position: absolute;
+    top: 1.3rem;
+    left: 0;
+    font-family: var(--font-heading);
+    font-size: 3rem;
+    font-weight: 800;
+    line-height: 0.8;
+    color: var(--text-hi);
   }
 
-  .install-steps > li::marker {
-    font-family: var(--font-mono);
-    font-weight: 700;
-    color: var(--brand-500);
-  }
-
-  .install-steps h3,
-  .install-steps h4 {
-    font-size: var(--text-lg);
-    font-weight: 700;
-    margin-bottom: 0.6rem;
-  }
-
-  .install-steps p {
-    margin-block: 0.6rem;
-    font-size: var(--text-sm);
-    color: var(--text-mid);
-  }
-
-  .install-req {
-    list-style: disc;
-    padding-left: 1.25rem;
-    display: grid;
-    gap: 0.3rem;
-    font-size: var(--text-sm);
-    color: var(--text-mid);
-  }
-
-  .install-note {
-    color: var(--text-mid);
-  }
-
-  .install-subhead {
-    font-weight: 700;
-    color: var(--text-hi) !important;
-    margin-top: 1.25rem !important;
-  }
-
-  .install-download {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 1rem;
-    margin-block: 0.5rem;
-  }
-
-  .install-sums {
-    font-family: var(--font-mono);
+  .steps h3 {
+    font-size: 1.5rem;
     font-weight: 600;
+    line-height: 1.1;
+  }
+
+  .steps p {
+    max-width: 62ch;
+    color: var(--text-mid);
+  }
+
+  .steps .code {
+    width: 100%;
+  }
+
+  .steps .release-line {
     font-size: var(--text-sm);
-    color: var(--brand-500);
-    text-decoration: underline;
-    text-underline-offset: 3px;
   }
 
   .release-line[data-state='none'],
   .release-line[data-state='error'] {
-    border-left: 3px solid var(--warning);
-    padding-left: 0.75rem;
-  }
-
-  /* The <pre> scrolls, not this box: the copy button (lib/copy-code.ts)
-     sits in the box and must not scroll away with a long command. Dark in
-     both themes, like every code block (--surface-inset). */
-  .install-code {
-    position: relative;
-    margin-block: 0.6rem;
-    padding: 1rem 1.1rem;
-    background: var(--surface-inset);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-  }
-
-  /* Room for the copy button; this scoped padding would otherwise beat the
-     layered .has-copy rule in global.css. */
-  .install-code:global(.has-copy) {
-    padding-top: 2.75rem;
-  }
-
-  .install-code pre {
-    overflow-x: auto;
-  }
-
-  .install-code pre:focus-visible {
-    outline: 2px solid var(--brand-500);
-    outline-offset: 2px;
-  }
-
-  .install-code code {
-    display: block;
-    font-size: 0.8rem;
-    line-height: 1.7;
-    color: var(--code-text);
-    white-space: pre;
-  }
-
-  /* Summary: four short steps inside the home page's step card. */
-  .install-summary {
-    display: grid;
-    gap: 0.9rem;
-  }
-
-  .summary-list {
-    list-style: none;
-    counter-reset: summary;
-    display: grid;
-    gap: 0.75rem;
-    padding: 0;
-  }
-
-  .summary-list li {
-    counter-increment: summary;
-    display: grid;
-    grid-template-columns: 1.75rem minmax(0, 1fr);
-    column-gap: 0.6rem;
-  }
-
-  .summary-list li::before {
-    content: counter(summary);
-    grid-row: span 2;
-    display: grid;
-    place-items: center;
-    width: 1.75rem;
-    height: 1.75rem;
-    border-radius: var(--radius-full);
-    border: 1px solid var(--border-strong);
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    color: var(--brand-500);
-  }
-
-  .summary-list h3,
-  .summary-list h4 {
-    font-size: var(--text-base);
-    font-weight: 600;
     color: var(--text-hi);
   }
 
-  .summary-list p {
-    font-size: var(--text-sm);
-    color: var(--text-mid);
+  /* A download that does not exist yet is no call to action. */
+  .btn.is-disabled {
+    opacity: 0.5;
+    pointer-events: none;
   }
 
-  .summary-link {
-    width: fit-content;
-    font-weight: 600;
-    font-size: var(--text-sm);
-    color: var(--brand-500);
+  .folds {
+    margin-top: 1rem;
+  }
+
+  @media (max-width: 760px) {
+    .steps li {
+      padding-left: 2.5rem;
+    }
+    .steps li::before {
+      font-size: 2.25rem;
+    }
   }
 </style>

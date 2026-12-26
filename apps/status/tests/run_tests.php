@@ -1315,6 +1315,35 @@ check('převzetí nejmenuje operátora', bk_public_incident_update('Incident př
 check('poznámka ztratí jméno autora', bk_public_incident_update('[pepe] Vyměňujeme disk'), 'Vyměňujeme disk');
 check('ruční zpráva bez jména zůstane celá', bk_public_incident_update('Pracujeme na opravě'), 'Pracujeme na opravě');
 check('zpráva jen se jménem je prázdná', bk_public_incident_update('[pepe] '), null);
+// "Řešíme" on the public page counts only what somebody wrote. These are all
+// the sentences the app writes into an incident by itself.
+foreach ([
+    'Automaticky detekován výpadek. Důvod: Chybí běžící proces: nginx',
+    'Automaticky detekován výpadek. ',
+    'Monitor je opět dostupný - incident uzavřen automaticky.',
+    'Monitor byl archivován, incident je uzavřen.',
+    'Incident převzal: pepe',
+    '[pepe] Incident uzavřen ručně.',
+    '[pepe] Incident uzavřen ručně. Monitor byl v tu chvíli stále nedostupný.',
+    '[pepe] Postmortem doplněn.',
+    '[pepe] Postmortem odstraněn.',
+    '[pepe] ',
+    null,
+] as $iua_own) {
+    check('automatická zpráva incidentu: ' . var_export($iua_own, true), bk_incident_update_automatic($iua_own), true);
+}
+foreach ([
+    '[pepe] Vyměňujeme disk',
+    'Pracujeme na opravě',
+    '[pepe] Restartovali jsme server. Monitor byl v tu chvíli stále nedostupný.',
+    '[pepe] Monitor je opět dostupný, sledujeme to',
+    // They begin like the app's own sentences and go on.
+    '[pepe] Postmortem doplněn. Příčinou byl vadný disk.',
+    '[pepe] Incident uzavřen ručně. Restart nepomohl, měníme zdroj.',
+    '[pepe] Automaticky detekován výpadek. Jde o plánovaný test.',
+] as $iua_word) {
+    check('slova člověka: ' . $iua_word, bk_incident_update_automatic($iua_word), false);
+}
 
 $wb = bk_wifi_band_totals([
     ['band' => '2.4GHz', 'clients' => 3, 'clients_6ghz_capable' => 1, 'clients_caps_known' => 3],

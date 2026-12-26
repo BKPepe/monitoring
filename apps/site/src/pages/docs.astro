@@ -1,425 +1,154 @@
 ---
 import Layout from '../layouts/Layout.astro';
-import DocsNav from '../components/DocsNav.astro';
-import InstallServer from '../components/InstallServer.astro';
-
-const groups = [
-  {
-    title: 'Getting Started',
-    links: [
-      { href: '#quickstart', label: 'Quick Start' },
-      { href: '#requirements', label: 'Requirements' },
-      { href: '#architecture', label: 'Architecture' },
-    ],
-  },
-  {
-    title: 'Central Server',
-    links: [
-      { href: '#server-config', label: 'Database Config' },
-      { href: '#server-env', label: 'Keys & Tokens' },
-      { href: '#server-status', label: 'Status Pages' },
-    ],
-  },
-  {
-    title: 'Reliability',
-    links: [
-      { href: '#heartbeat', label: 'Heartbeat Monitors' },
-      { href: '#watchdog', label: 'Watchdog' },
-      { href: '#alerts', label: 'Alerts & Quiet Hours' },
-      { href: '#domains', label: 'Certificates & Domains' },
-      { href: '#repairs', label: 'Small Repairs' },
-    ],
-  },
-  {
-    title: 'Agents',
-    links: [
-      { href: '#agent-install', label: 'Agent Registration' },
-      { href: '#agent-config', label: 'Interval Tweaks' },
-      { href: '#agent-trouble', label: 'Troubleshooting' },
-    ],
-  },
-];
+import DocsData from '../components/DocsData.astro';
+import DocsFaq from '../components/DocsFaq.astro';
+import DocsHead from '../components/DocsHead.astro';
+import DocsPart from '../components/DocsPart.astro';
+import Fold from '../components/Fold.astro';
+import { faqJsonLd } from '../lib/faq';
 ---
 
-<Layout title="Documentation: server, agents, status pages | Blood Kings Monitoring" description="How to install and run Blood Kings Monitoring: requirements, keys, public status pages, heartbeat monitors for backups and cron jobs, the watchdog and the agents.">
-  <div class="docs-layout-container container">
-    <DocsNav groups={groups} label="On this page" />
+<Layout title="Documentation: server, agents, status pages | Blood Kings Monitoring" description="How to install and run Blood Kings Monitoring: requirements, keys, public status pages, heartbeat monitors for backups and cron jobs, the watchdog and the agents." jsonLd={[faqJsonLd('en')]}>
+  <DocsHead lang="en" />
 
-    <!-- Docs Content Area -->
-    <div class="docs-main-content" data-copy="Copy" data-copied="Copied" data-copy-failed="Copy failed">
-      <header class="docs-head">
-        <h1>Documentation</h1>
-        <p class="docs-intro">Install the server, add monitors and connect agents.</p>
-      </header>
-      <!-- Section 1: the one install guide (components/InstallServer.astro), the same as /download/#server. -->
-      <section id="quickstart" class="docs-section">
-        <span class="badge badge-accent">Developer Guide</span>
-        <h2>Quick Start</h2>
-        <p>This sets up the central server on ordinary PHP web hosting. It is the same guide as on the <a href="/download/#server">download page</a>.</p>
-        <InstallServer lang="en" />
+  <div class="docs">
+    <DocsPart title="Getting started">
+      <Fold id="quickstart" title="The first monitor">
+        <p>Install the server first, the <a href="/download/">Install</a> page says how. Then open <strong>Infrastructure → Add New Monitor</strong> in the app.</p>
+        <p>You can watch websites, TCP ports, Minecraft, TeamSpeak and Discord servers, servers and routers with a script, and <a href="#heartbeat">backups and jobs</a> that report in by themselves. The app is in English and Czech.</p>
+      </Fold>
 
-        <h3>Then: your first monitor</h3>
-        <p>In the app, open <strong>Infrastructure → Add New Monitor</strong>. You can track websites (HTTP/HTTPS), TCP ports, Minecraft, TeamSpeak and Discord servers, servers and OpenWrt routers with an agent, or <a href="#heartbeat">heartbeats</a> from jobs that report in on their own. The <code>/app</code> dashboard is in English and Czech.</p>
-      </section>
+      <Fold id="requirements" title="What it needs">
+        <p>The server is plain PHP and runs on ordinary shared hosting. What exactly the hosting must offer is on the <a href="/download/#requirements">Install</a> page. The database grows with the history of checks.</p>
+        <p>A watched machine needs only outgoing HTTPS (port 443) to your server. There are scripts for Linux with Bash or Python 3, Windows 10, 11 and Server, OpenWrt, Turris OS and Raspberry Pi OS.</p>
+      </Fold>
 
-      <!-- Section 2 -->
-      <section id="requirements" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>System Requirements</h2>
-        <p>The central server is plain PHP and runs on ordinary shared web hosting; a VPS works too. What the hosting must offer is step 1 of the <a href="#quickstart">Quick Start</a>.</p>
+      <Fold id="architecture" title="How it works">
+        <p>The server checks websites and ports by itself. Cron starts it every minute and the server sends an HTTP or HTTPS request, or tries a TCP connection. There is no ICMP ping and no UDP check.</p>
+        <p>What goes on inside a machine the server learns from the script. Cron or the Task Scheduler starts it, every minute on OpenWrt, every 5 minutes elsewhere. It reads the processor, memory, disks and network, sends them over HTTPS and ends. So no port has to be open on the watched machine.</p>
+        <p>The app at <code>/app</code> and the public page at <code>/app/public</code> read the same data through the API, which is <a href="https://github.com/BKPepe/monitoring/blob/main/docs/api.md" rel="noopener">described</a> on GitHub.</p>
+      </Fold>
+    </DocsPart>
 
-        <h4>Central Server:</h4>
-        <ul>
-          <li><strong>Storage:</strong> the application plus a MySQL/MariaDB database that grows with your check history</li>
-          <li><strong>Software:</strong> PHP 8.2+ (CI runs 8.4), Apache with <code>.htaccess</code> and <code>mod_rewrite</code>, and MySQL or MariaDB. The server runs without Docker; only the Python agent has a Docker option.</li>
-        </ul>
-
-        <h4>Remote Agent:</h4>
-        <ul>
-          <li><strong>OS:</strong> Linux (any system with Bash, or Python 3), Windows 10/11/Server, OpenWrt/Turris OS, or Raspberry Pi OS</li>
-          <li><strong>Network:</strong> Outgoing HTTPS access (port 443) to your central server; nothing inbound</li>
-        </ul>
-      </section>
-
-      <!-- Section 3 -->
-      <section id="architecture" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Architecture Overview</h2>
-        <p>Blood Kings combines active checks run by the server and reports that agents push to it.</p>
-
-        <div class="architecture-diagram card">
-          <div class="arch-block">
-            <strong>Remote Agent</strong>
-            <span>(Linux, OpenWrt, Windows, Docker)</span>
-            <span class="arrow">↓ HTTPS POST (Metrics)</span>
-          </div>
-          <div class="arch-block highlight">
-            <strong>Central Server</strong>
-            <span>(PHP / MySQL or MariaDB)</span>
-            <span class="arrow">↓ JSON API</span>
-          </div>
-          <div class="arch-block">
-            <strong>Public Status Page</strong>
-            <span>(the app at /app/public)</span>
-          </div>
+    <DocsPart title="Server">
+      <Fold id="server-config" title="The database and the time zone">
+        <p>The server connects to MySQL or MariaDB through PDO. The installer at <code>/app/setup</code> writes the connection into <code>status/config.php</code>, the <a href="/download/#manual">manual way</a> is on the Install page. <code>config.sample.php</code> explains every other constant. The one most installs change is the time zone, which PHP and the database session then share:</p>
+        <div class="code">
+          <pre><code>define('TIMEZONE', 'Europe/Prague');</code></pre>
         </div>
+      </Fold>
 
-        <p>
-          <strong>Passive Telemetry (Agents):</strong> The agent is a script that cron (or the Task Scheduler) starts on the monitored machine: every minute on OpenWrt, every 5 minutes by default elsewhere. Each run reads system resources (CPU, memory, disks, network), reports them to the central server via secure POST requests. This means you do not have to expose open incoming firewall ports on the monitored hosts.
-        </p>
-        <p>
-          <strong>Active Probing (Pinger):</strong> The central server&#39;s cron run checks targets directly: HTTP/HTTPS requests (with an optional keyword and certificate expiry) and TCP connection checks. There is no ICMP ping and no UDP check; a &quot;ping&quot; is a TCP connect.
-        </p>
-      </section>
-
-      <!-- Central Server Sections. The connection itself is written once, in the Quick Start. -->
-      <section id="server-config" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Central Server Database Config</h2>
-        <p>The server connects to MySQL or MariaDB through PDO. The installer at <code>/app/setup</code> writes the connection into <code>status/config.php</code> (step 4 of the <a href="#quickstart">Quick Start</a>, which also shows the manual way). <code>config.sample.php</code> explains every other constant; the one most installs change is the time zone, which PHP and the database session then share:</p>
-        <div class="docs-code-wrapper">
-          <pre tabindex="0"><code>define('TIMEZONE', 'Europe/Prague');</code></pre>
-        </div>
-      </section>
-
-      <section id="server-env" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Keys & Tokens</h2>
-        <p>Three optional keys. Each is read as a constant in <code>config.php</code> (in capitals), then as an environment variable, then from the app's <strong>Settings</strong>; the first one found wins.</p>
+      <Fold id="server-env" title="Keys and tokens">
+        <p>Three optional keys. Each is read as a constant in <code>config.php</code> (in capitals), then as an environment variable, then from the app's <strong>Settings</strong>. The first one found wins.</p>
         <ul>
           <li><code>CRON_KEY</code>: the key <code>cron.php</code> asks for when it is called over HTTP (<code>?key=...</code>). While it is empty, anyone who knows the address can start a collection run, at most one every 45 seconds, and <code>health.php</code> reports it. The command-line cron needs no key. The installer gives every new install its own.</li>
           <li><code>AGENT_REGISTRATION_TOKEN</code>: lets the Bash and OpenWrt agents register themselves (<code>--register</code>). While it is empty, the server accepts <code>CRON_KEY</code> in its place.</li>
           <li><code>METRICS_TOKEN</code>: the bearer token for the Prometheus endpoint <code>metrics.php</code>. While it is empty, the endpoint is off.</li>
         </ul>
-        <div class="docs-code-wrapper">
-          <pre tabindex="0"><code>define('CRON_KEY', 'a-long-random-string');</code></pre>
+        <div class="code">
+          <pre><code>define('CRON_KEY', 'a-long-random-string');</code></pre>
         </div>
-      </section>
+      </Fold>
 
-      <section id="server-status" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Public Status Pages</h2>
+      <Fold id="server-status" title="Public status pages">
         <p>Create status pages in the app under <strong>Status Pages</strong>: each has its own title, address (<code>/app/public?page=…</code>) and set of monitors, and can be hidden from the public. Visitors can subscribe to incident updates by e-mail there. An SVG badge of the public state, or of one monitor (<code>api.php?action=badge&amp;monitor_id=…</code>), can be embedded anywhere.</p>
-      </section>
-      <!-- Agent Sections -->
-      <section id="heartbeat" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Heartbeat Monitors</h2>
-        <p>Active checks only reach what is reachable over the network. A backup that runs at 3 AM and fails silently is invisible to them - there is nothing to ping. Heartbeat monitors invert the direction: the job reports in, and the monitor goes down when it stays silent.</p>
+      </Fold>
+
+      <DocsData lang="en" />
+    </DocsPart>
+
+    <DocsPart title="Reliability">
+      <Fold id="heartbeat" title="Backups and jobs that report in">
+        <p>Active checks only reach what is reachable over the network. They cannot see a backup that runs at 3 AM and fails silently, because there is nothing to ping. Heartbeat monitors invert the direction: the job reports in, and the monitor goes down when it stays silent.</p>
         <p>Create a monitor of type <strong>Heartbeat</strong>, set how often the job should report, then call the URL it gives you at the end of your job:</p>
-        <div class="docs-code-wrapper">
+        <div class="code">
           <pre><code>curl -fsS -m 10 "https://your-server/status/heartbeat.php?token=YOUR_TOKEN"</code></pre>
         </div>
-        <p>If the job itself fails, say so explicitly - the monitor then goes down immediately instead of waiting out the interval:</p>
-        <div class="docs-code-wrapper">
+        <p>If the job itself fails, say so explicitly. The monitor then goes down immediately instead of waiting out the interval:</p>
+        <div class="code">
           <pre><code>curl -fsS -m 10 "https://your-server/status/heartbeat.php?token=YOUR_TOKEN&amp;status=fail&amp;msg=tar%20exited%202"</code></pre>
         </div>
-        <p>A monitor that has never received a signal reports <strong>unknown</strong>, not down. It is not failing - nothing is known about it yet, and alerting on an outage that never happened is its own kind of lie.</p>
-        <p>The token is the only thing authorising the endpoint. Keep it out of shared logs; if it leaks, anyone can report in on your behalf and the monitor will stay green while the backup is long dead.</p>
-      </section>
+        <p>A monitor that has never received a signal reports <strong>unknown</strong>, not down. It is not failing. Nothing is known about it yet, and alerting on an outage that never happened is its own kind of lie.</p>
+        <p>The token is the only thing authorising the endpoint. Keep it out of shared logs. If it leaks, anyone can report in on your behalf and the monitor will stay green while the backup is long dead.</p>
+      </Fold>
 
-      <section id="watchdog" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Watchdog: who watches the collector</h2>
-        <p>Everything is collected by one cron job. If that job dies, the application does not crash - it keeps serving the last known states and looks perfectly healthy. Of all the ways monitoring can fail, this is the worst, because it never announces itself.</p>
+      <Fold id="watchdog" title="Who watches the checks">
+        <p>Everything is collected by one cron job. If that job dies, the application does not crash. It keeps serving the last known states and looks perfectly healthy. Of all the ways monitoring can fail, this is the worst, because it never announces itself.</p>
         <p>The server therefore records every completed collection run and exposes it:</p>
-        <div class="docs-code-wrapper">
+        <div class="code">
           <pre><code>curl -s "https://your-server/status/api.php?action=collection_health"</code></pre>
         </div>
-        <p>The response carries <code>stale: true</code> once the last run is older than the configured limit - and also when the collector has never run at all, because "no data" is not the same as "all good".</p>
+        <p>The response carries <code>stale: true</code> once the last run is older than the configured limit. It also does so when the collector has never run at all, because "no data" is not the same as "all good".</p>
         <p>A Cloudflare Worker checks that endpoint every five minutes. It runs outside the monitored host on purpose: a watchdog sharing a machine with the thing it watches dies with it.</p>
         <p>The Worker is not in the release ZIP: it lives in <code>apps/worker</code> of the repository, and you deploy it to your own Cloudflare account. Without a target it watches bloodkings.eu, the author's server, so give it yours first:</p>
-        <div class="docs-code-wrapper">
+        <div class="code">
           <pre><code>cd apps/worker &amp;&amp; npx wrangler deploy
 npx wrangler secret put WATCHDOG_TARGET_URL   # https://your-server/status/api.php?action=collection_health</code></pre>
         </div>
         <p>Point it at a Discord webhook once and it will speak up on its own:</p>
-        <div class="docs-code-wrapper">
+        <div class="code">
           <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_DISCORD_WEBHOOK</code></pre>
         </div>
-        <p>Without that secret the watchdog still checks, but it can only log - and it admits as much on <code>/api/watchdog</code>, rather than looking like it is guarding something.</p>
-        <p>And who watches the watchdog? Optionally, an outside dead man's switch such as a free check on <a href="https://healthchecks.io/">healthchecks.io</a> (period 5 minutes, grace about 10). Give the Worker the check's ping URL and every run ends with a ping; when the pings stop (Cloudflare's cron paused, a broken deploy) or a run reports that its alert would not reach Discord (a missing or deleted webhook, a refused message), healthchecks.io e-mails you, on a path that shares nothing with Cloudflare or Discord. Only the run's timing and a fixed reason leave the Worker.</p>
-        <div class="docs-code-wrapper">
+        <p>Without that secret the watchdog still checks, but it can only log. It admits as much on <code>/api/watchdog</code>, rather than looking like it is guarding something.</p>
+        <p>And who watches the watchdog? Optionally, an outside dead man's switch such as a free check on <a href="https://healthchecks.io/">healthchecks.io</a> (period 5 minutes, grace about 10). Give the Worker the check's ping URL and every run ends with a ping. When the pings stop (Cloudflare's cron paused, a broken deploy) or a run reports that its alert would not reach Discord (a missing or deleted webhook, a refused message), healthchecks.io e-mails you, on a path that shares nothing with Cloudflare or Discord. Only the run's timing and a fixed reason leave the Worker.</p>
+        <div class="code">
           <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_HEALTHCHECK_URL   # https://hc-ping.com/your-uuid</code></pre>
         </div>
-      </section>
+      </Fold>
 
-      <section id="alerts" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Alerts & Quiet Hours</h2>
+      <Fold id="alerts" title="Alerts and quiet hours">
         <p>Channels and rules are in the app under <strong>Settings → Notifications</strong>. When several monitors go down in the same round of checks, one message comes about all of them, and one when they return. Everybody finds in it only the monitors they are to hear about. PagerDuty gets each monitor on its own.</p>
         <p>Quiet hours are off until you switch them on. During them warnings, the end of one and planned maintenance wait and come in one message at their end. An outage and a return, a silent agent, a lost connection or LTE backup, a failing disk, a router without its firewall, a failed service, power from a battery and escalation still come at once. The hours are in the server's time and apply to every recipient. <strong>Outgoing messages</strong> show what is waiting.</p>
-      </section>
+      </Fold>
 
-      <section id="domains" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Certificates & Domains</h2>
+      <Fold id="domains" title="Certificates and domains">
         <p>A website monitor with HTTPS also watches the end of its TLS certificate. A warning comes 14 days ahead, you can change the number under <strong>Settings → General</strong>.</p>
         <p>A certificate that was issued for another name, has expired or was signed by the server itself stops visitors, although the page behind it works. That is a warning too, not an outage. For a website that has such a certificate on purpose, switch <strong>Check the certificate</strong> off in the monitor.</p>
         <p>The end of the domain's registration is watched too. Once a day the server asks the registry of the domain over RDAP or WHOIS, so it does not matter which registrar you bought it from. Administrators get a message 30, 14, 7 and 1 day before the end and once after it. The first number is in the settings as well, and 0 switches the warnings off. Only the name of the domain is sent, and only the date and the state of the registration are kept.</p>
         <p>Some registries do not publish the date. Type it in on the page <strong>Websites & HTTP</strong>. For <code>.eu</code> once is enough: when the day passes and the domain is still in DNS, the date moves by a year. For <code>.de</code>, <code>.at</code>, <code>.ch</code> and others enter the new one after each renewal. In the same place you can stop watching a domain.</p>
-      </section>
+      </Fold>
 
-      <section id="repairs" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Small Repairs</h2>
-        <p>The monitoring can repair three things by itself. Each is off until you allow it. It tries at most three times in 24 hours, 15 minutes apart, and never while maintenance is on. Every try is in the history, and you get a message when it gives up.</p>
+      <Fold id="repairs" title="Small repairs">
+        <p>The monitoring can repair three things by itself. Each is off until you allow it. It tries at most three times in 24 hours, 15 minutes apart, and never while maintenance is on. Every try is in the history, and you get a message when it gives up. So far this ran only in tests, not on a real server.</p>
         <ul>
           <li><strong>A service on a Linux server.</strong> List it in <code>agent.cfg</code> (see <a href="#agent-config">Remote Actions</a>), then choose it in the settings of the monitor that watches it. It is restarted once that monitor has been down for 2 minutes and the agent says the service does not run.</li>
           <li><strong>The WAN of a router.</strong> Allow remote actions on the router and tick the WAN restart in the settings of its monitor. The WAN is restarted after 5 minutes without a connection while the router runs on its backup.</li>
           <li><strong>A rented server.</strong> In the settings of its monitor open <strong>Hosting panel</strong> and enter the address, the API key and the API hash of its SolusVM panel, then allow the automatic start. When the panel says for 5 minutes that the server is off and nothing is heard from it, the monitoring switches it on.</li>
         </ul>
         <p>The key of the panel could also switch the server off or restart it. The monitoring never does that, it only asks for the state and switches the server on. The key and the hash stay in the database of your server and the app never shows them again, so guard a backup of that database like a password. You can also choose which users may switch the server on from the app. Turn maintenance on before you switch a server off on purpose, or the monitoring will switch it on again.</p>
-      </section>
+      </Fold>
+    </DocsPart>
 
-      <section id="agent-install" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Agent Registration & Setup</h2>
-        <p>Agents are self-contained scripts for Bash, Python, PowerShell and OpenWrt routers. The <a href="/download/#agents">download page</a> has the steps for every platform: the same ones the app prints when you add a monitor, there with your address and key filled in.</p>
-        <p>For many machines, the Bash and OpenWrt agents can register themselves with the registration token (see <a href="#server-env">Keys & Tokens</a>). Both arguments are positional, and the second one is your server's <code>agent_api.php</code>:</p>
-        <div class="docs-code-wrapper">
-          <pre tabindex="0"><code>/opt/bk-agent/agent.sh --register YOUR_REGISTRATION_TOKEN https://YOUR-DOMAIN/status/agent_api.php</code></pre>
+    <DocsPart title="Scripts on machines">
+      <Fold id="agent-install" title="Registering many machines">
+        <p>Agents are self-contained scripts for Bash, Python, PowerShell and OpenWrt routers. The <a href="/download/#agents">Install</a> page has the steps for every platform: the same ones the app prints when you add a monitor, there with your address and key filled in.</p>
+        <p>For many machines, the Bash and OpenWrt agents can register themselves with the registration token (see <a href="#server-env">Keys and tokens</a>). Both arguments are positional, and the second one is your server's <code>agent_api.php</code>:</p>
+        <div class="code">
+          <pre><code>/opt/bk-agent/agent.sh --register YOUR_REGISTRATION_TOKEN https://YOUR-DOMAIN/status/agent_api.php</code></pre>
         </div>
         <p>Without the address the agent registers against its <code>localhost</code> default. It stores the key it receives in <code>agent.cfg</code> next to the script (<code>agent_openwrt.cfg</code> on a router). The Python and PowerShell agents have no register command: they take <code>API_URL</code> and the <code>AGENT_KEY</code> from the monitor's settings in <code>agent.cfg</code>. <a href="/download/#agent-register">More on registration</a>.</p>
-      </section>
+      </Fold>
 
-      <section id="agent-config" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Agent Intervals & Remote Actions</h2>
-        <p>Agents run from cron: every 5 minutes on servers, every minute on OpenWrt routers. For OpenWrt routers, opt-in HMAC-signed Remote Actions can be enabled by setting <code>REMOTE_ACTIONS_ENABLED=1</code> in <code>agent_openwrt.cfg</code> next to the script. Allow the WAN restart in the monitor's settings and the dashboard can also restart a lost WAN by itself while the router runs on its backup.</p>
+      <Fold id="agent-config" title="How often it runs, and remote actions">
+        <p>Agents run from cron: every 5 minutes on servers, every minute on OpenWrt routers. An OpenWrt router can also accept remote actions, which the server signs with HMAC. They are off until you set <code>REMOTE_ACTIONS_ENABLED=1</code> in <code>agent_openwrt.cfg</code> next to the script. Allow the WAN restart in the monitor's settings, and the monitoring can also restart a lost WAN by itself while the router runs on its backup.</p>
         <p>On a Linux server the dashboard can restart the services you name in <code>agent.cfg</code>, and no others. It can also do it by itself when their monitor goes down: choose the service in the monitor's settings.</p>
-        <div class="docs-code-wrapper">
-          <pre tabindex="0"><code>REMOTE_ACTIONS_ENABLED="1"
+        <div class="code">
+          <pre><code>REMOTE_ACTIONS_ENABLED="1"
 ALLOWED_ACTIONS="restart_service"
 RESTART_SERVICES="teamspeak, nginx"</code></pre>
         </div>
-      </section>
+      </Fold>
 
-      <section id="agent-trouble" class="docs-section">
-        <hr class="docs-divider" />
-        <h2>Agent Troubleshooting</h2>
+      <Fold id="agent-trouble" title="A script that went silent">
         <p>If an agent stops reporting telemetry, verify outgoing HTTPS access to port 443, then run it by hand and read its log (it sits next to the script):</p>
-        <div class="docs-code-wrapper">
-          <pre tabindex="0"><code>/opt/bk-agent/agent.sh --verbose
+        <div class="code">
+          <pre><code>/opt/bk-agent/agent.sh --verbose
 tail -n 50 /opt/bk-agent/agent.log</code></pre>
         </div>
-        <p>The <a href="/download/#agent-trouble">download page</a> has the same checks for OpenWrt, Windows and Docker.</p>
-      </section>
-    </div>
+        <p>The <a href="/download/#agent-trouble">Install</a> page has the same checks for OpenWrt, Windows and Docker.</p>
+      </Fold>
+    </DocsPart>
+
+    <DocsFaq lang="en" />
   </div>
-
-  <script>
-    import { addCopyButtons } from '../lib/copy-code';
-
-    const docs = document.querySelector<HTMLElement>('.docs-main-content');
-    if (docs) {
-      const { copy = 'Copy', copied = 'Copied', copyFailed = 'Copy failed' } = docs.dataset;
-      addCopyButtons(docs, '.docs-code-wrapper', { copy, copied, failed: copyFailed });
-    }
-  </script>
 </Layout>
-
-<style>
-  .docs-layout-container {
-    display: grid;
-    grid-template-columns: 260px minmax(0, 1fr);
-    gap: 4rem;
-    padding-top: 4rem;
-    padding-bottom: 6rem;
-  }
-
-  /* Content styles */
-  .docs-main-content {
-    display: flex;
-    flex-direction: column;
-    gap: 4rem;
-  }
-
-  .docs-head h1 {
-    font-size: var(--text-4xl);
-    font-weight: 700;
-  }
-
-  .docs-intro {
-    margin-top: 0.75rem;
-    font-size: var(--text-lg);
-  }
-
-  .docs-section h2 {
-    font-size: 2rem;
-    font-weight: 800;
-    margin-top: 0.5rem;
-    margin-bottom: 1.5rem;
-  }
-
-  .docs-section h3 {
-    font-size: 1.5rem;
-    font-weight: 700;
-    margin-top: 2rem;
-    margin-bottom: 1rem;
-  }
-
-  .docs-section h4 {
-    font-size: 1.15rem;
-    font-weight: 700;
-    margin-top: 1.5rem;
-    margin-bottom: 0.5rem;
-  }
-
-  .docs-section p {
-    font-size: 1rem;
-    margin-bottom: 1.2rem;
-  }
-
-  .docs-section ul {
-    margin-bottom: 1.5rem;
-    padding-left: 1.5rem;
-  }
-
-  .docs-section li {
-    margin-bottom: 0.5rem;
-    color: var(--text-mid);
-  }
-
-  /* A link inside a sentence is underlined, colour alone does not show it. */
-  .docs-section :is(p, li) a {
-    color: var(--brand-500);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-
-  .docs-divider {
-    border: 0;
-    height: 1px;
-    background: var(--border);
-    margin-bottom: 4rem;
-  }
-
-  /* Code wraps. The <pre> scrolls, not the wrapper: the copy button
-     (lib/copy-code.ts) sits in the wrapper and must not scroll away with a
-     long command. Dark in both themes, like every code block. */
-  .docs-code-wrapper {
-    position: relative;
-    background: var(--surface-inset);
-    border: 1px solid var(--border);
-    padding: 1.2rem;
-    border-radius: var(--radius-sm);
-    margin: 1rem 0;
-  }
-
-  /* Room for the copy button; this scoped padding would otherwise beat the
-     layered .has-copy rule in global.css. */
-  .docs-code-wrapper:global(.has-copy) {
-    padding-top: 2.75rem;
-  }
-
-  .docs-code-wrapper pre {
-    overflow-x: auto;
-  }
-
-  .docs-code-wrapper pre:focus-visible {
-    outline: 2px solid var(--brand-500);
-    outline-offset: 2px;
-  }
-
-  .docs-code-wrapper code {
-    color: var(--code-text);
-    font-family: var(--font-mono);
-    font-size: 0.8rem;
-  }
-
-  /* Diagram styles */
-  .architecture-diagram {
-    display: flex;
-    flex-direction: column;
-    gap: 1.5rem;
-    padding: 2rem;
-    align-items: center;
-    background: var(--surface-1);
-    border: 1px solid var(--border);
-    margin: 1.5rem 0;
-  }
-
-  .arch-block {
-    border: 1px solid var(--border);
-    background: var(--surface-2);
-    padding: 1rem 2rem;
-    border-radius: var(--radius-sm);
-    text-align: center;
-    width: 280px;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .arch-block strong {
-    font-size: 0.95rem;
-    color: var(--text-hi);
-  }
-
-  .arch-block span {
-    font-size: 0.8rem;
-    color: var(--text-low);
-  }
-
-  .arch-block.highlight {
-    border-color: var(--brand-500);
-    background: rgba(176,0,32,0.02);
-  }
-
-  .arrow {
-    display: block;
-    margin-top: 1rem;
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    color: var(--brand-500);
-    font-weight: 600;
-  }
-
-  /* Below 992 px DocsNav swaps the sidebar for an "On this page" menu. */
-  @media (max-width: 992px) {
-    .docs-layout-container {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 2rem;
-    }
-  }
-</style>

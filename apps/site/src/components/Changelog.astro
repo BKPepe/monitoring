@@ -1,0 +1,92 @@
+---
+// /changelog/ - what is planned, then the releases as the worker reads them
+// from GitHub. The plans stand first: they are three lines, and #roadmap
+// stays where it is when the releases come in under it.
+import { GITHUB_REPO_URL } from '../config';
+import { dicts, type Lang } from '../i18n';
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const t = dicts[lang].changelog;
+const r = t.releases;
+---
+
+<header class="page-head container">
+  <h1>{t.title}</h1>
+  <p>{t.lead}</p>
+</header>
+
+<section class="part part-dense" id="roadmap" aria-labelledby="roadmap-title">
+  <div class="container part-grid">
+    <h2 id="roadmap-title">{t.plan.title}</h2>
+    <dl class="rows">
+      {
+        t.plan.items.map((item) => (
+          <div>
+            <dt>{item.name}</dt>
+            <dd>{item.text}</dd>
+          </div>
+        ))
+      }
+    </dl>
+  </div>
+</section>
+
+<section class="part part-dense" id="releases" aria-labelledby="releases-title">
+  <div class="container part-grid">
+    <h2 id="releases-title">{r.title}</h2>
+    <div>
+      <div
+        class="releases"
+        id="release-list"
+        data-lang={lang}
+        data-old={r.old}
+        data-none={r.none}
+        data-error={r.error}
+        data-empty={r.empty}
+        data-one={r.one}
+      >
+        <p>{r.waiting}</p>
+      </div>
+      <a class="more" href={`${GITHUB_REPO_URL}/releases`} rel="noopener">{r.all}</a>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { changelogHtml } from '../lib/changelog';
+  import { fetchReleases } from '../lib/github';
+
+  const list = document.getElementById('release-list');
+  if (list) {
+    const { lang, old = '', none = '', error = '', empty = '', one = '' } = list.dataset;
+    // The releases come through the worker (token and cache), never from
+    // api.github.com, so GitHub does not see the visitor.
+    fetchReleases()
+      .catch((e: unknown) => {
+        console.warn('The releases could not be loaded.', e);
+        return null;
+      })
+      .then((answer) => {
+        list.innerHTML = changelogHtml(answer, { old, none, error, empty, one }, lang === 'cs' ? 'cs' : 'en');
+      });
+  }
+</script>
+
+<style>
+  /* The list is written by the script, so it carries no scope attribute. */
+  .releases :global(summary span) {
+    color: var(--text-mid);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .releases > :global(p) {
+    color: var(--text-mid);
+  }
+
+  .releases > :global(.age) {
+    margin-bottom: 1rem;
+  }
+</style>

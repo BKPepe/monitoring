@@ -31,17 +31,31 @@ async function words(env: typeof NOBODY) {
   return { en: JSON.stringify(dicts.en), cs: JSON.stringify(dicts.cs) };
 }
 
+type Page = Parameters<AstroContainer['renderToString']>[0];
+
+async function rendered(page: Page, path: string) {
+  const container = await AstroContainer.create();
+  return container.renderToString(page, {
+    partial: false,
+    request: new Request(`https://monitoring.bloodkings.eu${path}`),
+  });
+}
+
 /** The whole page as a visitor gets it, or null while the site has none. */
 async function privacyPage(env: typeof NOBODY, lang: 'en' | 'cs') {
   fill(env);
   const page = lang === 'en' ? await import('../pages/[privacy].astro') : await import('../pages/cs/[privacy].astro');
   if (page.getStaticPaths().length === 0) return null;
-  const container = await AstroContainer.create();
-  const path = lang === 'en' ? '/privacy/' : '/cs/privacy/';
-  return container.renderToString(page.default, {
-    partial: false,
-    request: new Request(`https://monitoring.bloodkings.eu${path}`),
-  });
+  return rendered(page.default, lang === 'en' ? '/privacy/' : '/cs/privacy/');
+}
+
+/** The documentation, the one page that says where the data go. */
+async function docsPages(env: typeof NOBODY) {
+  fill(env);
+  return {
+    en: await rendered((await import('../pages/docs.astro')).default, '/docs/'),
+    cs: await rendered((await import('../pages/cs/docs.astro')).default, '/cs/docs/'),
+  };
 }
 
 afterEach(() => {
@@ -109,6 +123,15 @@ describe('počítadlo návštěv', () => {
     const counted = await words(COUNTED);
     expect(counted.en).not.toMatch(NOTHING_FROM_OUTSIDE);
     expect(counted.cs).not.toMatch(NOTHING_FROM_OUTSIDE);
+    expect(counted.en).toContain('visit counter of Cloudflare');
+    expect(counted.cs).toContain('počítadlo návštěv od Cloudflare');
+  });
+
+  it('a dokumentace to opravdu ukáže', async () => {
+    const without = await docsPages(OPERATOR);
+    expect(without.en).toMatch(NOTHING_FROM_OUTSIDE);
+    expect(without.cs).toMatch(NOTHING_FROM_OUTSIDE);
+    const counted = await docsPages(COUNTED);
     expect(counted.en).toContain('visit counter of Cloudflare');
     expect(counted.cs).toContain('počítadlo návštěv od Cloudflare');
   });

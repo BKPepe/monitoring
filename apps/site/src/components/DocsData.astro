@@ -1,0 +1,23 @@
+---
+// "Where your data goes", the only place of the site that lists it. Every line
+// is a claim about code: the alert channels and detect_server_location() in
+// functions.php, node_api.php, domains.php, the OpenWrt agent and
+// site-facts.js. Change them together.
+import Fold from './Fold.astro';
+import { dicts, type Lang } from '../i18n';
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const t = dicts[lang].docs.data;
+---
+
+<Fold id="data" title={t.title}>
+  <p>{t.lead}</p>
+  <ul>
+    {t.items.map((item) => <li>{item}</li>)}
+  </ul>
+  <p>{t.router}</p>
+  <p>{t.site}</p>
+</Fold>

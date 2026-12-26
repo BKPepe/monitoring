@@ -1,34 +1,17 @@
 import * as React from 'react';
-import {
-  Activity,
-  Wrench,
-  ChevronDown,
-  Gamepad2,
-  Globe,
-  Headphones,
-  HeartPulse,
-  LineChart,
-  MessageCircle,
-  Mic,
-  Plug,
-  Router,
-  Server,
-} from 'lucide-react';
+import { ChevronDown, Headphones, LineChart, Users } from 'lucide-react';
 import { Link } from 'react-router';
 import { useSession } from '@/api/use-session';
-import { Badge } from '@/components/ui/badge';
-import { IconTile } from '@/components/ui/icon-tile';
 import { KeyValueList, type KeyValueRow } from '@/components/ui/key-value';
-import { Pill } from '@/components/ui/pill';
 import { Sparkline } from '@/components/sparkline';
 import { StatBlock, StatRow } from '@/components/stat-block';
-import { UptimeStrip, type UptimeDay } from './uptime-strip';
+import { UptimeStrip, type RunningState, type UptimeDay } from './uptime-strip';
 import { useLanguage } from '@/context/language-context';
 import { formatNumber } from '@/lib/metric-format';
 import type { SparkSample } from '@/lib/sparkline-segments';
 import { monitorStatusKey, statusLabel, statusMeta, type StatusKey } from '@/lib/status';
 import { cn, formatPercent } from '@/lib/utils';
-import { localStamp } from '@/lib/local-stamp';
+import { lastsText, serverDay, serverStamp, stampText } from '@/lib/public-time';
 import { coverageStart, formatCoverageDay } from '@/lib/window-coverage';
 
 export interface PublicMonitor {
@@ -55,11 +38,15 @@ export interface PublicMonitor {
   maintenanceEnd?: string | null;
   /** true = the agent has been silent past agent_offline_timeout; null = no verdict. */
   agentSilent?: boolean | null;
+  /** How long the present state has lasted, counted by the server. */
+  sinceStatusChangeSeconds?: number | null;
 }
 
 /**
- * One service on the public page: status dot, name, uptime strip, and an
- * expandable detail with the fields that make sense for its type.
+ * One service on the public page: its name, its state right now, the days
+ * behind it and an expandable detail with the fields that make sense for its
+ * type. The state is the only thing in the row with a colour. The strip and
+ * the share are about days that are over, so they stay grey.
  *
  * The per-type fields mirror what the legacy page showed - Minecraft has a
  * version and MOTD, TeamSpeak its server process, the router its model and
@@ -84,6 +71,7 @@ export function PublicMonitorCard({
   windows,
   windowStart90 = null,
   days = 30,
+  now,
   statusOnly = false,
 }: {
   monitor: PublicMonitor;
@@ -96,6 +84,8 @@ export function PublicMonitorCard({
   windowStart90?: string | null;
   /** The period the page shows (the strip and the row's figure). */
   days?: 30 | 90;
+  /** The page's present moment: a time of today is written without its date. */
+  now: number;
   /** A page with detailLevel 'status': no expanding, just state and numbers. */
   statusOnly?: boolean;
 }) {
@@ -115,134 +105,103 @@ export function PublicMonitorCard({
   const pctLabel =
     days === 90 ? t('public.uptime_90d', 'Dostupnost 90 dní') : t('public.stat_uptime', 'Dostupnost 30 dní');
   const samples = React.useMemo(() => responseSamples(uptime ?? []), [uptime]);
+  // What is wrong at this moment, for the strip and for the word in the row.
+  const running: RunningState | null =
+    statusKey === 'down' || statusKey === 'warning' || statusKey === 'maintenance'
+      ? { key: statusKey, since: serverDay(monitor.lastStatusChange) }
+      : null;
+  const lasts =
+    running !== null && monitor.sinceStatusChangeSeconds != null
+      ? lastsText(monitor.sinceStatusChangeSeconds, lang)
+      : null;
+  const maintenanceEnd = serverStamp(monitor.maintenanceEnd);
+  const until = maintenanceEnd ? stampText(maintenanceEnd, now, lang) : monitor.maintenanceEnd;
 
   return (
-    <li className="px-4 py-3.5 sm:px-5" data-status={statusKey}>
-      {/* Hlavicka je DIV, ne button: jmeno je odkaz na plny detail a <a>
-          uvnitr <button> je stejne neplatne HTML jako ty vnorene buttony,
-          ktere odhalil prohlizec u pasu dostupnosti. Rozbaleni ma vlastni
-          tlacitko - sipku. */}
-      {/* One line per service on a desktop - name, day strip, figures - like
-          the NetPulse lists; below lg the strip takes a full second line, so
-          30 or 90 cells never squeeze the name or push the figures off a
-          390 px screen. */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 lg:flex-nowrap lg:gap-x-5">
-        <div className="flex min-w-0 flex-1 items-center gap-3 lg:w-72 lg:flex-none">
-          <IconTile icon={typeIcon(monitor.type)} size="sm" />
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              {/* The detail lives in the app, which needs a login and shows a user only
-                  the monitors assigned to them - an anonymous visitor gets the name alone. */}
-              {signedIn ? (
-                // The name in the text colour, a link by its underline on hover
-                // and the row's chevron: in the accent red every healthy
-                // service read as an error (as in the findings list).
-                <Link
-                  to={`/infrastructure/${monitor.id}`}
-                  className="text-foreground focus-visible:ring-ring min-w-0 truncate rounded-sm text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:outline-none"
-                  title={t('public.open_detail', 'Otevřít detail služby')}
-                >
-                  {monitor.name}
-                </Link>
-              ) : (
-                <span className="min-w-0 truncate text-sm font-medium">{monitor.name}</span>
-              )}
-              {/* The one status vocabulary (C-11) as a word, not a lone dot.
-                  Maintenance is blue like its day cells; "waiting for the
-                  first data" is a dashed grey chip, not the amber of an agent
-                  gone silent - one amber for both read as a problem the
-                  visitor could not name. */}
-              <Pill
-                size="sm"
-                dot
-                tone={meta.variant}
-                data-status={statusKey}
-                className={cn(meta.dashed && 'border-dashed')}
-              >
-                {statusLabel(statusKey, t)}
-              </Pill>
-              {liveBadge(monitor, d, t)}
-            </div>
-            {/* Maintenance is unavailability too - just an announced one. The visitor should see
-                WHY and until when, not only the blue chip. */}
-            {monitor.status === 'maintenance' && (monitor.maintenanceDescription || monitor.maintenanceEnd) && (
-              <p className="text-muted-foreground mt-0.5 flex items-center gap-1.5 text-xs">
-                <Wrench aria-hidden="true" className="text-info size-3 shrink-0" />
-                <span className="min-w-0">
-                  {monitor.maintenanceDescription || t('public.maintenance', 'Údržba')}
-                  {monitor.maintenanceEnd
-                    ? ' ' +
-                      t(
-                        'public.maintenance_until',
-                        { until: localStamp(monitor.maintenanceEnd) },
-                        `(do ${localStamp(monitor.maintenanceEnd)})`
-                      )
-                    : ''}
-                </span>
-              </p>
-            )}
-          </div>
-        </div>
-        {uptime === null || uptime.length > 0 ? (
-          <div className="order-last w-full min-w-0 lg:order-none lg:w-auto lg:flex-1">
-            {uptime === null ? (
-              // The strip's row is held while daily_uptime is on the way: every
-              // card grew by a strip when it answered, and the whole indexed
-              // page jumped under the visitor's eyes (PA-10, layout shift).
-              <div aria-hidden="true" data-strip-pending="">
-                <span className="bg-muted/60 block h-7 rounded-[2px] motion-safe:animate-pulse" />
-                <span className="mt-1 block h-4" />
-              </div>
-            ) : (
-              <UptimeStrip days={uptime} />
-            )}
-          </div>
-        ) : (
-          // No history (a new monitor, or a page without strips): the figures
-          // stay in their column on a desktop.
-          <span aria-hidden="true" className="hidden lg:block lg:flex-1" />
-        )}
-        {/* The daily response as a small glowing curve (the chart look of
-            components/sparkline.tsx); decoration beside the figure, so a
-            phone, where it would squeeze the name, leaves it out. */}
-        <span className="hidden w-24 shrink-0 md:block" aria-hidden="true">
-          {/* Neutral, as in every summary list: the latency's amber read as
-              the amber of a degraded service. The expanded row keeps it. */}
-          <Sparkline points={samples.points} window={samples.window} tone="neutral" unit="ms" />
-        </span>
-        <span className="flex shrink-0 items-center gap-3 text-right">
-          <span
-            className="figure text-muted-foreground hidden w-16 text-xs sm:inline"
-            title={t('public.response', 'Odezva')}
-          >
-            <span className="sr-only">{t('public.response', 'Odezva')}: </span>
-            {monitor.responseMs === null ? '—' : `${formatNumber(monitor.responseMs, lang, 0)} ms`}
-          </span>
-          {/* Colour only below a limit: 99 % already deserves attention, below 95 %
-              is a problem - the thresholds of the legacy uptime-pct classes. */}
-          <span
-            title={pctLabel}
-            className={cn('figure w-16 text-xs font-semibold', pct === null ? 'text-muted-foreground' : pctClass(pct))}
-          >
-            <span className="sr-only">{pctLabel}: </span>
-            {formatPercent(pct, 2, lang)}
-          </span>
-          {!statusOnly && (
-            <button
-              type="button"
-              onClick={() => setOpen((o) => !o)}
-              aria-expanded={open}
-              aria-controls={open ? detailId : undefined}
-              aria-label={t('public.toggle_detail', 'Rozbalit detail')}
-              className="text-muted-foreground hover:text-foreground hover:bg-raised focus-visible:ring-ring grid size-11 shrink-0 place-items-center rounded-md border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none sm:size-7"
+    <li className="px-4 py-4 sm:px-5" data-status={statusKey}>
+      {/* The row is a div, not a button: the name may be a link, and a link in a
+          button is invalid HTML. The arrow is what opens the detail. On a phone
+          the strip takes a line of its own under the name. */}
+      <div className={PUBLIC_ROW}>
+        <div className="min-w-0">
+          {/* The detail lives in the app, which needs a login and shows a user only
+              the monitors assigned to them - an anonymous visitor gets the name alone. */}
+          {signedIn ? (
+            <Link
+              to={`/infrastructure/${monitor.id}`}
+              className="text-foreground focus-visible:ring-ring block w-fit max-w-full truncate rounded-sm text-base leading-6 font-semibold hover:underline focus-visible:ring-2 focus-visible:outline-none"
+              title={t('public.open_detail', 'Otevřít detail služby')}
             >
-              <ChevronDown
-                aria-hidden="true"
-                className={cn('size-4 transition-transform motion-reduce:transition-none', open && 'rotate-180')}
-              />
-            </button>
+              {monitor.name}
+            </Link>
+          ) : (
+            <span className="block truncate text-base leading-6 font-semibold">{monitor.name}</span>
           )}
+          {/* The one status vocabulary (C-11), always as a word, the dot only repeats it. */}
+          <p className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-3 text-sm leading-5">
+            <span
+              data-slot="state"
+              data-tone={meta.variant}
+              className={cn('inline-flex flex-wrap items-center gap-x-1.5', STATE_WORD[meta.variant])}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'size-2 shrink-0 rounded-full',
+                  meta.dashed ? 'border border-dashed border-current' : 'bg-current',
+                  meta.variant === 'up' && 'text-up',
+                  meta.variant === 'down' && 'text-(--fill-down)'
+                )}
+              />
+              {statusLabel(statusKey, t)}
+              {lasts && <span className="font-normal">{lasts}</span>}
+            </span>
+            {statusKey === 'up' && liveCount(monitor, d, t)}
+          </p>
+          {/* Maintenance is unavailability too - just an announced one. The visitor should
+              see WHY and until when. */}
+          {monitor.status === 'maintenance' && (monitor.maintenanceDescription || monitor.maintenanceEnd) && (
+            <p className="text-muted-foreground text-sm">
+              {monitor.maintenanceDescription || t('public.maintenance', 'Údržba')}
+              {until ? ' ' + t('public.maintenance_until', { until }, `(do ${until})`) : ''}
+            </p>
+          )}
+        </div>
+        <div className="max-lg:order-last max-lg:col-span-full min-w-0">
+          {uptime === null ? (
+            // The strip's row is held while daily_uptime is on the way: every
+            // card grew by a strip when it answered, and the whole indexed
+            // page jumped under the visitor's eyes (PA-10, layout shift).
+            <span
+              aria-hidden="true"
+              data-strip-pending=""
+              className="bg-muted/60 block h-7 rounded-[2px] motion-safe:animate-pulse"
+            />
+          ) : (
+            uptime.length > 0 && <UptimeStrip days={uptime} running={running} />
+          )}
+        </div>
+        <span title={pctLabel} className={cn('figure text-right text-sm', pct === null && 'text-muted-foreground')}>
+          <span className="sr-only">{pctLabel}: </span>
+          {formatPercent(pct, 2, lang)}
         </span>
+        {statusOnly ? (
+          <span aria-hidden="true" />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setOpen((o) => !o)}
+            aria-expanded={open}
+            aria-controls={open ? detailId : undefined}
+            aria-label={t('public.toggle_detail', 'Rozbalit detail')}
+            className="text-muted-foreground hover:text-foreground hover:bg-raised focus-visible:ring-ring -mr-2 grid size-11 shrink-0 place-items-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none"
+          >
+            <ChevronDown
+              aria-hidden="true"
+              className={cn('size-5 transition-transform motion-reduce:transition-none', open && 'rotate-180')}
+            />
+          </button>
+        )}
       </div>
 
       {open && !statusOnly && (
@@ -269,7 +228,6 @@ export function PublicMonitorCard({
                     // raw it read "99.983 %" on a Czech page, and a window with
                     // a failure in it could round up to 100.
                     value={windows[key] === null ? null : formatPercent(windows[key], 2, lang)}
-                    tone={windows[key] === null ? null : pctTone(windows[key] as number)}
                   />
                 ))}
               </StatRow>
@@ -331,14 +289,19 @@ export function PublicMonitorCard({
   );
 }
 
-/** The availability colour by the legacy thresholds; healthy stays the foreground. */
-function pctClass(pct: number): string {
-  return pct >= 99 ? '' : pct >= 95 ? 'text-warning' : 'text-down';
-}
+/** The columns every row shares with the line above the list: name, days, share, arrow. */
+export const PUBLIC_ROW =
+  'grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-3 lg:grid-cols-[18rem_minmax(0,1fr)_5rem_2.25rem] lg:gap-x-6';
 
-function pctTone(pct: number): 'warning' | 'down' | null {
-  return pct >= 99 ? null : pct >= 95 ? 'warning' : 'down';
-}
+/** A service that runs has a quiet word and a green dot. Anything else says so in its colour. */
+const STATE_WORD: Record<ReturnType<typeof statusMeta>['variant'], string> = {
+  up: '',
+  down: 'text-down font-semibold',
+  warning: 'text-warning font-semibold',
+  info: 'text-info font-semibold',
+  paused: '',
+  neutral: '',
+};
 
 interface ResponseSamples {
   points: SparkSample[];
@@ -392,34 +355,11 @@ function ResponseCurve({ samples, days }: { samples: ResponseSamples; days: 30 |
       <p className="text-muted-foreground text-2xs">
         {t(
           'public.latency_hint',
-          'Každý bod je denní průměr odezvy; rozsah vpravo je nejlepší–nejhorší den. Mezera = den bez měření.'
+          'Každý bod je denní průměr odezvy, čísla vpravo nahoře jsou nejlepší a nejhorší den. Mezera je den bez měření.'
         )}
       </p>
     </div>
   );
-}
-
-/**
- * Type icon - the legacy page had one per service (font-awesome) and it made
- * the list scannable. Same idea with the app's icon set; unknown types fall
- * back to a generic activity mark rather than nothing, so a new monitor type
- * never renders as a bare dot.
- */
-const TYPE_ICONS: Record<string, typeof Globe> = {
-  web: Globe,
-  minecraft: Gamepad2,
-  teamspeak: Mic,
-  discord: MessageCircle,
-  openwrt: Router,
-  vps: Server,
-  port: Plug,
-  heartbeat: HeartPulse,
-  agent_service: Activity,
-};
-
-/** The icon of a monitor type - also what a category heading on the public page shows. */
-export function typeIcon(type: string): typeof Globe {
-  return TYPE_ICONS[type] ?? Activity;
 }
 
 /**
@@ -428,37 +368,35 @@ export function typeIcon(type: string): typeof Globe {
  * counts it as "unknown state", and a green dot next to that verdict
  * contradicted it. A worse status (down, maintenance) stays - it says more.
  */
-function publicStatusKey(monitor: PublicMonitor): StatusKey {
+export function publicStatusKey(monitor: PublicMonitor): StatusKey {
   const key = monitorStatusKey(monitor);
   return monitor.agentSilent === true && (key === 'up' || key === 'warning') ? 'unknown_stale' : key;
 }
 
-/** The one live number worth showing collapsed - players online, people in voice. */
-function liveBadge(
+/** The one live number worth showing collapsed - players online, people in voice. Only while the service runs. */
+function liveCount(
   monitor: PublicMonitor,
   d: Record<string, any>,
   t: (key: string, params?: Record<string, string | number> | string, fallback?: string) => string
 ): React.ReactNode {
+  const count = (Icon: typeof Users, text: string, title?: string) => (
+    <span className="inline-flex items-center gap-1.5 tabular-nums" title={title}>
+      <Icon aria-hidden="true" className="size-3.5" />
+      {text}
+    </span>
+  );
   if (monitor.type === 'minecraft' && d.players_online != null && d.players_max != null) {
-    return (
-      <Badge variant="info">
-        {d.players_online} / {d.players_max}
-      </Badge>
-    );
+    return count(Users, `${d.players_online} / ${d.players_max}`);
   }
   if (monitor.type === 'discord' && d.presence_count != null) {
-    return (
-      <Badge variant="info">{t('public.discord_online', { n: d.presence_count }, `${d.presence_count} online`)}</Badge>
-    );
+    return count(Users, t('public.discord_online', { n: d.presence_count }, `${d.presence_count} online`));
   }
   // TeamSpeak: connected clients, same headset + "3 / 32" the legacy page had.
   if (monitor.type === 'teamspeak' && d.clients_online != null) {
-    return (
-      <Badge variant="info" title={t('public.ts_clients', 'Připojení klienti')}>
-        <Headphones className="mr-1 size-3" />
-        {d.clients_online}
-        {d.clients_max != null ? ` / ${d.clients_max}` : ''}
-      </Badge>
+    return count(
+      Headphones,
+      `${d.clients_online}${d.clients_max != null ? ` / ${d.clients_max}` : ''}`,
+      t('public.ts_clients', 'Připojení klienti')
     );
   }
   return null;
@@ -552,6 +490,11 @@ function buildRows(
   }
 
   add(t('public.f_last_check', 'Poslední kontrola'), fmtStamp(monitor.lastCheck, lang));
+  // Of that check. The curve above has whole days, and an outage has no response at all.
+  add(
+    t('public.response', 'Odezva'),
+    monitor.responseMs === null ? null : `${formatNumber(monitor.responseMs, lang, 0)} ms`
+  );
   add(t('public.f_last_change', 'Poslední změna stavu'), fmtStamp(monitor.lastStatusChange, lang));
   return rows;
 }

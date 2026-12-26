@@ -43,7 +43,7 @@ function renderCard(uptimePct: number | null, windows: UptimeWindows | null = nu
     <LanguageProvider>
       <MemoryRouter>
         <ul>
-          <PublicMonitorCard monitor={MONITOR} uptime={[]} uptimePct={uptimePct} windows={windows} />
+          <PublicMonitorCard now={0} monitor={MONITOR} uptime={[]} uptimePct={uptimePct} windows={windows} />
         </ul>
       </MemoryRouter>
     </LanguageProvider>

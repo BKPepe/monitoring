@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { PublicStatusPage } from './public-status';
@@ -95,7 +95,8 @@ describe('Veřejná stránka: probíhající incident nahoře', () => {
     );
     const open = await screen.findByText('Web neodpovídá');
     const resolved = await screen.findByText('Starý výpadek');
-    const service = await screen.findByText('Schlehofer.eu');
+    // The verdict names the service too, so the row is looked for in the list.
+    const service = within(await screen.findByRole('region', { name: 'Služby' })).getByText('Schlehofer.eu');
     const before = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     expect(before(open, service)).toBe(true);
     expect(before(service, resolved)).toBe(true);

@@ -20330,6 +20330,35 @@ function bk_public_incident_update(?string $message): ?string {
 }
 
 /**
+ * Whether the app wrote this update by itself: the outage lifecycle, the
+ * archiving of a monitor, or an incident button pressed without a word added.
+ *
+ * Every outage opens an incident and writes into it, so an incident with
+ * updates is not yet one that somebody works on. The public page says so only
+ * for the updates this returns false for.
+ *
+ * The sentences are compared whole. A note that only begins like one of them
+ * ("Postmortem doplněn. Příčinou byl disk.") is somebody's own. Two of them go
+ * on with a reason or a name, and the app writes those without the name in
+ * brackets that every note begins with.
+ */
+function bk_incident_update_automatic(?string $message): bool {
+    $message = trim((string)$message);
+    if (str_starts_with($message, 'Automaticky detekován výpadek.') || str_starts_with($message, 'Incident převzal:')) {
+        return true;
+    }
+    return in_array(trim((string)preg_replace('/^\[[^\]\r\n]{1,100}\]\s*/u', '', $message)), [
+        '',
+        'Monitor je opět dostupný - incident uzavřen automaticky.',
+        'Monitor byl archivován, incident je uzavřen.',
+        'Incident uzavřen ručně.',
+        'Incident uzavřen ručně. Monitor byl v tu chvíli stále nedostupný.',
+        'Postmortem doplněn.',
+        'Postmortem odstraněn.',
+    ], true);
+}
+
+/**
  * Looks up the monitor a chart request means - the exact monitor id first,
  * otherwise a monitor of that asset - among the monitors the viewer may see,
  * and returns the executed statement so the caller keeps its own fetch and

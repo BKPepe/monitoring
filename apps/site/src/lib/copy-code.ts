@@ -1,5 +1,5 @@
 /**
- * Adds a Copy button to every code block under `root` that matches `selector`.
+ * Adds a Copy button to every command (.code) on the page.
  *
  * The buttons are created here rather than written into the markup: copying
  * needs JavaScript anyway, and a button that cannot work should not render.
@@ -13,8 +13,8 @@ export interface CopyLabels {
 
 const RESET_AFTER_MS = 2000;
 
-export function addCopyButtons(root: ParentNode, selector: string, labels: CopyLabels): void {
-  for (const block of root.querySelectorAll<HTMLElement>(selector)) {
+export function addCopyButtons(labels: CopyLabels, root: ParentNode = document): void {
+  for (const block of root.querySelectorAll<HTMLElement>('.code')) {
     const code = block.querySelector('code');
     if (!code || block.querySelector(':scope > .copy-code-btn')) continue;
 
@@ -40,13 +40,6 @@ export function addCopyButtons(root: ParentNode, selector: string, labels: CopyL
       }, RESET_AFTER_MS);
     });
 
-    // The <pre> scrolls sideways on its own (a long command on a phone), and
-    // a keyboard can only scroll what it can focus: without this the hidden
-    // part of a command could be copied but never read (PA-2).
-    const pre = block.matches('pre') ? block : block.querySelector('pre');
-    if (pre && !pre.hasAttribute('tabindex')) pre.tabIndex = 0;
-
-    block.classList.add('has-copy');
     block.append(button);
   }
 }

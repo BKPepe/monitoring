@@ -1,0 +1,46 @@
+---
+// /download/ - the server first, then the script for a machine. The two
+// guides are components of their own, here is the frame around them.
+import AgentSelector from './AgentSelector.astro';
+import InstallServer from './InstallServer.astro';
+import { GITHUB_REPO_URL } from '../config';
+import { dicts, type Lang } from '../i18n';
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const t = dicts[lang].install;
+---
+
+<header class="page-head container">
+  <h1>{t.title}</h1>
+  <p>{t.lead}</p>
+</header>
+
+<section class="part" id="server" aria-labelledby="server-title">
+  <div class="container part-grid">
+    <h2 id="server-title">{t.server.title}</h2>
+    <InstallServer lang={lang} />
+  </div>
+</section>
+
+<section class="part" id="agents" aria-labelledby="agents-title">
+  <div class="container part-grid">
+    <h2 id="agents-title">{t.agents.title}</h2>
+    <AgentSelector lang={lang} />
+  </div>
+</section>
+
+<section class="part part-dense" aria-labelledby="licence-title">
+  <div class="container part-grid">
+    <h2 id="licence-title">{t.licence.title}</h2>
+    <div class="text">
+      <p>
+        {t.licence.text}{' '}
+        <a href={`${GITHUB_REPO_URL}/blob/main/THIRD_PARTY_NOTICES.md`} rel="noopener">{t.licence.notices}</a>
+      </p>
+      <p><a href={GITHUB_REPO_URL} rel="noopener">{t.licence.source}</a></p>
+    </div>
+  </div>
+</section>

@@ -3985,7 +3985,9 @@ if ($action === 'incidents') {
                 $updates[] = [
                     'status' => $u['status'],
                     'message' => $inc_public ? bk_public_incident_update($u['message']) : $u['message'],
+                    'automatic' => bk_incident_update_automatic($u['message']),
                     'at' => date('d.m.Y H:i:s', strtotime($u['created_at'])),
+                    'atIso' => bk_iso_time((string)$u['created_at']),
                 ];
             }
 
@@ -3997,9 +3999,14 @@ if ($action === 'incidents') {
                 'monitorId' => $r['monitor_id'] !== null ? (int)$r['monitor_id'] : null,
                 'acknowledgedBy' => $inc_public ? null : $r['acknowledged_by'],
                 'acknowledgedAt' => $r['acknowledged_at'] ? date('d.m.Y H:i:s', strtotime($r['acknowledged_at'])) : null,
+                'acknowledgedAtIso' => bk_iso_time($r['acknowledged_at'] === null ? null : (string)$r['acknowledged_at']),
                 'postmortem' => $r['postmortem'],
+                // The page counts "how long ago" from these, in the visitor's
+                // own zone. The local wall time beside them has no zone.
                 'createdAt' => date('d.m.Y H:i:s', $start_ts),
+                'createdAtIso' => bk_iso_time((string)$r['created_at']),
                 'resolvedAt' => $r['resolved_at'] ? date('d.m.Y H:i:s', $end_ts) : null,
+                'resolvedAtIso' => bk_iso_time($r['resolved_at'] === null ? null : (string)$r['resolved_at']),
                 'durationSecs' => max(0, $end_ts - $start_ts),
                 'updates' => $updates,
             ];

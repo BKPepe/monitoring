@@ -46,9 +46,8 @@ VPS agents, and a Prometheus exporter. Installation guide in
 **Install on your own hosting:** PHP 8.2+, MySQL/MariaDB and a cron job every
 minute. The step-by-step guide is at
 [monitoring.bloodkings.eu/download/#server](https://monitoring.bloodkings.eu/download/#server)
-(the same guide as the site's docs Quick Start: one component,
-`apps/site/src/components/InstallServer.astro`, with its words in
-`apps/site/src/i18n`). Each release attaches
+(one component, `apps/site/src/components/InstallServer.astro`, with its words
+in `apps/site/src/i18n`). Each release attaches
 `bloodkings-monitoring.zip` (`status/` with the agents + the built `app/`, no
 `config.php`) and `SHA256SUMS`; the newest one is always at
 `https://github.com/BKPepe/monitoring/releases/latest/download/bloodkings-monitoring.zip`.
@@ -89,18 +88,14 @@ Run both projects at once, or separately:
 
 The worker (`apps/worker`) serves the landing page's data and caches what it
 asks GitHub and the status API, to stay under their rate limits. When GitHub
-refuses, the releases, the version and the contributors come from the last good
-answer (up to a week old) with an `X-Read-At` header. The Worker asks GitHub
-without an account until you set `npx wrangler secret put GITHUB_TOKEN`, a token
-without any permissions is enough:
+refuses, the releases and the version come from the last good answer (up to a
+week old) with an `X-Read-At` header. The Worker asks GitHub without an account
+until you set `npx wrangler secret put GITHUB_TOKEN`, a token without any
+permissions is enough:
 
-*   `GET /api/stats` — Aggregated repo stats (stars, forks, contributors, issues); cached 1 hour.
 *   `GET /api/versions` — Latest release of the monitoring server (`monitoring: null` before the first release).
-*   `GET /api/agents` — Agent versions read from the published scripts (null + 503 when unreadable); cached 1 hour.
-*   `GET /api/changelog` — Version history formatted for a timeline; cached 30 minutes.
-*   `GET /api/contributors` — The contributor list for the About page; cached 1 hour.
-*   `GET /api/status` — The status API's public summary (status, nodes, latency); cached 5 minutes.
-*   `GET /api/test?url=<url>` — One HTTP GET to the given address from Cloudflare's edge: status code, response time and redirect target (used by the Playground).
+*   `GET /api/agents` — Agent versions read from the published scripts (null + 503 when unreadable), cached 1 hour.
+*   `GET /api/changelog` — Version history formatted for a timeline, cached 30 minutes.
 *   `GET /api/watchdog` — The external watchdog's verdict on the status API now, and whether its alert channel is set; `POST /api/watchdog/test` sends a test alert (needs `WATCHDOG_TEST_TOKEN`).
 
 Every 5 minutes (a cron trigger in `wrangler.jsonc`) the watchdog checks the
@@ -194,9 +189,9 @@ psalm --taint-analysis --no-cache
 ```
 
 ## 📈 Design goals
-*   **Performance:** 100/100 on Lighthouse metrics via static Astro compilation with no heavy client-side JS framework, responsive from 360px to 4K.
-*   **Premium design:** minimal, dark-mode-first, red used only as an accent, smooth Vercel-style animations.
-*   **Interactive elements:** a dashboard widget fed by live data from the status API (with an honest error state when the API is unreachable), an interactive SVG agent map, and a playground that runs one real HTTP check from Cloudflare's edge and shows only what it measured (status, time, redirect target).
+*   **Performance:** 100/100 on Lighthouse metrics via static Astro compilation with no heavy client-side JS framework, responsive from 320px to 4K.
+*   **Short pages:** one name and one sentence per line, the rest waits behind closed lines. The status page opens with what is happening now, and only what is still going on has a colour.
+*   **Nothing made up:** what nobody measured is a dash, and the pictures of the app say that their data are examples.
 
 ## License
 

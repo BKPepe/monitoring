@@ -6,10 +6,10 @@ import { LanguageProvider } from '@/context/language-context';
 import { PublicMonitorCard, type PublicMonitor } from './monitor-card';
 
 /**
- * W2-5 / C-11 on the public card: the status dot speaks the shared status
+ * W2-5 / C-11 on the public row: the state speaks the shared status
  * vocabulary - maintenance blue, "waiting for the first data" a dashed ring
- * rather than the amber of an agent gone silent. The state is a word in a
- * chip, the colour only repeats it.
+ * rather than the amber of an agent gone silent. The state is a word with a
+ * dot beside it, the colour only repeats it.
  */
 const base: PublicMonitor = {
   id: 2,
@@ -38,7 +38,7 @@ function renderCard(monitor: Partial<PublicMonitor>) {
     <LanguageProvider>
       <MemoryRouter>
         <ul>
-          <PublicMonitorCard monitor={{ ...base, ...monitor }} uptime={[]} uptimePct={100} windows={null} />
+          <PublicMonitorCard now={0} monitor={{ ...base, ...monitor }} uptime={[]} uptimePct={100} windows={null} />
         </ul>
       </MemoryRouter>
     </LanguageProvider>
@@ -50,43 +50,73 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** The state chip of the row: the word, its tone and its outline. */
-function statePill(word: string): HTMLElement {
-  const pill = screen.getByText(word, { selector: '[data-slot="pill"]' });
-  return pill;
+/** The state of the row: the word with its tone, the dot beside it. */
+function rowState(word: string): { word: HTMLElement; dot: HTMLElement } {
+  const el = screen.getByText(word, { selector: '[data-slot="state"]' });
+  return { word: el, dot: el.querySelector('span') as HTMLElement };
 }
 
-describe('Veřejná karta: štítek stavu mluví sdíleným slovníkem (PUB-11)', () => {
-  it('údržba modře jedním štítkem, výpadek červeně', () => {
+describe('Veřejný řádek: stav mluví sdíleným slovníkem (PUB-11)', () => {
+  it('údržba modře a jednou, výpadek červeně', () => {
     renderCard({ status: 'maintenance', statusKey: 'maintenance' });
-    expect(statePill('Údržba').getAttribute('data-tone')).toBe('info');
-    expect(statePill('Údržba').className).toContain('text-info');
-    // One fact once: no second maintenance badge beside the chip.
+    expect(rowState('Údržba').word.getAttribute('data-tone')).toBe('info');
+    expect(rowState('Údržba').word.className).toContain('text-info');
+    // One fact once: no second word about the maintenance beside the state.
     expect(screen.getAllByText('Údržba')).toHaveLength(1);
     cleanup();
 
     renderCard({ status: 'down', statusKey: 'down' });
-    expect(statePill('Výpadek').getAttribute('data-tone')).toBe('down');
-    expect(statePill('Výpadek').className).toContain('bg-down');
+    expect(rowState('Výpadek').word.getAttribute('data-tone')).toBe('down');
+    expect(rowState('Výpadek').word.className).toContain('text-down');
   });
 
-  it('první data čekají: šedý přerušovaný štítek, žádná žlutá', () => {
+  it('co běží, má tiché slovo a jen zelenou tečku', () => {
+    renderCard({ status: 'up', statusKey: 'up' });
+    expect(rowState('Online').word.className).not.toMatch(/text-up|font-semibold/);
+    expect(rowState('Online').dot.className).toContain('text-up');
+  });
+
+  it('první data čekají: šedá přerušovaná tečka, žádná žlutá', () => {
     renderCard({ status: 'unknown', lastCheck: null, statusKey: 'unknown_new' });
-    const waiting = statePill('Čeká na první data');
-    expect(waiting.className).toContain('border-dashed');
-    expect(waiting.getAttribute('data-tone')).toBe('neutral');
-    expect(waiting.className).not.toContain('bg-warning');
+    const waiting = rowState('Čeká na první data');
+    expect(waiting.dot.className).toContain('border-dashed');
+    expect(waiting.word.getAttribute('data-tone')).toBe('neutral');
+    expect(waiting.word.className).not.toContain('text-warning');
   });
 
   it('agent mlčí: žlutě, i když poslední hlášení bylo „online“; starší server bez klíče se dopočítá', () => {
     renderCard({ status: 'up', statusKey: 'up', agentSilent: true });
-    expect(statePill('Agent mlčí').getAttribute('data-tone')).toBe('warning');
+    expect(rowState('Agent mlčí').word.getAttribute('data-tone')).toBe('warning');
     expect(screen.queryByText('Online')).toBeNull();
     cleanup();
 
     // No statusKey (older server) and never checked: waiting, not silent.
     renderCard({ status: 'unknown', lastCheck: null });
-    expect(statePill('Čeká na první data')).toBeTruthy();
+    expect(rowState('Čeká na první data').word).toBeTruthy();
+  });
+
+  it('jak dlouho to trvá, říká jen u toho, co není v pořádku', () => {
+    renderCard({ status: 'down', statusKey: 'down', sinceStatusChangeSeconds: 8400 });
+    expect(rowState('Výpadek').word.textContent).toBe('Výpadek2 hodiny 20 minut');
+    cleanup();
+    renderCard({ status: 'up', statusKey: 'up', sinceStatusChangeSeconds: 8400 });
+    expect(rowState('Online').word.textContent).toBe('Online');
+  });
+});
+
+describe('PublicMonitorCard: odezva poslední kontroly', () => {
+  it('je v detailu, a co nemá žádnou, nemá ani řádek', () => {
+    renderCard({ responseMs: 1240 });
+    expect(screen.queryByText('Odezva')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Rozbalit detail' }));
+    expect(screen.getByText('Odezva').parentElement?.textContent).toMatch(/^Odezva1\s240 ms$/);
+    cleanup();
+
+    // The server sends none for a service that is down.
+    renderCard({ status: 'down', statusKey: 'down', responseMs: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Rozbalit detail' }));
+    expect(screen.getByText('Poslední kontrola')).toBeTruthy();
+    expect(screen.queryByText('Odezva')).toBeNull();
   });
 });
 

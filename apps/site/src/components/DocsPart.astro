@@ -1,0 +1,14 @@
+---
+// One area of the documentation: its name and its topics as closed lines.
+interface Props {
+  title: string;
+}
+const { title } = Astro.props;
+---
+
+<section class="part part-dense">
+  <div class="container part-grid">
+    <h2>{title}</h2>
+    <div><slot /></div>
+  </div>
+</section>

@@ -58,7 +58,13 @@ const event = (
   };
 };
 
-const incident = (id: number, title: string, status: string, monitorId: number | null) => ({
+const incident = (
+  id: number,
+  title: string,
+  status: string,
+  monitorId: number | null,
+  extra: Record<string, unknown> = {}
+) => ({
   id,
   title,
   status,
@@ -67,9 +73,15 @@ const incident = (id: number, title: string, status: string, monitorId: number |
   createdAt: '23.09.2026 09:00:12',
   resolvedAt: status === 'resolved' ? '23.09.2026 09:30:00' : null,
   durationSecs: status === 'resolved' ? 1800 : null,
-  updates: [],
+  // What the lifecycle writes into every incident it opens.
+  updates: [update('Automaticky detekován výpadek.', { automatic: true })],
   postmortem: null,
+  ...extra,
 });
+
+function update(message: string, extra: { automatic?: boolean; status?: string; at?: string } = {}) {
+  return { status: 'investigating', message, automatic: false, at: '23.09.2026 09:20:00', ...extra };
+}
 
 function answering(
   monitors: unknown[],
@@ -141,39 +153,74 @@ function renderPage(stub: ReturnType<typeof answering>, path = '/public') {
 const before = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
 describe('Veřejná stránka: každý fakt jednou (W2-5)', () => {
-  it('jediná služba mimo provoz je v nadpisu jménem; „řešíme“ jen s otevřeným incidentem', async () => {
+  describe('„řešíme“ jen když incident někdo převzal nebo k němu něco napsal', () => {
+    const taken = { acknowledgedAt: '23.09.2026 09:15:00' };
+    /** E-shop is down, Wiki too when an incident of its own is given. */
+    const show = async (incidents: unknown[], headline: string) => {
+      const wiki = (incidents as { monitorId: number }[]).some((i) => i.monitorId === 2) ? 'down' : 'up';
+      renderPage(answering([monitor(1, 'E-shop', 'down'), monitor(2, 'Wiki', wiki)], { incidents }));
+      expect(await screen.findByText(headline)).toBeTruthy();
+      // The list comes with the incidents, so from here on both are on the page.
+      await screen.findByRole('region', { name: 'Služby' });
+    };
+
+    it('výpadek si incident otevře sám, to ještě nikdo nic neřeší', async () => {
+      await show([incident(3, 'Výpadek: E-shop', 'investigating', 1)], 'E-shop mimo provoz');
+      expect(screen.queryByText(/řešíme/i)).toBeNull();
+      expect(screen.queryByText(/Automaticky detekován/)).toBeNull();
+    });
+
+    it('převzatý incident: v nadpisu i odkdy', async () => {
+      await show([incident(3, 'Výpadek: E-shop', 'investigating', 1, taken)], 'E-shop mimo provoz – řešíme');
+      expect(screen.getByText('Řešíme to od 23. 9. 9:15.')).toBeTruthy();
+    });
+
+    it('napsaná zpráva: v nadpisu i její text', async () => {
+      const written = { updates: [update('Vyměňujeme disk.', { status: 'identified' })] };
+      await show([incident(3, 'Výpadek: E-shop', 'identified', 1, written)], 'E-shop mimo provoz – řešíme');
+      expect(screen.getByText('Příčina nalezena:').parentElement?.textContent).toContain('Vyměňujeme disk.');
+    });
+
+    it('server neřekl, kdo zprávu napsal: stránka z ní nic neslibuje', async () => {
+      const unknown = { updates: [{ status: 'investigating', message: 'Neznámý původ', at: '23.09.2026 09:20:00' }] };
+      await show([incident(3, 'Výpadek: E-shop', 'investigating', 1, unknown)], 'E-shop mimo provoz');
+      expect(screen.queryByText(/Neznámý původ/)).toBeNull();
+    });
+
+    it('dvě služby mimo provoz: slib platí, až když někdo převzal obě', async () => {
+      const both = (wiki = {}) => [
+        incident(4, 'Výpadek: Wiki', 'investigating', 2, wiki),
+        incident(3, 'Výpadek: E-shop', 'open', 1, taken),
+      ];
+      await show(both(), '2 služby mimo provoz');
+      cleanup();
+      clock += 60 * 60_000;
+      await show(both(taken), '2 služby mimo provoz – řešíme');
+    });
+  });
+
+  it('poslední zpráva je celá, starší až po rozkliknutí, automatické věty nikde', async () => {
     renderPage(
       answering([monitor(1, 'E-shop', 'down'), monitor(2, 'Wiki', 'up')], {
-        incidents: [incident(3, 'Výpadek: E-shop', 'investigating', 1)],
+        incidents: [
+          incident(3, 'Výpadek: E-shop', 'monitoring', 1, {
+            updates: [
+              update('Automaticky detekován výpadek.', { automatic: true }),
+              update('Hledáme příčinu.', { at: '23.09.2026 09:10:00' }),
+              update('Incident převzat.', { automatic: true }),
+              update('Disk je vyměněný.', { status: 'monitoring', at: '23.09.2026 10:40:00' }),
+            ],
+          }),
+        ],
       })
     );
-    expect(await screen.findByText('E-shop mimo provoz - řešíme')).toBeTruthy();
-    cleanup();
-    clock += 60 * 60_000;
-
-    renderPage(answering([monitor(1, 'E-shop', 'down'), monitor(2, 'Wiki', 'up')]));
-    expect(await screen.findByText('E-shop mimo provoz')).toBeTruthy();
-    expect(screen.queryByText(/řešíme/)).toBeNull();
-    cleanup();
-    clock += 60 * 60_000;
-
-    // Two services down, an incident for only one of them: counted, no promise.
-    renderPage(
-      answering([monitor(1, 'E-shop', 'down'), monitor(2, 'Wiki', 'down')], {
-        incidents: [incident(3, 'Výpadek: E-shop', 'investigating', 1)],
-      })
-    );
-    expect(await screen.findByText('2 služby mimo provoz')).toBeTruthy();
-    cleanup();
-    clock += 60 * 60_000;
-
-    // A second incident covers Wiki too: now every down service is handled.
-    renderPage(
-      answering([monitor(1, 'E-shop', 'down'), monitor(2, 'Wiki', 'down')], {
-        incidents: [incident(4, 'Výpadek: Wiki', 'investigating', 2), incident(3, 'Výpadek: E-shop', 'open', 1)],
-      })
-    );
-    expect(await screen.findByText('2 služby mimo provoz - řešíme')).toBeTruthy();
+    const last = await screen.findByText('Sledujeme:');
+    expect(last.parentElement?.textContent).toBe('Sledujeme: Disk je vyměněný. 23. 9. 10:40');
+    expect(last.closest('details')).toBeNull();
+    const earlier = screen.getByText('Předchozí zprávy (1)').closest('details') as HTMLDetailsElement;
+    expect(earlier.open).toBe(false);
+    expect(within(earlier).getByText('Vyšetřuje se:').parentElement?.textContent).toContain('Hledáme příčinu.');
+    expect(screen.queryByText(/Automaticky detekován|Incident převzat/)).toBeNull();
   });
 
   it('otevřený incident starší než deset vyřešených zůstane nad službami (PUB-04)', async () => {
@@ -184,6 +231,7 @@ describe('Veřejná stránka: každý fakt jednou (W2-5)', () => {
         incidents: [...resolved, incident(1, 'Dlouhý výpadek E-shopu', 'investigating', 1)],
       })
     );
+    // A title somebody gave the incident is shown beside the service's name.
     const open = await screen.findByText('Dlouhý výpadek E-shopu');
     const service = await screen.findByText('E-shop', { selector: 'span' });
     expect(before(open, service)).toBe(true);
@@ -191,6 +239,30 @@ describe('Veřejná stránka: každý fakt jednou (W2-5)', () => {
     expect(screen.getByText('Vyřešený 20')).toBeTruthy();
     expect(screen.getByText('Vyřešený 11')).toBeTruthy();
     expect(screen.queryByText('Vyřešený 10')).toBeNull();
+  });
+
+  it('co někdo napsal, je nahoře vždycky; vynechají se jen služby, ke kterým nikdo nic nenapsal', async () => {
+    const services = Array.from({ length: 8 }, (_, i) => monitor(i + 1, `Služba ${i + 1}`, 'down'));
+    const automatic = services.slice(0, 7).map((m) => incident(m.id, `Výpadek: ${m.name}`, 'investigating', m.id));
+    renderPage(
+      answering(services, {
+        incidents: [
+          ...automatic,
+          incident(8, 'Výpadek: Služba 8', 'identified', 8, { updates: [update('Tady měníme disk.')] }),
+          incident(9, 'Výpadek sítě u poskytovatele', 'investigating', null, {
+            updates: [update('Poskytovatel na tom pracuje.')],
+          }),
+        ],
+      })
+    );
+    expect(await screen.findByText('8 služeb mimo provoz')).toBeTruthy();
+    const rest = await screen.findByText('Další v seznamu níže: 3.');
+    const rows = [...(rest.previousElementSibling as HTMLElement).children].map((li) => li.textContent ?? '');
+    // Eight services and the announcement for everybody, which explains them.
+    expect(rows).toHaveLength(6);
+    expect(rows[0]).toMatch(/^Výpadek sítě u poskytovatele.*Poskytovatel na tom pracuje\./);
+    expect(rows.slice(1, 5).map((row) => row.slice(0, 8))).toEqual(['Služba 1', 'Služba 2', 'Služba 3', 'Služba 4']);
+    expect(rows[5]).toMatch(/^Služba 8.*Tady měníme disk\./);
   });
 
   it('kontroly běžícího výpadku, za který mluví otevřený incident, se neopakují; skončený výpadek zůstává', async () => {
@@ -212,9 +284,62 @@ describe('Veřejná stránka: každý fakt jednou (W2-5)', () => {
     await waitFor(() => expect(within(card).getByText(/^Pomalá odezva/)).toBeTruthy());
     expect(within(card).queryByText(/^Běžící výpadek/)).toBeNull();
     expect(within(card).getByText(/^Ranní výpadek/)).toBeTruthy();
-    // The pinned incident says "Probíhá"; the event list does not say it again.
-    expect(within(card).queryByText('Probíhá')).toBeNull();
-    expect(screen.getAllByText('Probíhá')).toHaveLength(1);
+    // The line under the verdict says since when, the event list does not say it again.
+    const now = screen.getByText(/, od 23\. 9\. 9:00$/).closest('li') as HTMLElement;
+    expect(now.textContent).toMatch(/^E-shopVýpadek/);
+    expect(screen.queryByText('Probíhá')).toBeNull();
+  });
+
+  it('co skončilo, je v zavřeném řádku podle konce, bez barvy a s tím, jak je to dávno', async () => {
+    const DAY = 24 * 60 * 60_000;
+    const ended = (id: number, title: string, daysAgo: number, extra = {}) =>
+      incident(id, title, 'resolved', 1, {
+        resolvedAtIso: new Date(clock - daysAgo * DAY).toISOString(),
+        durationSecs: 1800,
+        ...extra,
+      });
+    renderPage(
+      answering([monitor(1, 'E-shop', 'up')], {
+        // Ids DESC as the API sends them, not the order in which they ended.
+        incidents: [
+          ended(9, 'Výpadek: E-shop', 5),
+          ended(8, 'Stěhování serveru', 1, { postmortem: 'Trvalo déle, než jsme čekali.' }),
+        ],
+      })
+    );
+    expect(await screen.findByText('Všechny systémy jsou online')).toBeTruthy();
+    const past = await screen.findByRole('region', { name: 'Dřívější výpadky' });
+    const line = past.querySelector('summary') as HTMLElement;
+    expect((past.querySelector('details') as HTMLDetailsElement).open).toBe(false);
+    expect(line.textContent).toBe('Dřívější výpadkyposlední skončil včera');
+    const rows = [...past.querySelectorAll('li')].map((li) => li.textContent ?? '');
+    expect(rows[0]).toMatch(/^Stěhování serveru.*trval 30 min.*včera/);
+    expect(rows[0]).toContain('Trvalo déle, než jsme čekali.');
+    // "Výpadek:" is what the heading says already.
+    expect(rows[1]).toMatch(/^E-shop.*před 5 dny/);
+    // Everything inside takes its colours from .public-past, which has none.
+    expect(past.querySelector('.public-past ul')).not.toBeNull();
+    expect(past.querySelector('.text-down, .text-up, .bg-down, .bg-up')).toBeNull();
+  });
+
+  it('údržba je pod nadpisem oknem od kdy do kdy, jak byla ohlášená', async () => {
+    renderPage(
+      answering([
+        {
+          ...monitor(1, 'E-shop', 'maintenance'),
+          maintenance: true,
+          maintenanceStart: '2026-09-28T10:00:00',
+          maintenanceEnd: '2026-09-28T12:00:00',
+          maintenanceDescription: 'Přecházíme na nový disk.',
+          // The check noticed it a few minutes after the start.
+          lastStatusChange: '2026-09-28T10:04:00',
+          sinceStatusChangeSeconds: 600,
+        },
+        monitor(2, 'Wiki', 'up'),
+      ])
+    );
+    expect(await screen.findByText('1 služba v plánované údržbě')).toBeTruthy();
+    expect(await screen.findByText('28. 9. 10:00 – 12:00, Přecházíme na nový disk.')).toBeTruthy();
   });
 
   it('opakování se složí do řádku s počtem a druhem; dva výpadky tři dny od sebe zůstanou dva (PUB-08, V-01)', async () => {
@@ -328,9 +453,10 @@ describe('Veřejná stránka: každý fakt jednou (W2-5)', () => {
     const stub = answering([monitor(1, 'E-shop', 'up')]);
     renderPage(stub);
 
-    // One legend for every strip, naming the cells a green/red strip cannot.
+    // One legend for every strip. It names only the kinds of days that are on the page.
     expect(await screen.findByText('Měřeno jen zčásti')).toBeTruthy();
-    expect(screen.getAllByText('Bez měření')).toHaveLength(1);
+    expect(screen.getAllByText(/^Sloupek je jeden den/)).toHaveLength(1);
+    expect(screen.queryByText('Bez měření')).toBeNull();
 
     await waitFor(() => expect(stub.urls.some((u) => u.includes('action=daily_uptime'))).toBe(true));
     expect(stub.urls.find((u) => u.includes('action=daily_uptime'))).toContain('lang=cs');

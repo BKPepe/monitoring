@@ -28,8 +28,8 @@ function headsOf(dir: string): Head[] {
 }
 
 const heads: Head[] = [
-  { page: 'index.astro', title: dicts.en.home.title, description: dicts.en.home.description },
-  { page: 'cs/index.astro', title: dicts.cs.home.title, description: dicts.cs.home.description },
+  { page: 'index.astro', title: dicts.en.front.title, description: dicts.en.front.description },
+  { page: 'cs/index.astro', title: dicts.cs.front.title, description: dicts.cs.front.description },
   ...headsOf(''),
   ...headsOf('cs/'),
 ];
@@ -43,7 +43,14 @@ describe('titulky a popisy pro vyhledávače', () => {
         .map((h) => h.page)
         .sort()
     );
-    expect(heads.length).toBeGreaterThan(14);
+    // A page that comes or goes needs a look at the menu and public/_redirects.
+    const names = ['404', '[privacy]', 'changelog', 'docs', 'download', 'features', 'index'];
+    expect(
+      heads
+        .map((h) => h.page)
+        .filter((page) => !page.startsWith('cs/'))
+        .sort()
+    ).toEqual(names.map((name) => `${name}.astro`));
   });
 
   it('titulek se vejde a končí jménem projektu', () => {

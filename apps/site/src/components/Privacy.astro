@@ -19,7 +19,7 @@ const TEXT = {
     title: 'Privacy',
     lead: 'What monitoring.bloodkings.eu knows about you. The monitoring you install has a privacy page of its own, and whoever runs it answers for it.',
     who: 'Who answers for the data',
-    whoText: 'Write here to learn what this site has on you, or to have it corrected or deleted.',
+    whoText: 'Write here to learn what this site knows about you, or to have it corrected or deleted.',
     operator: 'Operator',
     contact: 'Contact',
     visit: 'When you read the site',
@@ -28,11 +28,9 @@ const TEXT = {
       'The site runs at Cloudflare, which sees your IP address on every visit. Without it the page could not reach you. Cloudflare also protects the site from attacks and may set a technical cookie for that, for example when it checks that you are not a robot. We do not store the addresses of visitors.',
       'Cloudflare is a company in the United States. The legal ground is our legitimate interest in a site that works and stays safe.',
     ],
-    live: 'Live numbers and the test request',
-    liveText: [
-      'The live numbers come from our own API, which also runs at Cloudflare. It writes down nothing about visitors.',
-      'When you send a test request, the API loads the address you entered once and shows the result to you alone. It stores neither the address nor the result. It holds your IP address in memory for a while, so that one place cannot send too many requests a minute.',
-    ],
+    live: 'Versions and the list of changes',
+    liveText:
+      'The versions and the list of changes come from our own API, which also runs at Cloudflare. It writes down nothing about visitors.',
     counter: 'Counting visits',
     counterText: [
       'Cloudflare Web Analytics counts the visits, so that we know what people read and whether the pages load fast. It gets the address of the page, where you came from, your country, the kind of device, the browser, the system and how the page loaded.',
@@ -66,11 +64,9 @@ const TEXT = {
       'Web běží u Cloudflare, který při každém načtení vidí vaši IP adresu. Bez ní by vám stránku neměl kam poslat. Zároveň web chrání před útoky a může k tomu uložit technickou cookie, třeba když ověřuje, že nejste robot. My adresy návštěvníků neukládáme.',
       'Cloudflare je firma z USA. Právní důvod je náš oprávněný zájem na tom, aby web fungoval a byl v bezpečí.',
     ],
-    live: 'Živá čísla a zkušební požadavek',
-    liveText: [
-      'Živá čísla posílá naše vlastní API, které běží také u Cloudflare. O návštěvnících si nic nezapisuje.',
-      'Když pošlete zkušební požadavek, API jednou načte adresu, kterou jste zadali, a výsledek ukáže jen vám. Adresu ani výsledek neuloží. Vaši IP adresu drží chvíli v paměti, aby z jednoho místa nešlo poslat příliš mnoho požadavků za minutu.',
-    ],
+    live: 'Čísla verzí a seznam změn',
+    liveText:
+      'Čísla verzí a seznam změn posílá naše vlastní API, které běží také u Cloudflare. O návštěvnících si nic nezapisuje.',
     counter: 'Počítání návštěv',
     counterText: [
       'Návštěvy počítá Cloudflare Web Analytics, abychom věděli, co lidé čtou a jestli se stránky načítají rychle. Dostane adresu stránky, odkud jste přišli, zemi, druh zařízení, prohlížeč, systém a údaje o tom, jak se stránka načetla.',
@@ -96,99 +92,97 @@ const t = TEXT[lang];
 const mail = !/^https?:\/\//i.test(OPERATOR.contact);
 ---
 
-<article class="container privacy">
-  <header>
-    <h1>{t.title}</h1>
-    <p class="lead">{t.lead}</p>
-  </header>
+<header class="page-head container">
+  <h1>{t.title}</h1>
+  <p>{t.lead}</p>
+</header>
 
-  <section>
-    <h2>{t.who}</h2>
-    <dl>
-      <div>
-        <dt>{t.operator}</dt>
-        <dd>{OPERATOR.name}</dd>
-      </div>
-      <div>
-        <dt>{t.contact}</dt>
-        <dd>
-          {/* Cloudflare hides addresses from the HTML and brings them back with a script. This one has to be readable without it. */}
-          <Fragment set:html="<!--email_off-->" />
-          <a href={mail ? `mailto:${OPERATOR.contact}` : OPERATOR.contact}>{OPERATOR.contact}</a>
-          <Fragment set:html="<!--/email_off-->" />
-        </dd>
-      </div>
-    </dl>
-    <p>{t.whoText}</p>
-  </section>
+<section class="part part-dense" aria-labelledby="who">
+  <div class="container part-grid">
+    <h2 id="who">{t.who}</h2>
+    <div class="text">
+      <dl>
+        <div>
+          <dt>{t.operator}</dt>
+          <dd>{OPERATOR.name}</dd>
+        </div>
+        <div>
+          <dt>{t.contact}</dt>
+          <dd>
+            {/* Cloudflare hides addresses from the HTML and brings them back with a script. This one has to be readable without it. */}
+            <Fragment set:html="<!--email_off-->" />
+            <a href={mail ? `mailto:${OPERATOR.contact}` : OPERATOR.contact}>{OPERATOR.contact}</a>
+            <Fragment set:html="<!--/email_off-->" />
+          </dd>
+        </div>
+      </dl>
+      <p>{t.whoText}</p>
+    </div>
+  </div>
+</section>
 
-  <section>
-    <h2>{t.visit}</h2>
-    {t.visitText.map((text) => <p>{text}</p>)}
-    <p><a class="line" href="https://www.cloudflare.com/privacypolicy/" rel="noopener">{t.cloudflareLink}</a></p>
-  </section>
+<section class="part part-dense" aria-labelledby="visit">
+  <div class="container part-grid">
+    <h2 id="visit">{t.visit}</h2>
+    <div class="text">
+      {t.visitText.map((text) => <p>{text}</p>)}
+      <a class="more" href="https://www.cloudflare.com/privacypolicy/" rel="noopener">{t.cloudflareLink}</a>
+    </div>
+  </div>
+</section>
 
-  <section>
-    <h2>{t.live}</h2>
-    {t.liveText.map((text) => <p>{text}</p>)}
-  </section>
+<section class="part part-dense" aria-labelledby="live">
+  <div class="container part-grid">
+    <h2 id="live">{t.live}</h2>
+    <div class="text">
+      <p>{t.liveText}</p>
+    </div>
+  </div>
+</section>
 
-  {
-    ANALYTICS_TOKEN && (
-      <section>
-        <h2>{t.counter}</h2>
-        {t.counterText.map((text) => (
-          <p>{text}</p>
-        ))}
-        <p>
-          <a class="line" href="https://www.cloudflare.com/web-analytics/" rel="noopener">
+{
+  ANALYTICS_TOKEN && (
+    <section class="part part-dense" aria-labelledby="counter">
+      <div class="container part-grid">
+        <h2 id="counter">{t.counter}</h2>
+        <div class="text">
+          {t.counterText.map((text) => (
+            <p>{text}</p>
+          ))}
+          <a class="more" href="https://www.cloudflare.com/web-analytics/" rel="noopener">
             {t.counterLink}
           </a>
-        </p>
-      </section>
-    )
-  }
+        </div>
+      </div>
+    </section>
+  )
+}
 
-  <section>
-    <h2>{t.elsewhere}</h2>
-    <p>{t.elsewhereText}</p>
-    <p><a class="line" href={`https://bloodkings.eu/app/privacy?lang=${lang}`} rel="noopener">{t.demoLink}</a></p>
-  </section>
+<section class="part part-dense" aria-labelledby="elsewhere">
+  <div class="container part-grid">
+    <h2 id="elsewhere">{t.elsewhere}</h2>
+    <div class="text">
+      <p>{t.elsewhereText}</p>
+      <a class="more" href={`https://bloodkings.eu/app/privacy?lang=${lang}`} rel="noopener">{t.demoLink}</a>
+    </div>
+  </div>
+</section>
 
-  <section>
-    <h2>{t.rights}</h2>
-    {t.rightsText.map((text) => <p>{text}</p>)}
-    <p><a class="line" href="https://uoou.gov.cz" rel="noopener">{t.authority}</a></p>
-  </section>
-
-  <p class="source">
-    {t.source}{' '}
-    <a href={`${GITHUB_REPO_URL}/tree/main/apps/site`} rel="noopener">apps/site</a>
-  </p>
-</article>
+<section class="part part-dense" aria-labelledby="rights">
+  <div class="container part-grid">
+    <h2 id="rights">{t.rights}</h2>
+    <div class="text">
+      {t.rightsText.map((text) => <p>{text}</p>)}
+      <a class="more" href="https://uoou.gov.cz" rel="noopener">{t.authority}</a>
+      <p class="source">
+        {t.source}{' '}
+        <a href={`${GITHUB_REPO_URL}/tree/main/apps/site`} rel="noopener">apps/site</a>
+      </p>
+    </div>
+  </div>
+</section>
 
 <style>
-  .privacy {
-    max-width: 46rem;
-    padding-block: clamp(2.5rem, 1.5rem + 4vw, 5rem) clamp(4rem, 3rem + 4vw, 6rem);
-    display: grid;
-    gap: 2.75rem;
-  }
-
-  header {
-    display: grid;
-    gap: 1rem;
-  }
-
-  section {
-    display: grid;
-    gap: 0.9rem;
-  }
-
-  h2 {
-    font-size: var(--text-2xl);
-  }
-
   dl {
     display: grid;
     gap: 0.5rem;
@@ -209,20 +203,8 @@ const mail = !/^https?:\/\//i.test(OPERATOR.contact);
     overflow-wrap: anywhere;
   }
 
-  .privacy a {
-    color: var(--text-hi);
-    text-decoration: underline;
-    text-decoration-color: var(--border-strong);
-    text-underline-offset: 3px;
-  }
-
-  .privacy a:hover {
-    text-decoration-color: currentColor;
-  }
-
   .source {
     font-size: var(--text-sm);
-    color: var(--text-low);
   }
 
   @media (max-width: 560px) {
@@ -231,9 +213,7 @@ const mail = !/^https?:\/\//i.test(OPERATOR.contact);
     }
   }
 
-  /* On a touch screen a link alone on its line is a finger high. */
   @media (pointer: coarse) {
-    .line,
     dd a {
       display: inline-flex;
       align-items: center;
