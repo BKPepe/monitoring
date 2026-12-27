@@ -5,6 +5,8 @@ import {
   formFromMonitor,
   formToPayload,
   fromLocalInput,
+  settingsCame,
+  targetOptional,
   toLocalInput,
   withMonitorType,
   type MonitorForm,
@@ -216,6 +218,16 @@ describe('formFromMonitor -> formToPayload: an untouched edit saves back what is
   });
 });
 
+describe('settingsCame: what may be opened in the form', () => {
+  it('a monitor with its settings may, one without them or cut short may not', () => {
+    expect(settingsCame(monitor(CONFIGURED))).toBe(true);
+    // Nothing chosen is a setting that came.
+    expect(settingsCame(monitor({ timeout: 5, allowedActions: [] }))).toBe(true);
+    expect(settingsCame(monitor({}))).toBe(false);
+    expect(settingsCame(monitor({ ...CONFIGURED, allowedActions: undefined }))).toBe(false);
+  });
+});
+
 describe('formFromMonitor: target and port', () => {
   it('splits host:port and keeps a stored port over the one in the target', () => {
     expect(formFromMonitor(monitor({ type: 'minecraft', target: 'mc.example.test:25565' }))).toMatchObject({
@@ -276,6 +288,49 @@ describe('TeamSpeak voice port (R344)', () => {
       target: 'ts.example.test:9988',
       teamspeak_voice_port: null,
     });
+  });
+});
+
+describe('the server it runs on', () => {
+  const sent = (over: Partial<MonitorForm>) => {
+    const { asset_id, new_asset_name } = formToPayload({ ...emptyMonitorForm(), name: 'Hlas', ...over }, 6, 42);
+    return [asset_id, new_asset_name];
+  };
+
+  it('nobody chose: it stays on its device, whichever that is', () => {
+    expect([formFromMonitor(monitor({})).onServer, emptyMonitorForm().onServer]).toEqual([null, null]);
+    expect(sent({})).toEqual([42, undefined]);
+  });
+
+  it('a server is its device, and off a server it gets one of its own', () => {
+    expect(sent({ onServer: '5' })).toEqual([5, undefined]);
+    expect(sent({ onServer: '' })).toEqual([null, 'Hlas']);
+  });
+
+  it('a type that runs on no server keeps its device, whatever was chosen before', () => {
+    for (const type of ['vps', 'openwrt', 'discord']) expect(sent({ type, onServer: '5' })).toEqual([42, undefined]);
+  });
+});
+
+describe('targetOptional', () => {
+  const optional = (type: string, port = '') => targetOptional({ type, port });
+
+  it('a service under an agent needs a process or a port, the server says the same', () => {
+    expect([optional('agent_service', '51820'), optional('agent_service'), optional('agent_service', ' ')]).toEqual([
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  it('an agent and a job report by themselves, a port never replaces the address of a check', () => {
+    expect(['vps', 'openwrt', 'heartbeat'].map((type) => optional(type))).toEqual([true, true, true]);
+    expect(['web', 'port', 'teamspeak', 'discord'].map((type) => optional(type, '443'))).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
   });
 });
 

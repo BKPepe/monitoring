@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { nestUnderAgents, processUsage } from './monitor-grouping';
-import type { ApiMonitor } from '@/api/app-api';
+import type { ApiMonitor, MonitorServer } from '@/api/app-api';
+import { nestUnderServers, processUsage } from './monitor-grouping';
 
 /**
- * Tests for nesting services under agents and reading process consumption.
+ * Tests for nesting services under their server and reading process consumption.
  *
  * Both functions came from real complaints: services showed as standalone
- * rows instead of the agent's subcategory, and process consumption was
+ * rows instead of the server's subcategory, and process consumption was
  * being invented (20 % / 0 MB for everything).
  */
 
@@ -17,74 +17,97 @@ const mon = (over: Partial<ApiMonitor>): ApiMonitor =>
     target: '',
     type: 'web',
     status: 'up',
-    assetId: undefined,
     cpu: null,
     ram: null,
     hdd: null,
     ...over,
   }) as ApiMonitor;
+/** What the API says of a service that runs on the monitor with this id. */
+const on = (id: number): { server: MonitorServer } => ({
+  server: { id, name: 'web01', type: 'vps', state: 'up', since: null, heardAt: '2026-12-27T16:00:00+01:00' },
+});
 
-describe('nestUnderAgents', () => {
-  it('řadí agent-side kontroly hned za jejich agenta a značí je jako děti', () => {
+describe('nestUnderServers', () => {
+  const nested = (rows: ApiMonitor[]) => nestUnderServers(rows).map(({ row, child }) => [row.id, child]);
+
+  it('řadí služby hned za jejich server, i když je v seznamu až za nimi', () => {
     const rows = [
-      mon({ id: 1, name: 'Web', type: 'web' }),
-      mon({ id: 2, name: 'Router', type: 'openwrt', assetId: 10 }),
-      mon({ id: 3, name: 'kresd', type: 'agent_service', assetId: 10 }),
-      mon({ id: 4, name: 'Jiný web', type: 'web' }),
+      mon({ id: 1 }),
+      mon({ id: 3, type: 'agent_service', ...on(2) }),
+      mon({ id: 4 }),
+      mon({ id: 2, type: 'openwrt' }),
+      mon({ id: 5, type: 'teamspeak', ...on(2) }),
     ];
-    const out = nestUnderAgents(rows);
-    expect(out.map((o) => o.row.id)).toEqual([1, 2, 3, 4]);
-    expect(out.map((o) => o.child)).toEqual([false, false, true, false]);
+    expect(nested(rows)).toEqual([
+      [1, false],
+      [2, false],
+      [3, true],
+      [5, true],
+      [4, false],
+    ]);
   });
 
-  it('dítě sdílející asset se nevypisuje dvakrát, ani když je v seznamu před agentem', () => {
+  it('spadlá služba nesklouzne dolů za svým zdravým serverem', () => {
     const rows = [
-      mon({ id: 3, name: 'kresd', type: 'agent_service', assetId: 10 }),
-      mon({ id: 2, name: 'Router', type: 'openwrt', assetId: 10 }),
+      mon({ id: 8, status: 'down', type: 'agent_service', ...on(7) }),
+      mon({ id: 1, status: 'warning' }),
+      mon({ id: 7, type: 'vps' }),
     ];
-    const out = nestUnderAgents(rows);
-    expect(out.map((o) => o.row.id)).toEqual([2, 3]);
-    expect(out[1].child).toBe(true);
+    expect(nested(rows)).toEqual([
+      [7, false],
+      [8, true],
+      [1, false],
+    ]);
   });
 
-  it('monitor bez assetId zůstává samostatný', () => {
-    const rows = [mon({ id: 1, type: 'agent_service' }), mon({ id: 2, type: 'vps', assetId: 5 })];
-    const out = nestUnderAgents(rows);
-    expect(out).toHaveLength(2);
-    expect(out.every((o) => !o.child)).toBe(true);
+  it('o tom, co na čem běží, rozhoduje server, ne společné zařízení', () => {
+    const rows = [mon({ id: 1, type: 'vps', assetId: 5 }), mon({ id: 2, assetId: 5, server: null })];
+    expect(nested(rows)).toEqual([
+      [1, false],
+      [2, false],
+    ]);
+  });
+
+  it('služba serveru, který v seznamu není, stojí sama', () => {
+    expect(nested([mon({ id: 3, type: 'agent_service', ...on(2) })])).toEqual([[3, false]]);
   });
 });
 
 describe('processUsage', () => {
-  const parent = mon({
+  const server = mon({
     id: 2,
     type: 'vps',
-    assetId: 10,
     details: {
       top_cpu_processes: [{ name: 'kresd', cpu: 3.5, ram_mb: 42 }],
       top_ram_processes: [{ name: 'mysqld', cpu: 1.0, ram_mb: 512 }],
     },
   });
+  const service = mon({ id: 3, type: 'agent_service', target: 'kresd', ...on(2) });
 
-  it('bere CPU i RAM z žebříčků agenta podle názvu procesu', () => {
-    const svc = mon({ id: 3, type: 'agent_service', assetId: 10, target: 'kresd' });
-    expect(processUsage(svc, [parent, svc])).toEqual({ cpu: 3.5, ram: 42 });
+  it('bere CPU i RAM z žebříčků agenta svého serveru podle názvu procesu', () => {
+    const other = mon({ ...server, id: 1, details: { top_cpu_processes: [{ name: 'kresd', cpu: 99, ram_mb: 9 }] } });
+    expect(processUsage(service, [other, server, service])).toEqual({ cpu: 3.5, ram: 42 });
+  });
+
+  it('žebříčky agenta, který přestal hlásit, nejsou současná spotřeba', () => {
+    expect(processUsage(service, [{ ...server, reportOld: true }, service])).toEqual({ cpu: null, ram: null });
+    // A server that does not send the field yet still says that the agent is silent.
+    expect(processUsage(service, [{ ...server, agentSilent: true }, service])).toEqual({ cpu: null, ram: null });
+    expect(processUsage(service, [{ ...server, agentSilent: false, reportOld: false }, service])).toEqual({
+      cpu: 3.5,
+      ram: 42,
+    });
   });
 
   it('proces mimo žebříčky = null, žádné vymyšlené nuly', () => {
-    const svc = mon({ id: 3, type: 'agent_service', assetId: 10, target: 'neznamy-proces' });
-    expect(processUsage(svc, [parent, svc])).toEqual({ cpu: null, ram: null });
+    const unknown = { ...service, target: 'neznamy-proces' };
+    expect(processUsage(unknown, [server, unknown])).toEqual({ cpu: null, ram: null });
   });
 
-  it('bez rodičovského agenta = null', () => {
-    const svc = mon({ id: 3, type: 'agent_service', assetId: 99, target: 'kresd' });
-    expect(processUsage(svc, [svc])).toEqual({ cpu: null, ram: null });
-  });
-
-  it('služba bez zařízení si nepůjčí žebříčky agenta, který zařízení taky nemá', () => {
-    const orphan = mon({ ...parent, assetId: null });
-    const svc = mon({ id: 3, type: 'agent_service', assetId: null, target: 'kresd' });
-    expect(processUsage(svc, [orphan, svc])).toEqual({ cpu: null, ram: null });
+  it('bez serveru, nebo když v seznamu není, = null', () => {
+    expect(processUsage(service, [service])).toEqual({ cpu: null, ram: null });
+    const alone = { ...service, server: null };
+    expect(processUsage(alone, [server, alone])).toEqual({ cpu: null, ram: null });
   });
 
   it('běžný monitor vrací vlastní naměřené hodnoty beze změny', () => {

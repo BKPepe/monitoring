@@ -67,24 +67,34 @@ const CHART_METRICS: {
   { key: 'temperature_c', title: 'Teplota CPU (°C)', yMax: null, yMin: null },
 ];
 
-/** Response of `action=metric_series_batch` - all device charts in one request. */
+/** One series of `action=metric_series_batch`. */
+interface BatchSeries {
+  /** A value for each of the times, null where this metric has none. Empty = never measured in the window. */
+  values?: (number | null)[];
+  /** The times of its own: the checks of the response time run apart from the agent's reports. */
+  times?: number[];
+  /** In place of both from a server that does not know `columns=1` yet. */
+  points?: [number, number, number?][];
+  unit: string;
+  label: string;
+  /** Days until the metric reaches 100 %; absent when there is no projection. */
+  daysToFull?: number;
+  /**
+   * Mean over the same-length window one period earlier, for the card's
+   * trend (lib/trend.ts). Absent on a server that does not send it yet -
+   * the card then shows no trend rather than a made-up one.
+   */
+  previousAvg?: number | null;
+}
+
+/**
+ * Response of `action=metric_series_batch&columns=1` - all device charts in one
+ * request. The agent's metrics share one list of times: written beside every
+ * value, they made up most of an answer of tens of megabytes.
+ */
 interface MetricSeriesBatchResponse {
-  series: Record<
-    string,
-    {
-      points: [number, number, number?][];
-      unit: string;
-      label: string;
-      /** Days until the metric reaches 100 %; absent when there is no projection. */
-      daysToFull?: number;
-      /**
-       * Mean over the same-length window one period earlier, for the card's
-       * trend (lib/trend.ts). Absent on a server that does not send it yet -
-       * the card then shows no trend rather than a made-up one.
-       */
-      previousAvg?: number | null;
-    }
-  >;
+  times?: number[];
+  series: Record<string, BatchSeries>;
   error?: string;
 }
 
@@ -120,6 +130,18 @@ function toPoints(raw: [number, number, number?][]): MetricPoint[] {
   return insertGaps(raw.map(([ts, value]) => ({ t: ts * 1000, v: value })));
 }
 
+/** The points of one series of the batch, empty when it was never measured in the window. */
+function batchPoints(data: BatchSeries | undefined, sharedTimes: number[]): MetricPoint[] {
+  if (!data) return [];
+  if (!Array.isArray(data.values)) return toPoints(data.points ?? []);
+  const times = data.times ?? sharedTimes;
+  const points: MetricPoint[] = [];
+  data.values.forEach((v, i) => {
+    if (v !== null) points.push({ t: times[i] * 1000, v });
+  });
+  return insertGaps(points);
+}
+
 /**
  * The chart and summary reads, called directly. A "mock" source with the
  * same methods used to stand in front of these and only delegated here.
@@ -132,7 +154,7 @@ export const httpMetricsSource = {
     // A failure propagates. It used to be swallowed into [], which the page
     // showed as "no data in the database" for a server that never answered.
     const batch = await getJson<MetricSeriesBatchResponse>(
-      `api.php?action=metric_series_batch&monitor_id=${monitorId}&period=${range}&lang=${uiLang()}`
+      `api.php?action=metric_series_batch&columns=1&monitor_id=${monitorId}&period=${range}&lang=${uiLang()}`
     );
     // PHP encodes an empty map as [], so an array is a real empty answer; a
     // missing or scalar `series` is a broken one.
@@ -141,6 +163,7 @@ export const httpMetricsSource = {
     }
 
     const validCharts: ChartData[] = [];
+    const pointsOf = (data: BatchSeries | undefined) => batchPoints(data, batch.times ?? []);
     // The window the answer stands for, ending now: the charts pin their time
     // axis to it so an agent that fell silent leaves visible empty space
     // (charts-02) instead of an axis that quietly ends at its last report.
@@ -150,7 +173,8 @@ export const httpMetricsSource = {
 
     for (const metric of CHART_METRICS) {
       const data = batch.series[metric.key];
-      if (data && Array.isArray(data.points) && data.points.length > 0) {
+      const points = pointsOf(data);
+      if (points.length > 0) {
         validCharts.push({
           id: metric.key,
           title: data.label || metric.title,
@@ -167,7 +191,7 @@ export const httpMetricsSource = {
               label: data.label || metric.title,
               unit: data.unit ?? '',
               tone: metricTone(metric.key),
-              points: toPoints(data.points),
+              points,
               previousAvg: previousAvg(data),
             },
           ],
@@ -184,7 +208,8 @@ export const httpMetricsSource = {
     const featuredKeys = new Set(CHART_METRICS.map((m) => m.key as string));
     for (const [key, data] of Object.entries(batch.series)) {
       if (featuredKeys.has(key)) continue;
-      if (!data || !Array.isArray(data.points) || data.points.length === 0) continue;
+      const points = pointsOf(data);
+      if (points.length === 0) continue;
       validCharts.push({
         id: key,
         title: data.label || key,
@@ -200,7 +225,7 @@ export const httpMetricsSource = {
             label: data.label || key,
             unit: data.unit ?? '',
             tone: metricTone(key),
-            points: toPoints(data.points),
+            points,
             previousAvg: previousAvg(data),
           },
         ],

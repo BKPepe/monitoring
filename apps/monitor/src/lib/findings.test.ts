@@ -84,6 +84,11 @@ describe('devicesWithoutFindings', () => {
     expect(devicesWithoutFindings(response([], { monitorsChecked: 12, devices: [device(1, 'info')] }))).toBe(11);
   });
 
+  it('když neběží sběr dat, nikdo se nedíval a není co počítat', () => {
+    expect(devicesWithoutFindings(response([], { monitorsChecked: 12, collectionFresh: true }))).toBe(12);
+    expect(devicesWithoutFindings(response([], { monitorsChecked: 12, collectionFresh: false }))).toBe(0);
+  });
+
   it('nikdy nejde pod nulu', () => {
     expect(devicesWithoutFindings(response([], { monitorsChecked: 0, devices: [device(1, 'info')] }))).toBe(0);
     expect(devicesWithoutFindings(null)).toBe(0);

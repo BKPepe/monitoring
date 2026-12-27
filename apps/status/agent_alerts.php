@@ -28,6 +28,8 @@ const BK_REBOOT_TOLD_SECS = 21600;
 const BK_OOM_TOLD_SECS = 86400;
 /** How long a failed unit is off the list before it counts as over. One started by a timer leaves it for each try. */
 const BK_UNIT_GONE_SECS = 600;
+/** The same once a unit has failed again after that: its try takes longer, a nightly backup for example. */
+const BK_UNIT_AGAIN_SECS = 86400;
 /** What systemd-detect-virt says of a machine that shares its kernel, and so the count of ended processes, with others. */
 const BK_SHARED_KERNELS = ['openvz', 'lxc', 'lxc-libvirt', 'systemd-nspawn', 'docker', 'podman', 'rkt', 'pouch', 'proot', 'container-other'];
 
@@ -53,6 +55,7 @@ function bk_machine_alert_eval(array $cur, array $state, bool $in_window, callab
         'oom_kill_at' => $at('oom_kill_at'),
         'oom_told_at' => $at('oom_told_at'),
         'smart_told' => is_array($state['smart_told'] ?? null) ? $state['smart_told'] : null,
+        'smart_hot' => is_array($state['smart_hot'] ?? null) ? $state['smart_hot'] : null,
         'ups_since' => $at('ups_since'),
         'ups_told' => in_array($state['ups_told'] ?? null, ['battery', 'low'], true) ? $state['ups_told'] : null,
         'services_failed' => is_array($state['services_failed'] ?? null) ? $state['services_failed'] : null,
@@ -150,15 +153,17 @@ function bk_restart_is_known(array $state, array $monitors, ?int $offline_secs, 
  * The disks that fail their own test, in the words of the agents: the name of
  * each with a sentence about it. Empty when every disk passes, null when the
  * agent could not tell. agent.ps1 says the word of Windows, and for Windows
- * not to know is no failure. Pure.
+ * not to know is no failure. The disks that are only hot (bk_smart_hot) stand
+ * before the failing ones, so that a server from before 0.1.7 reads those too.
+ * Pure.
  *
  * @return array<string, string>|null
  */
 function bk_smart_failing(?string $smart): ?array {
-    if ($smart === 'OK') {
+    if ($smart === 'OK' || preg_match('/^WARNING \(Disk [^()]+ hlásí teplotu mimo své meze\)$/Du', (string)$smart) === 1) {
         return [];
     }
-    if (preg_match('/^WARNING \(Disk (.+) selhal v SMART\)$/Du', (string)$smart, $m) === 1) {
+    if (preg_match('/^WARNING \(Disk (?:.+ hlásí teplotu mimo své meze, )?(.+) selhal v SMART\)$/Du', (string)$smart, $m) === 1) {
         $disks = explode(', ', $m[1]);
         return array_combine($disks, array_map(static fn (string $disk): string => "Disk {$disk} hlásí selhání SMART.", $disks));
     }
@@ -169,8 +174,22 @@ function bk_smart_failing(?string $smart): ?array {
 }
 
 /**
- * A disk is told once, when it starts to fail. The agents ask the disks once a
- * day, so to wait for a second answer would only cost a day.
+ * The disks that only say they are outside their temperature limits. smartctl
+ * calls that a failed test as well, agent.sh 0.1.8 and agent.py 0.1.7 tell it
+ * apart. Empty when none does, null when the agent could not tell. Pure.
+ *
+ * @return list<string>|null
+ */
+function bk_smart_hot(?string $smart): ?array {
+    if (preg_match('/^WARNING \(Disk (.+) hlásí teplotu mimo své meze(?:, .+ selhal v SMART)?\)$/Du', (string)$smart, $m) === 1) {
+        return explode(', ', $m[1]);
+    }
+    return bk_smart_failing($smart) === null ? null : [];
+}
+
+/**
+ * A disk is told once, when it starts to fail or gets too hot. The agents ask
+ * the disks once a day, so to wait for a second answer would only cost a day.
  *
  * @param array<string, mixed> $st
  * @return array{0: array<string, mixed>, 1: list<array<string, mixed>>}
@@ -189,6 +208,18 @@ function bk_smart_rule(array $st, ?string $smart): array {
         $events[] = bk_router_alert_event('disk_smart_ok', 'storage_recovered', 'Disky serveru už žádné selhání nehlásí.');
     }
     $st['smart_told'] = $failing !== [] ? array_keys($failing) : null;
+
+    $hot = (array)bk_smart_hot($smart);
+    $was_hot = (array)$st['smart_hot'];
+    $new = array_diff($hot, $was_hot);
+    if ($new !== []) {
+        $events[] = bk_router_alert_event('disk_temp_critical', 'storage_warning',
+            implode(' ', array_map(static fn (string $disk): string => "Disk {$disk} hlásí teplotu mimo své meze.", $new)) . ' Zkontrolujte chlazení.');
+    } elseif ($hot === [] && array_diff($was_hot, array_keys($failing)) !== []) {
+        // One that fails by now is told as failing, and how hot it is the agent no longer says.
+        $events[] = bk_router_alert_event('disk_temp_normal', 'storage_recovered', 'Disky serveru už teplotu mimo své meze nehlásí.');
+    }
+    $st['smart_hot'] = $hot !== [] ? $hot : null;
     return [$st, $events];
 }
 
@@ -231,7 +262,8 @@ function bk_ups_rule(array $st, array $cur, string $machine, int $now): array {
 /**
  * The services the server offers for a restart are those its owner cares for.
  * One that systemd has given up is told, also when no monitor watches it. One
- * stopped on purpose is inactive and nobody is told.
+ * stopped on purpose is inactive and nobody is told. Nor of an `exited` one:
+ * its script may start the process where systemd does not see it.
  *
  * A monitor that restarts the service (monitors.restart_service) speaks first:
  * nothing is said while it is down or in maintenance, and otherwise it has a
@@ -250,7 +282,7 @@ function bk_service_rule(array $st, array $services, callable $device, int $now)
         $was = $before[$name] ?? null;
         if ($state === 'failed') {
             $failed[$name] = $was ?? ['since' => $now, 'told' => false];
-        } elseif ($was !== null && !in_array($state, ['active', 'inactive', 'masked', 'missing'], true)) {
+        } elseif ($was !== null && !in_array($state, ['active', 'exited', 'inactive', 'masked', 'missing'], true)) {
             $failed[$name] = $was; // on its way somewhere, or not known
         } elseif ($state === 'active' && !empty($was['told'])) {
             $back[] = $name;
@@ -312,6 +344,10 @@ function bk_failed_units_read(mixed $raw): ?array {
  * has named, so they are told at once. A unit nobody named, a nightly job for
  * example, is a warning and waits for the end of the quiet hours.
  *
+ * The list does not say that a unit is running again. So one that is told to
+ * be over is remembered for a day (`again`), and when it fails within it, its
+ * next end waits a day. A job that fails every night is then told once.
+ *
  * @param array<string, mixed> $st
  * @param array{total: int, units: list<string>}|null $failed bk_failed_units_read()
  * @param list<string> $offered the names in restart_services
@@ -330,6 +366,9 @@ function bk_unit_rule(array $st, ?array $failed, array $offered, bool $in_window
             continue;
         }
         $row = $st['units_failed'][$name] ?? ['since' => $now, 'told' => $first ? null : false];
+        if ($row['told'] === false && ($row['gone'] ?? null) !== null) {
+            $row['since'] = $now;
+        }
         $row['gone'] = null;
         if ($row['told'] === false && !$in_window && $now - (int)$row['since'] >= BK_MACHINE_HOLD_SECS) {
             $row['told'] = true;
@@ -340,14 +379,18 @@ function bk_unit_rule(array $st, ?array $failed, array $offered, bool $in_window
     // A list cut at twenty names says nothing of the units that are not on it.
     $whole = $failed['total'] <= count($failed['units']);
     foreach (array_diff_key((array)$st['units_failed'], $known) as $name => $row) {
-        if ($row['told'] === false && $whole) {
+        $again = !empty($row['again']);
+        if ($row['told'] === false && $whole && !$again) {
             continue;
         }
         $row['gone'] = $whole ? ($row['gone'] ?? $now) : null;
-        if ($row['gone'] === null || $now - (int)$row['gone'] < BK_UNIT_GONE_SECS || $in_window) {
+        if ($row['gone'] === null || $now - (int)$row['gone'] < ($again ? BK_UNIT_AGAIN_SECS : BK_UNIT_GONE_SECS) || $in_window) {
             $known[$name] = $row;
         } elseif ($row['told'] === true) {
             $back[] = (string)$name;
+            if (!$again) {
+                $known[$name] = ['told' => false, 'again' => true] + $row;
+            }
         }
     }
     $st['units_failed'] = array_slice($known, 0, 40, true);

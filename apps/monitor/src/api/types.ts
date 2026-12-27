@@ -248,7 +248,7 @@ export interface MetricDetail {
   /**
    * `step` (X8): the stored value is already the increment since the previous
    * report, so a bucket is SUMMED, never averaged - true for the step
-   * metrics `wan_errors`, `wan_drops`, `wan_ring_drops`, `wan_link_flaps`,
+   * metrics `net_errors`, `wan_errors`, `wan_drops`, `wan_ring_drops`, `wan_link_flaps`,
    * `conntrack_drops` and the six hourly WAN port counters (`wan_rx_overrun`,
    * `wan_rx_discard`, `wan_crc_errors`, `wan_mac_rx_errors`,
    * `wan_refill_errors`, `wan_oversize`). Absent on an older server.
@@ -297,8 +297,10 @@ export interface MetricHeatmapResponse {
  */
 export interface MetricCorrelationsResponse {
   label: string;
-  /** Measurement rows the calculation had available. */
+  /** Measurements of this metric the calculation had available. */
   samples: number;
+  /** Set when the period is longer than the measurements are kept: only this many last days were compared. */
+  cappedDays?: number | null;
   /** Minimum usable pairs below which no coefficient is reported. */
   minPairs: number;
   /** How many metrics were compared in total (the list itself is the top few). */
@@ -948,7 +950,17 @@ export interface ServiceRestarts {
 export interface RestartableService {
   name: string;
   /** In systemd's words, two more for one that cannot be started. null = the agent cannot tell. */
-  state: 'active' | 'reloading' | 'inactive' | 'failed' | 'activating' | 'deactivating' | 'masked' | 'missing' | null;
+  state:
+    | 'active'
+    | 'reloading'
+    | 'exited'
+    | 'inactive'
+    | 'failed'
+    | 'activating'
+    | 'deactivating'
+    | 'masked'
+    | 'missing'
+    | null;
 }
 
 export interface ServiceRestart {
@@ -1151,6 +1163,22 @@ export interface SiteHealth {
   selfCheck?: SelfCheck | null;
 }
 
+/** What `action=update_status` returns. */
+export interface UpdateStatus {
+  /** The release on the server, `null` for a copy that was not installed from a released ZIP. */
+  running: string | null;
+  /** The version of such a copy, when it has one. */
+  build: string | null;
+  /** Whether the server asks GitHub for new releases. */
+  watched: boolean;
+  /** A release newer than the running one. */
+  newer: string | null;
+  askedAt: string | null;
+  answeredAt: string | null;
+  /** Why the last question failed: `refused`, `no_package` or `no_answer`. */
+  problem: string | null;
+}
+
 /** A page of the log plus the values the filters offer. */
 export interface OutgoingMessagePage {
   entries: OutgoingMessage[];
@@ -1229,4 +1257,6 @@ export interface FindingsResponse {
   sourceErrors: { source: 'attention' | 'router' | 'insight' | 'tip'; monitorId: number | null; error: string }[];
   insightsCachedAt: number | null;
   generatedAt: string;
+  /** false = cron does not run: the findings are about the last known states. Absent on an older server. */
+  collectionFresh?: boolean;
 }

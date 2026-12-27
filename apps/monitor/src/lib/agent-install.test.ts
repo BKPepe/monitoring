@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   AGENT_INSTALL_TEXT,
   AGENT_KEY_PLACEHOLDER,
@@ -62,6 +64,23 @@ describe('agentInstallSteps', () => {
     expect(schedule).not.toContain('/etc/crontabs');
   });
 
+  it('spustí cron až po zápisu crontabu: na čerstvém OpenWrt neběží, dokud je prázdný', () => {
+    const lines = agentInstallSteps('openwrt', target, t)
+      .find((s) => s.id === 'schedule')!
+      .command.split('\n');
+    expect(lines[0]).toMatch(/\| crontab -$/);
+    // `if`, not `[ … ] && …`: where the service is missing the step must not end in an error.
+    expect(lines[1]).toBe('if [ -x /etc/init.d/cron ]; then /etc/init.d/cron enable && /etc/init.d/cron start; fi');
+    expect(lines).toHaveLength(2);
+  });
+
+  it('balíček navíc nainstaluje správcem, který v systému je (od 25.12 apk)', () => {
+    const extra = agentInstallSteps('openwrt', target, t).find((s) => s.id === 'wifi6e')!.command;
+    expect(extra).toBe(
+      'if command -v apk >/dev/null; then apk update && apk add hostapd-utils; else opkg update && opkg install hostapd-utils; fi'
+    );
+  });
+
   it('naplánování nezanechá prázdný crontab, když žádný ještě neexistuje (set -e)', () => {
     // Under `set -e` a failing `crontab -l` (no crontab yet) stopped the subshell
     // before the echo, and `| crontab -` then installed an EMPTY crontab.
@@ -87,6 +106,42 @@ describe('agentInstallSteps', () => {
     const text = all('docker');
     expect(text).toContain('STATUS_API_URL: "https://example.test/status/agent_api.php"');
     expect(text).toContain('STATUS_AGENT_KEY: "abc123"');
+  });
+});
+
+describe('soubor s klíčem agenta čte jen jeho vlastník', () => {
+  let dir = '';
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'bk-agent-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** Runs the step as the server's administrator would, in a folder of the test. */
+  const run = (command: string) =>
+    execFileSync('sh', ['-c', `umask 022; cd "$1"; ${command.replaceAll('/opt/bk-agent', dir)}`, 'sh', dir]);
+  const mode = (file: string) => (statSync(join(dir, file)).mode & 0o777).toString(8);
+
+  it('na serveru i pro Python, na čerstvém i na dřív čitelném souboru', () => {
+    for (const platform of ['shell', 'python'] as const) {
+      const config = agentInstallSteps(platform, target, t).find((s) => s.id === 'config')!.command;
+      for (const before of [null, 'AGENT_KEY="old"\n']) {
+        rmSync(join(dir, 'agent.cfg'), { force: true });
+        if (before !== null) {
+          writeFileSync(join(dir, 'agent.cfg'), before);
+          chmodSync(join(dir, 'agent.cfg'), 0o644);
+        }
+        run(config);
+        expect(mode('agent.cfg')).toBe('600');
+        expect(readFileSync(join(dir, 'agent.cfg'), 'utf8')).toBe(
+          'API_URL="https://example.test/status/agent_api.php"\nAGENT_KEY="abc123"\nAUTO_UPDATE="1"\n'
+        );
+      }
+    }
+  });
+
+  it('i soubor pro Docker, než se do něj klíč napíše', () => {
+    const config = agentInstallSteps('docker', target, t).find((s) => s.id === 'config')!.command;
+    expect(config).toMatch(/^chmod 600 docker-compose\.agent\.yml && sed -i /);
   });
 });
 

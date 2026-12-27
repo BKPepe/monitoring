@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { RotateCw } from 'lucide-react';
+import { Link } from 'react-router';
 import { appApi } from '@/api/app-api';
 import type { RestartableService, ServiceRestart, ServiceRestarts } from '@/api/types';
 import { Button } from '@/components/ui/button';
@@ -30,6 +31,9 @@ function stateText(state: RestartableService['state'], t: T): { text: string; to
       return { text: t('restart.activating', 'právě startuje'), tone: 'text-warning' };
     case 'deactivating':
       return { text: t('restart.deactivating', 'právě se zastavuje'), tone: 'text-warning' };
+    case 'exited':
+      // Started, but its process is gone, or runs where systemd does not see it.
+      return { text: t('restart.exited', 'systemd u ní nevidí žádný běžící proces'), tone: 'text-warning' };
     case 'inactive':
       return { text: t('restart.inactive', 'neběží'), tone: 'text-down' };
     case 'failed':
@@ -183,17 +187,31 @@ function ServiceList({
 
 /**
  * On the page of a monitor that is down: the services its server lets be
- * restarted. Nothing when it offers none.
+ * restarted. When it offers none, the way to where that is allowed.
  */
-export function DownServices({ monitorId }: { monitorId: number }) {
+export function DownServices({ monitorId, serverId }: { monitorId: number; serverId: number | null }) {
   const { t } = useLanguage();
   const { data, busy, error, restart, load } = useServiceRestarts(monitorId);
-  if (!error && !data?.services.length) return null;
+  if (!error && !data?.services.length) {
+    // Only where a restart is what helps, and not before the server has answered.
+    if (serverId === null || data === null) return null;
+    return (
+      <p className="text-muted-foreground text-xs">
+        {t('restart.not_allowed', 'Na linuxovém serveru ji umí restartovat i monitoring, když mu to server povolí.')}{' '}
+        <Link
+          to={`/infrastructure?edit=${serverId}&tab=advanced`}
+          className="text-link font-medium hover:underline max-sm:flex max-sm:min-h-11 max-sm:w-fit max-sm:items-center"
+        >
+          {t('restart.how_to_allow', 'Jak to povolit')}
+        </Link>
+      </p>
+    );
+  }
   return (
     <div className="space-y-2 rounded-xl border border-border bg-secondary/30 p-3 text-xs">
       <p className="flex items-center gap-1.5 text-sm font-semibold">
         <RotateCw aria-hidden="true" className="text-muted-foreground size-4 shrink-0" />
-        {t('restart.title', 'Služby na serveru')}
+        {t('restart.title', 'Restart služeb')}
       </p>
       {data && <ServiceList data={data} busy={busy} restart={restart} />}
       {error && <ErrorState size={data ? 'inline' : 'block'} message={error} onRetry={() => void load()} />}
@@ -233,7 +251,7 @@ export function ServiceRestartSection({
       <div className="space-y-1">
         <h4 className="text-foreground flex items-center gap-1.5 text-sm font-bold">
           <RotateCw aria-hidden="true" className="text-muted-foreground size-4 shrink-0" />
-          {t('restart.title', 'Služby na serveru')}
+          {t('restart.title', 'Restart služeb')}
         </h4>
         <p className="text-2xs text-muted-foreground">
           {t('restart.intro', 'Na linuxovém serveru umí monitoring restartovat služby, které mu server sám povolí.')}

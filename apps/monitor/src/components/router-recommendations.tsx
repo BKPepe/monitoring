@@ -431,9 +431,7 @@ export function RouterRecommendations({
             </p>
           )}
 
-          {urgent.length === 0 && info.length === 0 && (
-            <EmptyState title={t('rec.none', 'Žádné doporučení – vše, co se měří, je v pořádku.')} />
-          )}
+          {urgent.length === 0 && info.length === 0 && <EmptyState title={t('rec.none', 'Teď není co doporučit.')} />}
 
           {urgent.length > 0 && (
             <ul className="space-y-2">

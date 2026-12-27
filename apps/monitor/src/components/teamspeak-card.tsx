@@ -7,6 +7,9 @@ import { useLanguage } from '@/context/language-context';
 import { cn } from '@/lib/utils';
 import { ErrorState, LoadingState } from '@/components/ui/states';
 
+/** Cron asks a server every minute, or every five. A complete answer older than this is not the present. */
+const CURRENT_MS = 15 * 60_000;
+
 interface Ts3Stages {
   query?: {
     ok?: boolean;
@@ -47,7 +50,7 @@ interface Ts3Stages {
 export function TeamspeakCard({ monitorId, status }: { monitorId: number; status?: string }) {
   const { t } = useLanguage();
   const [stages, setStages] = React.useState<Ts3Stages | null | undefined>(undefined);
-  const [checkedAt, setCheckedAt] = React.useState<string | null>(null);
+  const [checked, setChecked] = React.useState<{ at: string | null; old: boolean }>({ at: null, old: false });
   // A 500 said "not available yet, it will be saved at the next check".
   const [failed, setFailed] = React.useState(false);
   const [attempt, setAttempt] = React.useState(0);
@@ -63,7 +66,9 @@ export function TeamspeakCard({ monitorId, status }: { monitorId: number; status
       .then((d) => {
         if (!active) return;
         setStages(d?.stages ?? null);
-        setCheckedAt(typeof d?.checkedAt === 'string' ? d.checkedAt : null);
+        const at = typeof d?.checkedAt === 'string' ? d.checkedAt : null;
+        // Judged when it was read: the page asks once, so on a page left open it would only age.
+        setChecked({ at, old: at !== null && Date.now() - Date.parse(at.replace(' ', 'T')) > CURRENT_MS });
       })
       .catch(() => {
         if (active) setFailed(true);
@@ -141,7 +146,7 @@ export function TeamspeakCard({ monitorId, status }: { monitorId: number; status
         <Mic className="text-muted-foreground size-5" aria-hidden="true" />
         <div className="min-w-0">
           <h3 className="text-sm font-semibold">{t('ts3.title', 'TeamSpeak server')}</h3>
-          <LastKnownNote status={status} at={checkedAt} />
+          <LastKnownNote status={status} at={checked.at} old={checked.old} />
           <p className="text-muted-foreground text-xs">
             {stages.version
               ? t('ts3.version', { version: stages.version }, `Verze ${stages.version}`)

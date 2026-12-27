@@ -2,6 +2,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { cs } from '../i18n/cs';
+import { en } from '../i18n/en';
 
 /**
  * The site may only claim what the product does. i18n.test.ts guards the
@@ -35,6 +37,33 @@ const OLD_INSTALL = [
   /journalctl|systemctl|etc\/systemd/,
   /bloodkings\.eu\/status/,
 ];
+
+/**
+ * Every address outside that the server's code knows, and how the documentation
+ * names it under "where your data goes". The page says "nowhere else", so a new
+ * address needs its line there first. A pair is the Czech and the English way
+ * to say it. null is a channel for alerts, which the page covers by one line,
+ * or no request at all.
+ */
+const ASKED_OUTSIDE: Record<string, string | [string, string] | null> = {
+  'accounts.google.com': 'Google',
+  'api.callmebot.com': null,
+  'api.github.com': 'GitHub',
+  'api.pushover.net': null,
+  'api.smsbrana.cz': null,
+  'api.telegram.org': null,
+  'api.twilio.com': null,
+  'data.iana.org': 'IANA',
+  'discord.com': 'Discord',
+  'events.pagerduty.com': null,
+  'github.com': ['jestli vyšla nová verze', 'whether a new version is out'],
+  'gitlab.com': 'GitLab',
+  'ip-api.com': 'ip-api.com',
+  'ipapi.co': 'ipapi.co',
+  'oauth2.googleapis.com': 'Google',
+  'www.googleapis.com': 'Google',
+  'www.w3.org': null, // the namespace of an SVG and of a feed
+};
 
 /** ICMP and UDP only where the site says it has none. */
 const PROBES = /\bICMP\b|\bUDP\b/;
@@ -110,6 +139,23 @@ describe('web tvrdí jen to, co produkt umí', () => {
   // R314: only agent.sh and the OpenWrt agent register with a token.
   it('registraci tokenem nikde neslibuje Windows ani Dockeru', () => {
     expect(hits([/(token|regist)[^.;:|]*\b(Windows|Docker)\b/i])).toEqual([]);
+  });
+
+  it('co server posílá ven, je v dokumentaci celé', () => {
+    const status = join(REPO, 'apps/status');
+    const known = readdirSync(status)
+      .filter((name) => name.endsWith('.php'))
+      .flatMap((name) => lines(readFileSync(join(status, name), 'utf8')))
+      .flatMap(({ line }) => [...line.matchAll(/https?:\/\/([a-z0-9][a-z0-9.-]*\.[a-z]{2,})/gi)].map((m) => m[1]));
+    expect([...new Set(known)].sort()).toEqual(Object.keys(ASKED_OUTSIDE).sort());
+
+    const missing = [cs, en].map(({ docs }, lang) => {
+      const said = docs.data.items.join(' ');
+      return Object.values(ASKED_OUTSIDE)
+        .map((name) => (Array.isArray(name) ? name[lang] : name))
+        .filter((name) => name !== null && !said.includes(name));
+    });
+    expect(missing).toEqual([[], []]);
   });
 
   // The dictionaries drop this claim once the visit counter is on

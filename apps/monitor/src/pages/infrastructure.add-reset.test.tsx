@@ -38,6 +38,8 @@ const ROUTER = {
   agentLastSeen: null,
   hostname: null,
   os: null,
+  timeout: 5,
+  allowedActions: [],
   presetId: 3,
   latencyThresholdMs: 250,
   latencyThresholdMins: 10,

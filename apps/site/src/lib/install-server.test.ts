@@ -66,9 +66,11 @@ describe('jeden návod k instalaci serveru', () => {
     expect(codeBlocks(await render('cs'))).toEqual(enCode);
     expect(enCode).toContain('https://YOUR-DOMAIN/app/setup');
     expect(enCode).toContain('mysql -u YOUR_DB_USER -p YOUR_DB_NAME < schema.sql');
-    // cPanel's Command field gets the command alone, crontab -e the whole line.
+    // The hosting panel's field gets the command alone, crontab -e the whole line,
+    // and a hosting that calls an address gets the address.
     expect(enCode).toContain(CRON);
     expect(enCode).toContain(`* * * * * ${CRON}`);
+    expect(enCode).toContain('https://YOUR-DOMAIN/status/cron.php?key=YOUR_CRON_KEY');
     expect(enCode).toContain('curl -s "https://YOUR-DOMAIN/status/api.php?action=collection_health"');
     // --recursive needs the https submodule URL: an SSH one fails for anyone without a key.
     expect(enCode.some((c) => c.startsWith('git clone --recursive https://github.com/BKPepe/monitoring.git'))).toBe(
@@ -141,6 +143,11 @@ describe('jeden návod k instalaci serveru', () => {
     }
     expect(installer).toContain('installer_locked');
     expect(installer).toMatch(/function bk_install_cron_key/);
+    // "It calls an address": cron.php answers over HTTP to its key, and goes on
+    // when the caller hangs up.
+    const cron = read(`${STATUS}cron.php`);
+    expect(cron).toMatch(/hash_equals\(\(string\)\$cron_key, \$_GET\['key'\]\)/);
+    expect(cron).toContain('ignore_user_abort(true)');
     // "The server updates the database by itself": the next request of a new
     // version runs the migrations.
     expect(read(`${STATUS}db.php`)).toMatch(
@@ -165,6 +172,16 @@ describe('jeden návod k instalaci serveru', () => {
       .join('\n');
     expect(existsSync(`${pages}setup.tsx`)).toBe(true);
     expect(setup).toMatch(/install_cron/);
+    // "The installer shows all of it with the key, and later the app does under
+    // Settings → General", which is the settings' first tab.
+    expect(setup).toMatch(/cron\.urlPath/);
+    const settings = read(`${pages}settings.tsx`);
+    expect(settings).toMatch(
+      /activeTab === 'obecne'[\s\S]*?\/status\/cron\.php\?key=[\s\S]*?activeTab === 'notifikace'/
+    );
+    expect(read(`${MONITOR}context/language-context.tsx`)).toContain(
+      "'settings.tab_general': { cs: 'Obecné', en: 'General' }"
+    );
     expect(setup).toMatch(/collection_health/);
     expect(setup).toMatch(/install_write_config/);
   });

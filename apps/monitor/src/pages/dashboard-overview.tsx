@@ -105,7 +105,13 @@ export function DashboardOverview({
         <React.Suspense
           fallback={<LoadingState size="page" label={t('dashboard.loading_monitors', 'Načítám monitory…')} />}
         >
-          <MonitorsPanel monitors={monitors} counts={counts} loading={monitorsLoading} error={monitorsError} />
+          <MonitorsPanel
+            monitors={monitors}
+            counts={counts}
+            loading={monitorsLoading}
+            error={monitorsError}
+            refreshKey={historyKey}
+          />
           <div className="flex justify-end">{panelsLink}</div>
         </React.Suspense>
       )}
@@ -115,7 +121,7 @@ export function DashboardOverview({
 
 /** The three figures everything starts from. Each says "—" when nobody measured it, never a zero. */
 function Figures({
-  data: { live, liveError, monitorsData, monitorsError },
+  data: { live, liveError, monitorsData, monitorsError, alerts, unverified },
   rows,
   traces,
 }: {
@@ -153,8 +159,9 @@ function Figures({
         secondary={`/ ${rows.length}`}
         loading={monitorsData === null && !failed}
         tone={!failed && inState('down') > 0 ? 'down' : null}
-        hint={failed ? unknown : verdictSentence(states, lang, t)}
-        aside={<StateRing counts={failed ? {} : states} />}
+        hint={failed ? unknown : verdictSentence(states, lang, t, alerts, unverified)}
+        // Green all round is a claim about now as well.
+        aside={<StateRing counts={failed || unverified ? {} : states} />}
       />
       <StatBlock
         variant="card"

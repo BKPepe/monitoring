@@ -18,6 +18,8 @@ export interface PageFreshness {
   failed?: boolean;
   /** Epoch ms of the last successful fetch. */
   okAt?: number | null;
+  /** Nobody confirms that the collector runs, so a recent `at` is not live. */
+  unverified?: boolean;
 }
 
 export interface PageChrome {
@@ -64,16 +66,17 @@ export function usePageChrome({ title, freshness, onRefresh }: PageChrome) {
   const intervalSecs = freshness?.intervalSecs;
   const failed = freshness?.failed ?? false;
   const okAt = freshness?.okAt ?? null;
+  const unverified = freshness?.unverified ?? false;
   const hasFreshness = freshness != null;
 
   React.useEffect(() => {
     if (!setChrome) return;
     setChrome({
       title,
-      freshness: hasFreshness ? { at, intervalSecs: intervalSecs ?? 60, failed, okAt } : null,
+      freshness: hasFreshness ? { at, intervalSecs: intervalSecs ?? 60, failed, okAt, unverified } : null,
       onRefresh: hasRefresh ? () => refreshRef.current?.() : undefined,
     });
-  }, [setChrome, title, hasFreshness, at, intervalSecs, failed, okAt, hasRefresh]);
+  }, [setChrome, title, hasFreshness, at, intervalSecs, failed, okAt, unverified, hasRefresh]);
 
   React.useEffect(() => {
     if (!setChrome) return;

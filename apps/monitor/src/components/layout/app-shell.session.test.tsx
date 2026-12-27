@@ -17,6 +17,10 @@ const SIGNED_IN = { authenticated: true, user: { id: 1, username: 'pepe', role: 
 const SIGNED_OUT = { authenticated: false, user: null, csrfToken: null, loginUrl: '/app/setup' };
 
 let sessionAnswer: () => Promise<Response>;
+/** What `action=findings&summary=1` says. An empty answer is none. */
+let findingsAnswer: unknown = {};
+/** What `action=update_status` says, to an administrator only. */
+let updateAnswer: unknown = {};
 
 // Every test imports a fresh app (vi.resetModules), so every first render is
 // cold. Under the full parallel suite that took longer than findBy's 1 s
@@ -25,6 +29,8 @@ const FIRST_RENDER = { timeout: 5000 };
 
 beforeEach(() => {
   vi.resetModules();
+  findingsAnswer = {};
+  updateAnswer = {};
   vi.stubGlobal('__APP_VERSION__', '0.0.0-test');
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
   vi.stubGlobal(
@@ -43,6 +49,8 @@ beforeEach(() => {
       if (url.includes('action=session')) return sessionAnswer();
       if (url.includes('action=monitors')) return Promise.resolve(json({ monitors: [] }));
       if (url.includes('action=incidents')) return Promise.resolve(json({ incidents: [], manualIncidents: [] }));
+      if (url.includes('action=findings')) return Promise.resolve(json(findingsAnswer));
+      if (url.includes('action=update_status')) return Promise.resolve(json(updateAnswer));
       if (url.includes('action=public_status'))
         return Promise.resolve(json({ totalMonitors: 0, uptimePercent: null, avgLatencyMs: null, nodes: [] }));
       return Promise.resolve(json({}));
@@ -56,15 +64,24 @@ afterEach(() => {
 });
 
 async function renderShell() {
-  const { createMemoryRouter, RouterProvider } = await import('react-router');
+  const { createMemoryRouter, RouterProvider, useOutletContext } = await import('react-router');
   const { LanguageProvider } = await import('@/context/language-context');
   const { AppShell } = await import('./app-shell');
+  function Page() {
+    const alerts = useOutletContext<number | null>();
+    return (
+      <>
+        <p>OBSAH APLIKACE</p>
+        <output data-testid="alerts">{String(alerts)}</output>
+      </>
+    );
+  }
   // A data router, as in production (routes.tsx createBrowserRouter): the
   // shell reads the route handles (useMatches) to tell an unknown address
   // from a page that needs a login (W1-F5).
   const router = createMemoryRouter(
     [
-      { path: '/', element: <AppShell />, children: [{ index: true, element: <p>OBSAH APLIKACE</p> }] },
+      { path: '/', element: <AppShell />, children: [{ index: true, element: <Page /> }] },
       { path: '/setup', element: <p>PŘIHLAŠOVACÍ FORMULÁŘ</p> },
     ],
     { initialEntries: ['/'] }
@@ -194,6 +211,39 @@ describe('Stránky jen pro správce', () => {
   });
 });
 
+describe('Nová verze monitoringu', () => {
+  const LINE = { name: 'Vyšla verze v0.1.8-alpha' };
+  const asked = () =>
+    vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('action=update_status')).length;
+
+  it('správce o ní má v postranním panelu řádek do Nastavení', async () => {
+    updateAnswer = { running: 'v0.1.7-alpha', newer: 'v0.1.8-alpha' };
+    sessionAnswer = () => Promise.resolve(json(SIGNED_IN));
+    await renderShell();
+    expect((await screen.findByRole('link', LINE, FIRST_RENDER)).getAttribute('href')).toBe('/settings#update');
+  });
+
+  it('jiný účet se na ni ani nezeptá', async () => {
+    updateAnswer = { running: 'v0.1.7-alpha', newer: 'v0.1.8-alpha' };
+    sessionAnswer = () => Promise.resolve(json({ ...SIGNED_IN, user: { ...SIGNED_IN.user, role: 'user' } }));
+    await renderShell();
+    await screen.findByText('OBSAH APLIKACE', {}, FIRST_RENDER);
+    expect(asked()).toBe(0);
+    expect(screen.queryByRole('link', LINE)).toBeNull();
+  });
+
+  it('dotaz, který se nepovedl, není na každé stránce, řekne to Nastavení', async () => {
+    updateAnswer = { error: 'x' };
+    sessionAnswer = () => Promise.resolve(json(SIGNED_IN));
+    await renderShell();
+    await screen.findByText('OBSAH APLIKACE', {}, FIRST_RENDER);
+    await waitFor(() => expect(asked()).toBe(1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(document.body.textContent).not.toContain('Vyšla verze');
+    expect(document.body.textContent).not.toContain('Verzi serveru se nepodařilo načíst');
+  });
+});
+
 describe('Kdy se relace ověřuje znovu (W1-A7)', () => {
   it('401 z libovolného volání api.php požádá o nové ověření, 401 z přihlášení ne', async () => {
     const { installCsrfFetch } = await import('@/api/csrf-fetch');
@@ -237,5 +287,38 @@ describe('Čerstvá instalace (site W1-5)', () => {
 
     expect(await screen.findByText('PŘIHLAŠOVACÍ FORMULÁŘ', {}, FIRST_RENDER)).toBeTruthy();
     expect(screen.queryByText('Služba je dočasně nedostupná')).toBeNull();
+  });
+});
+
+describe('Stránka mluví o celé flotile podle zvonku', () => {
+  it.each([
+    [
+      'co našel server, dostane číslem',
+      { total: 3, counts: { critical: 1, warning: 1, info: 1 }, sourceErrors: [] },
+      '2',
+    ],
+    ['nulu jen z úplné odpovědi', { total: 1, counts: { info: 1 }, sourceErrors: [] }, '0'],
+    ['jinak že to nikdo neví', { total: 0, counts: {}, sourceErrors: ['router'] }, 'null'],
+    ['ani když sběr dat stojí', { total: 0, counts: {}, sourceErrors: [], collectionFresh: false }, 'null'],
+  ])('%s', async (_name, answer, expected) => {
+    sessionAnswer = () => Promise.resolve(json(SIGNED_IN));
+    findingsAnswer = answer;
+    await renderShell();
+    await screen.findByText('OBSAH APLIKACE', {}, FIRST_RENDER);
+    const asked = () => vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('action=findings'));
+    await waitFor(() => expect(asked()).toBe(true));
+    // Until the answer is read: "nobody knows" is what stands there before it, too.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(screen.getByTestId('alerts').textContent).toBe(expected);
+  });
+
+  it('že sběr dat stojí, se dozví na každé stránce i účet, který není správcem', async () => {
+    sessionAnswer = () => Promise.resolve(json({ ...SIGNED_IN, user: { ...SIGNED_IN.user, role: 'user' } }));
+    findingsAnswer = { total: 0, counts: {}, sourceErrors: [], collectionFresh: false };
+    await renderShell();
+    await screen.findByText('OBSAH APLIKACE', {}, FIRST_RENDER);
+    expect((await screen.findByRole('alert')).textContent).toContain('Sběr dat neběží');
+    const asked = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(asked.filter((url) => url.includes('collection_health'))).toEqual([]);
   });
 });

@@ -1,18 +1,19 @@
 ---
 // The script for a machine, one tab per platform.
 //
+// The source comes first: the script runs as root, so the reader gets the link
+// to it before the first command.
+//
 // The install steps are the app's own (apps/monitor/src/lib/agent-install.ts,
 // through lib/agent-install.ts): the same commands and texts the app's "Add
-// New Monitor" dialog prints, here with https://YOUR-DOMAIN and
-// YOUR_AGENT_KEY in place of the reader's address and key. A hand-written
-// copy stood here and drifted: it downloaded from and registered against the
-// author's own server. The uninstall steps undo exactly what the install
-// steps did.
+// New Monitor" dialog prints. The script comes from GitHub, the reader's server
+// is only in the settings, as https://YOUR-DOMAIN with YOUR_AGENT_KEY. A
+// hand-written copy stood here and drifted: it downloaded from and registered
+// against the author's own server. The uninstall steps undo exactly what the
+// install steps did.
 //
-// Versions come from the worker's /api/agents, which reads the published
-// scripts. Until it answers, and when it fails, there is a dash. They are the
-// newest release's: the steps download from the visitor's own server, which
-// may serve an older one, so the label says "latest".
+// Versions come from the worker's /api/agents, which reads the same files the
+// steps download. Until it answers, and when it fails, there is a dash.
 import Fold from './Fold.astro';
 import Words from './Words.astro';
 import { AGENTS_SOURCE_URL } from '../config';
@@ -36,12 +37,13 @@ const t =
   lang === 'cs'
     ? czTypography({
         tabs: 'Systém',
-        version: 'Nejnovější verze',
+        source: 'Zdrojový kód',
+        version: 'Verze',
         needs: 'Potřebuje',
-        readFirst: 'Přečtěte si skript',
+        fill: 'Místo `https://YOUR-DOMAIN` patří adresa vašeho serveru a místo `YOUR_AGENT_KEY` klíč z nastavení monitoru v aplikaci.',
         uninstall: 'Odinstalovat',
         uninstallNote: 'Potom v aplikaci smažte jeho monitor, aby klíč přestal platit.',
-        inApp: `Nejsnáz to jde z aplikace: ${app('nav.infrastructure')} → ${app('infra.add_agent')}. Vypíše tytéž příkazy, jen s vaší adresou místo \`https://YOUR-DOMAIN\` a s klíčem místo \`YOUR_AGENT_KEY\`.`,
+        inApp: `Nejsnáz ho nainstalujete z aplikace: ${app('nav.infrastructure')} → ${app('infra.add_agent')} vypíše hotové příkazy i s vaší adresou a klíčem. Ručně to jde takhle:`,
         linux: 'Skript v Bashi, cron ho spouští každých 5 minut.',
         linuxNeeds: 'Bash, cron, wget a práva roota',
         openwrt: 'Skript pro OpenWrt a Turris OS, cron ho spouští každou minutu.',
@@ -69,12 +71,13 @@ const t =
       })
     : {
         tabs: 'System',
-        version: 'Latest version',
+        source: 'Source code',
+        version: 'Version',
         needs: 'Needs',
-        readFirst: 'Read the script',
+        fill: 'Put the address of your server in place of `https://YOUR-DOMAIN`, and the key from the settings of the monitor in the app in place of `YOUR_AGENT_KEY`.',
         uninstall: 'Uninstall',
         uninstallNote: 'Then delete its monitor in the app, so the key stops working.',
-        inApp: `It is easiest from the app: ${app('nav.infrastructure')} → ${app('infra.add_agent')}. It prints the same commands, with your address for \`https://YOUR-DOMAIN\` and your key for \`YOUR_AGENT_KEY\`.`,
+        inApp: `The easiest way to install it is from the app: ${app('nav.infrastructure')} → ${app('infra.add_agent')} prints the commands with your address and key filled in. By hand it goes like this:`,
         linux: 'A Bash script, cron runs it every 5 minutes.',
         linuxNeeds: 'Bash, cron, wget and root',
         openwrt: 'A script for OpenWrt and Turris OS, cron runs it every minute.',
@@ -108,8 +111,8 @@ const shellRemove = [
   'rm -rf /opt/bk-agent',
 ].join('\n');
 
-// "Read the script" opens the source in the agents repository, not a
-// copy served by somebody's instance.
+// The link opens the source in the agents repository, not a copy served by
+// somebody's instance.
 const source = (file: string) => ({ name: file, href: `${AGENTS_SOURCE_URL}/${file}` });
 
 const panels: {
@@ -248,30 +251,9 @@ const trouble = [
         <p>
           <Words text={p.desc} />
         </p>
-        <ol>
-          {siteInstallSteps(p.platform, lang).map((s) => (
-            <li data-step-id={s.id}>
-              <p class="step-title" data-step-title>
-                {s.title}
-              </p>
-              <div class="code">
-                <pre><code data-step-command>{s.command}</code></pre>
-              </div>
-              {s.note && (
-                <p class="note" data-step-note>
-                  {s.note}
-                </p>
-              )}
-            </li>
-          ))}
-        </ol>
         <dl>
           <div>
-            <dt>{t.needs}</dt>
-            <dd>{p.needs}</dd>
-          </div>
-          <div>
-            <dt>{t.readFirst}</dt>
+            <dt>{t.source}</dt>
             <dd>
               {p.scripts.map((s) => (
                 <a class="link" href={s.href} rel="noopener">
@@ -286,7 +268,33 @@ const trouble = [
               —
             </dd>
           </div>
+          <div>
+            <dt>{t.needs}</dt>
+            <dd>{p.needs}</dd>
+          </div>
         </dl>
+        <ol>
+          {siteInstallSteps(p.platform, lang).map((s) => (
+            <li data-step-id={s.id}>
+              <p class="step-title" data-step-title>
+                {s.title}
+              </p>
+              <div class="code">
+                <pre><code data-step-command>{s.command}</code></pre>
+              </div>
+              {s.id === 'config' && (
+                <p class="note">
+                  <Words text={t.fill} />
+                </p>
+              )}
+              {s.note && (
+                <p class="note" data-step-note>
+                  {s.note}
+                </p>
+              )}
+            </li>
+          ))}
+        </ol>
         <Fold title={t.uninstall}>
           <div class="code">
             <pre><code>{p.remove}</code></pre>
@@ -427,7 +435,7 @@ const trouble = [
   .panel ol {
     display: grid;
     gap: 1.25rem;
-    margin-top: 1.25rem;
+    margin-block: 1.25rem 1.5rem;
     list-style: none;
     counter-reset: step;
   }
@@ -460,9 +468,9 @@ const trouble = [
 
   dl {
     display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.6fr) minmax(0, 2fr);
     gap: 1rem 2rem;
-    margin-block: 1.75rem 1.25rem;
+    margin-block: 1.25rem 1.5rem;
     font-size: var(--text-sm);
   }
 

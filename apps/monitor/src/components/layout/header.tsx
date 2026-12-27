@@ -30,6 +30,7 @@ export function Header({
   findingsState = 'loading',
   openIncidents = null,
   incidentsState = 'loading',
+  collectionStopped = false,
   onRefresh,
 }: {
   searchResults?: SearchResult[];
@@ -40,6 +41,8 @@ export function Header({
   /** Open incident records. */
   openIncidents?: number | null;
   incidentsState?: CountState;
+  /** Cron does not run: no counts, however fresh, are an all-clear. */
+  collectionStopped?: boolean;
   /** Refetch the page (and the counts); a promise keeps the arrow spinning. */
   onRefresh?: () => unknown;
 }) {
@@ -117,7 +120,8 @@ export function Header({
   // never the sum.
   const alertCount = Math.max(attention ?? 0, openIncidents ?? 0, unreadAlerts.length);
   const countUnknown = findingsState === 'failed' || incidentsState === 'failed';
-  const allClearKnown = eventsState === 'ok' && findingsState === 'ok' && incidentsState === 'ok' && alertCount === 0;
+  const allClearKnown =
+    eventsState === 'ok' && findingsState === 'ok' && incidentsState === 'ok' && alertCount === 0 && !collectionStopped;
 
   // The server did not keep "read": the alerts would come back on the next
   // load, so they come back now and the panel says why.
@@ -207,6 +211,7 @@ export function Header({
             intervalSecs={chrome.freshness.intervalSecs}
             failed={chrome.freshness.failed}
             okAt={chrome.freshness.okAt}
+            unverified={chrome.freshness.unverified}
             compact
           />
         )}
@@ -316,6 +321,13 @@ export function Header({
                 </Link>
               )}
               {countUnknown && <ErrorState tone="warning" className="mb-3" message={unknownText} />}
+              {collectionStopped && (
+                <ErrorState
+                  tone="warning"
+                  className="mb-3"
+                  message={t('collector.unverified', 'Sběr dat neběží, stav služeb nelze ověřit.')}
+                />
+              )}
               {findingsState === 'incomplete' && (
                 <ErrorState
                   tone="warning"

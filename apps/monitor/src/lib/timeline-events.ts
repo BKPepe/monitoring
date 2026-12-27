@@ -61,7 +61,7 @@ const WARNING = [
   'wan_ipv6_lost',
   // The hosting's panel says the server is off and it stays off.
   'server_start_failed',
-  // A service is down and its restart did not help.
+  // A service is down and its restart did not help, or the agent refused it.
   'service_restart_failed',
   'service_restart_gave_up',
   // The same for the WAN of a router that runs on its backup.
@@ -192,7 +192,7 @@ export function timelineTitle(type: string, t: TranslateFn): string {
     server_online: t('asset.tl_server_online', 'Dotaz na panel hostingu'),
     // A service on the server (service_restart.php).
     service_restart: t('asset.tl_service_restart', 'Monitoring restartoval službu'),
-    service_restart_failed: t('asset.tl_service_restart_failed', 'Restart služby nepomohl'),
+    service_restart_failed: t('asset.tl_service_restart_failed', 'Restart služby se nepovedl'),
     service_restart_gave_up: t('asset.tl_service_restart_gave_up', 'Monitoring už službu nerestartuje'),
     wan_restart: t('asset.tl_wan_restart', 'Pokyn k restartu WAN'),
     wan_restart_failed: t('asset.tl_wan_restart_failed', 'Router WAN nerestartoval'),

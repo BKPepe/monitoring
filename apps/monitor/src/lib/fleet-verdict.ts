@@ -41,8 +41,20 @@ export function worstNamedState(counts: StatusCounts): StatusKey | null {
  *
  * Without a problem the sentence says exactly that and no more - not "all
  * systems operational" while a paused monitor sits in the list below.
+ *
+ * @param alerts What the bell counts, or null when nobody knows. The states
+ *   say nothing about a lost main line or a failing disk, which only the
+ *   server finds, so "no warnings" stood under a bell that showed one.
+ * @param unverified Cron does not run. A problem is still said, it is the last
+ *   thing known. The all-clear is not, the server's own verdict is unknown too.
  */
-export function verdictSentence(counts: StatusCounts, lang: string, t: TranslateFn): string {
+export function verdictSentence(
+  counts: StatusCounts,
+  lang: string,
+  t: TranslateFn,
+  alerts: number | null,
+  unverified = false
+): string {
   const parts: string[] = [];
   const down = counts.down ?? 0;
   const stale = counts.unknown_stale ?? 0;
@@ -81,7 +93,13 @@ export function verdictSentence(counts: StatusCounts, lang: string, t: Translate
     parts.push(t('dashboard.verdict_maintenance', { n: maintenance }, `${maintenance} v údržbě`));
   }
 
-  return parts.length > 0 ? parts.join(', ') : t('dashboard.verdict_clear', 'Žádný výpadek ani varování');
+  if (parts.length > 0) return parts.join(', ');
+  if (unverified) return t('public.unverified', 'Stav služeb nelze ověřit');
+  if (alerts === 0) return t('dashboard.verdict_clear', 'Žádný výpadek ani varování');
+  const noOutage = t('dashboard.verdict_no_outage', 'Žádný výpadek');
+  return alerts === null
+    ? noOutage
+    : `${noOutage}. ${t('header.bell_count', { count: alerts }, `Upozornění k řešení: ${alerts}`)}`;
 }
 
 /**

@@ -57,9 +57,9 @@ export function serviceRows(
   });
 }
 
-/** Broken first, fine last, and nothing amber above something red. */
+/** Broken first, fine last, and nothing amber above something red. What went down with its server follows the servers. */
 function rank(row: ServiceRow): number {
-  if (row.key === 'down') return 0;
+  if (row.key === 'down') return row.monitor.advice === 'out' ? 0.5 : 0;
   if (row.problem?.severity === 'down') return 1;
   if (row.key === 'unknown_stale') return 2;
   if (row.key === 'warning') return 3;

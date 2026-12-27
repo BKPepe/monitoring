@@ -22,8 +22,12 @@ if (count(get_included_files()) === 1) {
 
 /** What an agent takes for the name of a service (bk_valid_service_name in agent.sh). */
 const BK_SERVICE_NAME = '/^[A-Za-z0-9_][A-Za-z0-9_.@$-]{0,127}$/D';
-/** The states it reports: systemd's words, and two for a service that cannot be started. */
-const BK_SERVICE_STATES = ['active', 'reloading', 'inactive', 'failed', 'activating', 'deactivating', 'masked', 'missing'];
+/**
+ * The states it reports: systemd's words, `exited` for a service that systemd
+ * has for started though it sees no process of it, and two for one that cannot
+ * be started.
+ */
+const BK_SERVICE_STATES = ['active', 'reloading', 'exited', 'inactive', 'failed', 'activating', 'deactivating', 'masked', 'missing'];
 /** systemd restarts many services itself. The monitoring comes after it, not together with it. */
 const BK_RESTART_DOWN_SECS = 120;
 /** A short outage of a line ends by itself, and netifd and pppd keep trying too. */
@@ -153,7 +157,8 @@ function bk_restart_write(PDO $pdo, int $agent_id, string $action, ?string $serv
  *
  * Only the agent's own word in this very report starts anything. A service
  * that runs while its monitor is down has some other trouble, and one that is
- * just starting is already somebody's work.
+ * just starting is already somebody's work. An `exited` one may run outside
+ * systemd's sight, but not when its monitor is down as well.
  *
  * @param ?string $state of the service, as the agent reports it
  * @param ?int $uptime of the machine, in seconds
@@ -163,7 +168,7 @@ function bk_restart_write(PDO $pdo, int $agent_id, string $action, ?string $serv
  * @return string restart, wait or gave_up
  */
 function bk_restart_next(?string $state, ?int $uptime, int $down_since, array $restarts, int $now, int $down_secs = BK_RESTART_DOWN_SECS): string {
-    if (!in_array($state, ['inactive', 'failed'], true)
+    if (!in_array($state, ['inactive', 'failed', 'exited'], true)
         || $uptime === null || $uptime < BK_RESTART_BOOT_SECS
         || $now - $down_since < $down_secs
         || $now - max([0, ...array_column($restarts, 'at')]) < BK_RESTART_RETRY_SECS) {
@@ -181,7 +186,9 @@ function bk_restart_next(?string $state, ?int $uptime, int $down_since, array $r
  *
  * The attempt is written down before the agent hears of it. After the last
  * one of the day it is told once that nothing more will be tried, and nothing
- * is until the outage ends.
+ * is until the outage ends. That belongs to the service: another monitor of it
+ * that goes down later tells nobody again, and one that is set to another
+ * service in the middle of an outage begins anew.
  *
  * @param list<array{name: string, state: ?string}>|null $services bk_restart_services_read() of the report
  * @param ?callable(string, callable, int): mixed $notify replaces the channels in the suites
@@ -203,11 +210,16 @@ function bk_restart_due(PDO $pdo, int $agent_id, ?array $services, ?int $uptime,
             $down[(string)$monitor['restart_service']][] = $monitor;
         }
     }
-    foreach ($down as $service => $watchers) {
+    foreach ($down as $service => $all) {
         $service = (string)$service;
-        // Down without the time of it is down for long.
-        $watchers = array_values(array_filter($watchers, static fn (array $monitor): bool
-            => !bk_restart_gave_up($pdo, (int)$monitor['id'], 'service_restart_gave_up', $monitor['last_status_change'] ?? '1970-01-02 00:00:00')));
+        $tries = array_column(array_filter(bk_restarts($pdo, $agent_id, $service, $now, $now), static fn (array $r): bool => $r['automatic']), 'at');
+        $watchers = array_values(array_filter($all, static function (array $monitor) use ($pdo, $tries): bool {
+            // Down without the time of it is down for long.
+            $said_at = bk_restart_gave_up($pdo, (int)$monitor['id'], 'service_restart_gave_up', $monitor['last_status_change'] ?? '1970-01-02 00:00:00');
+            // It was about this service only when the attempts before it were.
+            return $said_at === null
+                || count(array_filter($tries, static fn (int $at): bool => $at <= $said_at && $said_at - $at < 86400)) < BK_RESTART_TRIES;
+        }));
         if ($watchers === []) {
             continue;
         }
@@ -219,17 +231,19 @@ function bk_restart_due(PDO $pdo, int $agent_id, ?array $services, ?int $uptime,
             return ['id' => $action_id, 'action_type' => 'restart_service', 'service_name' => $service];
         }
         if ($next === 'gave_up') {
-            bk_restart_tell($pdo, 'gave_up', $service, $device['name'], $watchers, BK_RESTART_TRIES, $notify);
+            bk_restart_tell($pdo, 'gave_up', $service, $device['name'], $watchers, BK_RESTART_TRIES,
+                count($watchers) < count($all) ? static fn (): null => null : $notify);
         }
     }
     return null;
 }
 
-/** Did the monitoring say since $since that it tries no more? */
-function bk_restart_gave_up(PDO $pdo, int $monitor_id, string $event, string $since): bool {
-    $stmt = $pdo->prepare("SELECT 1 FROM monitor_events WHERE monitor_id = ? AND event_type = ? AND occurred_at >= ? LIMIT 1");
+/** When did the monitoring last say, since $since, that it tries no more? Null when it did not. */
+function bk_restart_gave_up(PDO $pdo, int $monitor_id, string $event, string $since): ?int {
+    $stmt = $pdo->prepare("SELECT MAX(occurred_at) FROM monitor_events WHERE monitor_id = ? AND event_type = ? AND occurred_at >= ?");
     $stmt->execute([$monitor_id, $event, $since]);
-    return $stmt->fetchColumn() !== false;
+    $at = $stmt->fetchColumn();
+    return is_string($at) ? (int)strtotime($at) : null;
 }
 
 /**
@@ -271,7 +285,7 @@ function bk_wan_restart_due(PDO $pdo, array $router, array $report, ?int $uptime
     $router_id = (int)$router['id'];
     $device = bk_restart_device($pdo, $router_id);
     if (array_filter($device['monitors'], 'is_in_maintenance') !== []
-        || bk_restart_gave_up($pdo, $router_id, 'wan_restart_gave_up', date('Y-m-d H:i:s', $lost_at))) {
+        || bk_restart_gave_up($pdo, $router_id, 'wan_restart_gave_up', date('Y-m-d H:i:s', $lost_at)) !== null) {
         return null;
     }
     [$next, $action_id] = bk_restart_write($pdo, $router_id, 'restart_wan', null, true, $now, static fn (array $restarts): string
@@ -306,6 +320,7 @@ function bk_wan_was_restarted(PDO $pdo, int $router_id, int $now): bool {
  * the history of the monitors it was for and of the agent's own, and the
  * administrators are told. The answer to a click is in the app. A router that
  * restarts its WAN says only that it will, so there just a refusal is news.
+ * An order still without an answer comes from bk_restart_unanswered().
  *
  * @param ?callable(string, callable, int): mixed $notify
  */
@@ -329,7 +344,37 @@ function bk_restart_answered(PDO $pdo, int $action_id, ?int $now = null, ?callab
     }
     $concerned = array_values(array_filter($device['monitors'],
         static fn (array $m): bool => (int)$m['id'] === $agent_id || $m['restart_service'] === $service));
-    bk_restart_tell($pdo, $action['status'] === 'executed' ? 'done' : 'failed', $service, $device['name'], $concerned, count($tries), $notify);
+    $what = ['executed' => 'done', 'sent' => 'silent'][$action['status']] ?? 'failed';
+    bk_restart_tell($pdo, $what, $service, $device['name'], $concerned, count($tries), $notify);
+}
+
+/**
+ * Cron's look at the automatic restarts of a service that no answer came to.
+ * An agent sends its answer once, and it is lost when it cannot get through or
+ * the server goes down with the service. Whoever used the service was cut off
+ * all the same, so the history and the administrators get to know of it.
+ *
+ * executed_at closes such an order, so each is told once. An answer that comes
+ * after all still counts. What is over an hour old is no news any more.
+ *
+ * @param ?callable(string, callable, int): mixed $notify
+ * @return int how many there were
+ */
+function bk_restart_unanswered(PDO $pdo, int $now, ?callable $notify = null): int {
+    $ago = static fn (int $secs): string => date('Y-m-d H:i:s', $now - $secs);
+    $stmt = $pdo->prepare("SELECT id FROM agent_actions WHERE automatic = 1 AND action_type = 'restart_service'
+                           AND status = 'sent' AND executed_at IS NULL AND sent_at > ? AND sent_at <= ?");
+    $stmt->execute([$ago(3600), $ago(BK_RESTART_ANSWER_SECS)]);
+    $close = $pdo->prepare("UPDATE agent_actions SET executed_at = ? WHERE id = ? AND status = 'sent' AND executed_at IS NULL");
+    $told = 0;
+    foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $action_id) {
+        $close->execute([$ago(0), $action_id]);
+        if ($close->rowCount() === 1) {
+            bk_restart_answered($pdo, (int)$action_id, $now, $notify);
+            $told++;
+        }
+    }
+    return $told;
 }
 
 /**
@@ -337,14 +382,15 @@ function bk_restart_answered(PDO $pdo, int $action_id, ?int $now = null, ?callab
  * administrators. What the agent said about it stays in /app: messages also
  * go to shared channels.
  *
- * @param string $what done, failed or gave_up
+ * @param string $what done, failed, gave_up, or silent: the agent took it and did not answer
  * @param list<array<string, mixed>> $monitors
  * @param ?callable(string, callable, int): mixed $notify
  */
 function bk_restart_tell(PDO $pdo, string $what, string $service, string $device, array $monitors, int $try, ?callable $notify): void {
-    bk_tell_repair($pdo, $monitors, $what === 'done' ? 'service_restart' : "service_restart_{$what}", $device,
+    $sent = in_array($what, ['done', 'silent'], true);
+    bk_tell_repair($pdo, $monitors, $sent ? 'service_restart' : "service_restart_{$what}", $device,
         static fn (string $part): string => vsprintf(t("svcrestart_{$what}_{$part}"), [$service, $device, $try, BK_RESTART_TRIES]),
-        "restart_{$what}", $what === 'done' ? '#f39c12' : '#ef233c', $what === 'gave_up' ? 1 : 0,
+        "restart_{$what}", $sent ? '#f39c12' : '#ef233c', $what === 'gave_up' ? 1 : 0,
         $notify ?? static fn (string $status, callable $render, int $priority): array => bk_send_admin_notice($pdo, $status, $render, $priority));
 }
 

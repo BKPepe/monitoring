@@ -8,6 +8,7 @@
  * would change the meaning.
  */
 import { ANALYTICS_TOKEN } from '../lib/site-facts.js';
+import { UPGRADE_STEPS } from '../../../monitor/src/lib/upgrade-steps';
 import type { Dict } from './en';
 
 // What the site may say about third parties depends on the visit counter.
@@ -105,7 +106,7 @@ const raw: Dict = {
           icon: 'headset',
           name: 'TeamSpeak, Minecraft, Discord',
           learn: 'Jestli běží a kolik je tam lidí.',
-          need: 'Jen adresu, u Discordu číslo serveru',
+          need: 'Adresu, u TeamSpeaku i otevřený port ServerQuery. U Discordu číslo serveru a zapnutý widget.',
         },
         {
           icon: 'heart',
@@ -199,7 +200,7 @@ const raw: Dict = {
           },
           {
             name: 'Služby',
-            text: 'Najde, co na serveru běží, a nabídne, že to bude hlídat. Se systemd řekne i to, co selhalo.',
+            text: 'Najde, co na serveru běží, a nabídne, že to bude hlídat. Při výpadku je vidět, jestli stojí celý server, nebo jen ta služba. Se systemd řekne i to, co selhalo.',
           },
           {
             name: 'Žádný otevřený port',
@@ -220,7 +221,7 @@ const raw: Dict = {
           },
           {
             name: 'Soukromí',
-            text: 'MAC adresy zařízení router nikdy neopustí. Jejich jména a IP adresy jen tehdy, když si zapnete seznam zařízení.',
+            text: 'Jména, MAC ani IP adresy zařízení ve vaší síti router neposílá. Jen u WireGuardu pošle adresu, ze které se zařízení připojilo.',
           },
         ],
       },
@@ -341,14 +342,14 @@ const raw: Dict = {
       },
       cron: {
         title: 'Přidejte cron',
-        text: 'Instalátor ukáže řádek, který v administraci hostingu nastavíte na každou minutu. Po první kontrole zezelená a server běží.',
+        text: 'Instalátor ukáže příkaz a adresu. V administraci hostingu nastavte jedno z nich na každou minutu, podle toho, co váš hosting umí. Po první kontrole instalátor zezelená a server běží.',
       },
       req: {
         title: 'Co přesně musí hosting umět',
         items: [
           'PHP 8.2 nebo novější s rozšířeními PDO MySQL, cURL, mbstring a OpenSSL',
           'Databáze MySQL nebo MariaDB',
-          'Cron každou minutu (stačí Cron Jobs v cPanelu)',
+          'Cron každou minutu, který spustí příkaz nebo zavolá adresu',
           'Apache s `.htaccess` a `mod_rewrite`, jako na většině sdílených hostingů',
           'Jedna doména nebo subdoména, v jejímž kořeni leží `/status` i `/app`',
           'HTTPS na té doméně, chodí tudy hesla i klíče agentů',
@@ -367,10 +368,11 @@ const raw: Dict = {
         keys: 'Do stejného souboru přidejte `CRON_KEY`, libovolný dlouhý náhodný text. Dokud je prázdný, spustí kontroly každý, kdo zná adresu `cron.php`. První účet založíte na `/app/setup`.',
       },
       cronLine: {
-        title: 'Příkaz pro cron',
-        cpanel:
-          'V cPanelu patří do pole Command v Cron Jobs, s volbou Once Per Minute. `USER` je váš účet na hostingu:',
-        crontab: 'Na vlastním serveru ho přidejte do crontabu, i s hvězdičkami:',
+        title: 'Příkaz nebo adresa pro cron',
+        panel:
+          'V administraci hostingu zadejte tenhle příkaz a opakování každou minutu. `USER` je váš účet na hostingu:',
+        url: 'Některé hostingy příkaz nespustí a místo něj volají adresu. Celou, i s klíčem, ji ukáže instalátor a potom aplikace v části Nastavení → Obecné:',
+        crontab: 'Na vlastním serveru přidejte příkaz do crontabu, i s hvězdičkami:',
       },
       source: {
         title: 'Sestavit ze zdrojového kódu',
@@ -386,13 +388,14 @@ const raw: Dict = {
       },
       update: {
         title: 'Přejít na novou verzi',
-        text: 'Zazálohujte databázi, stáhněte nový ZIP a složky `status/` a `app/` nahrajte přes ty staré. Vaše nastavení v `config.php` v ZIPu není, takže zůstane. Databázi si server při dalším spuštění upraví sám.',
+        text: UPGRADE_STEPS.cs,
+        news: 'Že vyšla nová verze, řekne správcům sama aplikace a pošle jim o ní jeden e-mail. Server se na ni jednou denně zeptá GitHubu a ten se při tom dozví jen jeho adresu. V Nastavení se to dá vypnout.',
+        link: 'Projekt na GitHubu',
       },
     },
     agents: {
       title: 'Co má hlídat',
-      intro:
-        'Weby, domény a herní servery přidáte v aplikaci, stačí jejich adresa. Na server nebo router patří malý skript.',
+      intro: 'Weby, domény a herní servery přidáte v aplikaci. Na server nebo router patří malý skript.',
     },
     licence: {
       title: 'Licence',
@@ -413,19 +416,23 @@ const raw: Dict = {
       lead: 'Z vašeho serveru nikam, kromě tohohle:',
       items: [
         'Upozornění jdou do kanálů, které si nastavíte.',
-        'Registru domény se server ptá, kdy končí její registrace. Pošle mu jen jméno.',
+        'Registru domény se server ptá, kdy končí její registrace. Pošle mu jen jméno. Seznam registrů stahuje od organizace IANA.',
+        'GitHubu se jednou denně ptá, jestli vyšla nová verze. GitHub se při tom dozví jen adresu serveru. V Nastavení se to dá vypnout.',
         'Kde na mapě leží váš server, zjišťuje u ip-api.com, a kde leží vaše měřicí uzly, u ipapi.co. Obě služby při tom vidí jejich IP adresy.',
         'A co si zapnete sami: přihlášení přes GitHub, Google, Discord či GitLab a panel SolusVM.',
       ],
       router:
-        'MAC adresy zařízení router nikdy neopustí. Jejich jména a IP adresy jen tehdy, když si zapnete seznam zařízení.',
+        'Jména, MAC ani IP adresy zařízení ve vaší síti router neposílá. Jen u WireGuardu pošle adresu, ze které se zařízení připojilo. Z logu posílá pět nejnovějších chybových řádků, adresy a jména zařízení, která pozná, v nich nejdřív skryje. Vypnete to v aplikaci při úpravě routeru.',
       site: COUNTER
         ? 'Tento web načítá odjinud jediný skript, počítadlo návštěv od Cloudflare.'
         : 'Tento web nic nenačítá od třetích stran.',
     },
     faqTitle: 'Časté dotazy',
     faq: [
-      { q: 'Je to zdarma?', a: 'Ano. Licence je MIT, placená verze ani účet u nás neexistují.' },
+      {
+        q: 'Je to zdarma?',
+        a: 'Ano. Na vlastní hosting si ho nainstalujete zdarma, licence je MIT a účet u nás k tomu nepotřebujete.',
+      },
       {
         q: 'Musím na routeru nebo serveru otevřít port?',
         a: 'Ne. Skript jen odesílá hlášení na váš server přes HTTPS. Vzdálené akce, když je zapnete, přijdou v odpovědi na takové hlášení.',
@@ -438,7 +445,10 @@ const raw: Dict = {
         q: 'Proč je u některých hodnot pomlčka?',
         a: 'Nikdo je nezměřil. Chybí senzor nebo balíček, první měření teprve přijde, nebo jsou data stará. Nula by byla měření.',
       },
-      { q: 'Funguje to na Turris OS?', a: 'Ano, skript pro routery se vyvíjí na Turrisu Omnia.' },
+      {
+        q: 'Funguje to na Turris OS?',
+        a: 'Ano. Na routerech Turris 1.1 a Turris Omnia je to ověřené. Turris MOX a Turris Omnia NG mají stejný systém, takže by to na nich mělo fungovat také, vyzkoušené to tam ale zatím není.',
+      },
       {
         q: 'Má to smysl i bez routerů?',
         a: 'Ano. Weby, porty a zálohy žádný skript nepotřebují a pro servery je skript pro Linux, Windows a Docker.',

@@ -10,7 +10,7 @@ import type { ApiMonitor } from '@/api/app-api';
  */
 
 const labels: AttentionLabels = {
-  down: 'DOWN',
+  down: (m) => (m.advice === 'out' ? 'DOWN_WITH_SERVER' : 'DOWN'),
   warning: 'WARN',
   silent: 'SILENT',
   unreachable: 'UNREACHABLE',
@@ -47,6 +47,25 @@ describe('buildNeedsAttention', () => {
         text: 'SILENT',
       },
     ]);
+  });
+
+  it('tells an outage of the server from one of the service itself', () => {
+    const texts = (advice: ApiMonitor['advice']) =>
+      buildNeedsAttention([mon({ status: 'down', advice })], labels).map((i) => i.text);
+    expect(texts('out')).toEqual(['DOWN_WITH_SERVER']);
+    expect(texts('runs')).toEqual(['DOWN']);
+    expect(texts(null)).toEqual(['DOWN']);
+  });
+
+  it('puts the server before what went down with it, and both before the warnings', () => {
+    const rows = [
+      mon({ id: 1, name: 'Broker', status: 'down', advice: 'out' }),
+      mon({ id: 2, name: 'Alfa', status: 'warning' }),
+      mon({ id: 3, name: 'Archiv', status: 'down', advice: 'out' }),
+      mon({ id: 4, name: 'web01', type: 'vps', status: 'down' }),
+      mon({ id: 5, name: 'Hlas', status: 'down', advice: 'runs' }),
+    ];
+    expect(buildNeedsAttention(rows, labels).map((i) => i.name)).toEqual(['Hlas', 'web01', 'Archiv', 'Broker', 'Alfa']);
   });
 
   it('names a silent agent beside a service that is online, once, and not where the state says it', () => {
@@ -92,11 +111,11 @@ describe('buildNeedsAttention', () => {
   });
 
   it('vypršelý certifikát je závažnost down, blížící se expirace warning', () => {
-    const expired = buildNeedsAttention([mon({ details: { ssl_days_remaining: 0 } })], labels);
-    expect(expired[0]).toMatchObject({ severity: 'down', text: 'SSL_EXPIRED' });
-
-    const soon = buildNeedsAttention([mon({ details: { ssl_days_remaining: 5 } })], labels);
-    expect(soon[0]).toMatchObject({ severity: 'warning', text: 'SSL_5' });
+    const cert = (days: number) => buildNeedsAttention([mon({ details: { ssl_days_remaining: days } })], labels)[0];
+    expect(cert(-1)).toMatchObject({ severity: 'down', text: 'SSL_EXPIRED' });
+    // Dny jsou zaokrouhlené dolů, 0 je posledních 24 hodin platnosti.
+    expect(cert(0)).toMatchObject({ severity: 'warning', text: 'SSL_0' });
+    expect(cert(5)).toMatchObject({ severity: 'warning', text: 'SSL_5' });
   });
 
   it('certifikát platný déle než 14 dní se nehlásí', () => {
@@ -110,7 +129,7 @@ describe('buildNeedsAttention', () => {
     expect(items({ cert_state: 'self_signed' })).toEqual(['warning SSL_INVALID']);
     expect(items({ cert_state: 'name', ssl_days_remaining: 5 })).toEqual(['warning SSL_5', 'warning SSL_INVALID']);
     // Vypršelý je jeden problém, ne dva.
-    expect(items({ cert_state: 'expired', ssl_days_remaining: 0 })).toEqual(['down SSL_EXPIRED']);
+    expect(items({ cert_state: 'expired', ssl_days_remaining: -1 })).toEqual(['down SSL_EXPIRED']);
     for (const state of ['ok', 'off', null, 'neco nového']) expect(items({ cert_state: state })).toEqual([]);
   });
 

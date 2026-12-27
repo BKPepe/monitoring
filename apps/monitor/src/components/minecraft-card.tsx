@@ -114,10 +114,22 @@ export function MinecraftCard({
             <>
               <p className="text-muted-foreground mt-1 text-sm">—</p>
               <p className="text-muted-foreground mt-1 text-2xs leading-relaxed">
-                {t(
-                  'mc.tps_needs_rcon',
-                  'TPS umí vrátit jen RCON. Doplňte RCON port a heslo v nastavení monitoru a hodnoty se začnou sbírat.'
-                )}
+                {d.tps_error === 'connect'
+                  ? t(
+                      'mc.tps_error_connect',
+                      'K RCON portu se monitoring nepřipojí. Zkontrolujte port v nastavení monitoru a jestli ho firewall pouští.'
+                    )
+                  : d.tps_error === 'password'
+                    ? t('mc.tps_error_password', 'Server heslo k RCON odmítl. Zadejte ho znovu v nastavení monitoru.')
+                    : d.tps_error === 'answer'
+                      ? t(
+                          'mc.tps_error_answer',
+                          'Přes RCON server TPS nevrátil. Příkaz tps umí jen Paper, Spigot a servery z nich odvozené.'
+                        )
+                      : t(
+                          'mc.tps_needs_rcon',
+                          'TPS umí vrátit jen RCON. Doplňte RCON port a heslo v nastavení monitoru a hodnoty se začnou sbírat.'
+                        )}
               </p>
             </>
           )}

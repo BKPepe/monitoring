@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { ApiMonitor } from '@/api/app-api';
+import { useTraces, type Traces } from '@/api/use-traces';
 import { Sparkline } from '@/components/sparkline';
 import { StatusWord } from '@/components/status-word';
 import { Input } from '@/components/ui/input';
@@ -22,9 +23,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useLanguage } from '@/context/language-context';
 import { metricSeverity, thresholdFor } from '@/lib/attention';
-import { windowFor } from '@/lib/chart-window';
 import { formatDuration } from '@/lib/metric-format';
-import { nestUnderAgents, processUsage } from '@/lib/monitor-grouping';
+import { nestUnderServers, processUsage } from '@/lib/monitor-grouping';
 import { STATUS_RANK, statusLabel } from '@/lib/status';
 import { cn, formatMs, formatPercent, formatRelative } from '@/lib/utils';
 
@@ -44,70 +44,6 @@ const typeIcon: Record<string, LucideIcon> = {
   agent_service: Radar,
 };
 
-/** Six-hour response-time traces for the table, and the window they cover. */
-interface LatencySeries {
-  points: Record<number, { t: number; v: number | null }[]>;
-  window: { from: number; to: number } | null;
-}
-
-/**
- * Mini latency trends for the table (mockup: a trend next to the value). One
- * light request per monitor after the list loads, for the first twelve.
- * Without data there is simply no sparkline.
- */
-function useLatencySeries(monitors: ApiMonitor[]): LatencySeries {
-  const [latencySeries, setLatencySeries] = React.useState<LatencySeries>({ points: {}, window: null });
-  // Keyed on the id list, not on the array: with the minute refresh a fresh
-  // array would re-fire twelve requests every minute for a six-hour trend.
-  const sparklineKey = React.useMemo(
-    () =>
-      monitors
-        .slice(0, 12)
-        .map((m) => m.id)
-        .join(','),
-    [monitors]
-  );
-  React.useEffect(() => {
-    if (sparklineKey === '') return;
-    let active = true;
-    const targets = sparklineKey.split(',').map((id) => ({ id: Number(id) }));
-    Promise.all(
-      targets.map((m) =>
-        fetch(`/status/api.php?action=metric_series&monitor_id=${m.id}&metric=response_time&period=6h`, {
-          credentials: 'include',
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then(
-            (data) =>
-              [
-                m.id,
-                // Nulls are kept: the sparkline draws a gap where nothing was
-                // measured. Filtering them out closed the gap and drew an
-                // outage as a smooth line. Timestamps are kept too: the
-                // sparkline's x is time, so an outage is as wide as it lasted (C-4).
-                Array.isArray(data?.points)
-                  ? data.points.map((p: [number, number]) => ({
-                      t: p[0] * 1000,
-                      v: typeof p[1] === 'number' ? p[1] : null,
-                    }))
-                  : [],
-              ] as const
-          )
-          .catch(() => [m.id, []] as const)
-      )
-    ).then((entries) => {
-      if (!active) return;
-      const map: LatencySeries['points'] = {};
-      for (const [id, vals] of entries) map[id] = vals;
-      setLatencySeries({ points: map, window: windowFor('6h', Date.now()) });
-    });
-    return () => {
-      active = false;
-    };
-  }, [sparklineKey]);
-  return latencySeries;
-}
-
 /**
  * The monitor list with everything the last check measured: a search, a tab
  * per state, and the table below them.
@@ -117,17 +53,22 @@ export function MonitorsPanel({
   counts,
   loading,
   error,
+  refreshKey,
 }: {
   monitors: ApiMonitor[];
   counts: Record<ApiMonitor['status'], number>;
   loading: boolean;
   /** Why the last request failed. The list may still be the older one. */
   error: string | null;
+  /** Changes when the trends are worth asking for again. */
+  refreshKey: number;
 }) {
   const { t } = useLanguage();
   const [query, setQuery] = React.useState('');
   const [filter, setFilter] = React.useState<StatusFilter>('all');
-  const latencySeries = useLatencySeries(monitors);
+  // The trend beside the latency, for the first twelve. Without data there is none.
+  const ids = monitors.slice(0, 12).map((m) => m.id);
+  const latencySeries = useTraces(ids, 'response_time', '6h', refreshKey);
   // Counts only for a list that arrived: "Vše (0)" before the first answer,
   // or after a failed one, was a zero nobody measured (V-18).
   const listKnown = !loading && !(error && monitors.length === 0);
@@ -235,7 +176,7 @@ export function MonitorsPanel({
 /** Figures in the table: mono, tabular, and never broken over two lines ("48 / ms"). */
 const NUM = 'px-2 font-mono text-xs tabular-nums whitespace-nowrap';
 
-function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeries: LatencySeries }) {
+function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeries: Traces }) {
   const { t, lang } = useLanguage();
 
   if (rows.length === 0) {
@@ -247,7 +188,7 @@ function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeri
       {/* Mobile: cards instead of the table - 8 columns cannot be read on a
           390 px screen even with a horizontal scroll. */}
       <div className="flex flex-col gap-2 px-4 pt-3 pb-4 md:hidden">
-        {nestUnderAgents(rows).map(({ row: monitor, child }) => {
+        {nestUnderServers(rows).map(({ row: monitor, child }) => {
           const usage = processUsage(monitor, rows);
           return (
             <Link
@@ -315,7 +256,7 @@ function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeri
             </TableRow>
           </TableHeader>
           <TableBody>
-            {nestUnderAgents(rows).map(({ row: monitor, child }) => (
+            {nestUnderServers(rows).map(({ row: monitor, child }) => (
               <TableRow key={monitor.id}>
                 <TableCell className={child ? 'pl-10' : 'pl-5'}>
                   <div className="flex items-center gap-2.5">

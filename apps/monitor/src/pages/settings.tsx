@@ -41,8 +41,9 @@ import { apiBody, appApi } from '@/api/app-api';
 import { useLanguage } from '@/context/language-context';
 import { PresetManager } from '@/components/preset-manager';
 import { MetricsTokenActions } from '@/components/metrics-token-actions';
+import { UpdatePanel } from '@/components/update-notice';
 import { GithubIcon, GoogleIcon } from '@/components/ui/brand-icons';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { LoadingState, ErrorState } from '@/components/ui/states';
 
 const API_BASE = '/status/api.php';
@@ -105,8 +106,8 @@ type SettingsMap = Record<string, string>;
  * the two drift). Older servers sent '' for a key that was never saved and
  * then read a stored '' as "off", so saving the form without touching the box
  * switched the router/agent alerts off. The server now answers the default and
- * refuses '' for a switch; the form still shows the default for '' (an older
- * server) and always posts an explicit '1' or '0'.
+ * refuses '' for a switch. The form still shows the default for '' (an older
+ * server) and posts a switch only when somebody moved it.
  */
 const SWITCH_DEFAULTS: Record<string, '0' | '1'> = {
   agent_notifications_enabled: '1',
@@ -115,11 +116,27 @@ const SWITCH_DEFAULTS: Record<string, '0' | '1'> = {
   quiet_hours_enabled: '0',
   daily_reminder_enabled: '1',
   escalation_enabled: '0',
+  update_notice: '1',
 };
 
 /** Default-on switches are on unless explicitly '0'; default-off ones only when '1'. */
 function switchOn(settings: SettingsMap, key: string): boolean {
   return SWITCH_DEFAULTS[key] === '1' ? settings[key] !== '0' : settings[key] === '1';
+}
+
+/**
+ * What this form changes: the keys whose box shows something else than the
+ * server holds. It used to post every key it had loaded, so a tab open since
+ * yesterday wrote yesterday's values over what somebody changed since then,
+ * and the first save froze every default. A switch is compared by what it
+ * shows, so the '' it may have come as never goes back.
+ */
+function changedSettings(settings: SettingsMap, saved: SettingsMap): SettingsMap {
+  return Object.fromEntries(
+    Object.entries(settings).filter(([key, value]) =>
+      key in SWITCH_DEFAULTS ? switchOn(settings, key) !== switchOn(saved, key) : value !== saved[key]
+    )
+  );
 }
 
 /** The origin of site_url, as the server reads it (bk_site_origin): a path in it is ignored. */
@@ -137,6 +154,14 @@ export function SettingsPage() {
   const { t } = useLanguage();
   const { session } = useSession();
   const [activeTab, setActiveTab] = useState<'obecne' | 'notifikace' | 'integrace' | 'vzhled' | 'presety'>('obecne');
+  // The side panel's line about a new version leads to its part of the first tab.
+  const { hash, key: visit } = useLocation();
+  const [toUpdate, setToUpdate] = useState(false);
+  useEffect(() => {
+    if (hash !== '#update') return;
+    setActiveTab('obecne');
+    setToUpdate(true);
+  }, [hash, visit]);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -203,8 +228,10 @@ export function SettingsPage() {
       const res = await fetch(`${API_BASE}?action=upload_logo`, { method: 'POST', credentials: 'include', body: fd });
       const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
-      // The server saved the setting itself; here we only mirror the new URL into the form.
+      // The server saved the setting itself. Here we only mirror the new URL
+      // into the form and into what the server holds.
       set('custom_logo_url', data.url);
+      setSavedSettings((prev) => ({ ...prev, custom_logo_url: data.url }));
     } catch (e) {
       setLogoError(e instanceof Error ? e.message : t('settings.logo_upload_failed', 'Nahrání loga selhalo.'));
     } finally {
@@ -212,20 +239,17 @@ export function SettingsPage() {
     }
   };
 
-  // Save all settings
+  // Save what this form changed.
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setError(null);
     try {
-      // Post what the boxes show, not the '' a never-saved key arrived as.
-      const payload: SettingsMap = { ...settings };
-      for (const key of Object.keys(SWITCH_DEFAULTS)) payload[key] = switchOn(settings, key) ? '1' : '0';
       const res = await fetch(`${API_BASE}?action=save_settings`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ settings: payload }),
+        body: JSON.stringify({ settings: changedSettings(settings, savedSettings) }),
       });
       const data = await apiBody(res);
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
@@ -428,7 +452,7 @@ export function SettingsPage() {
                   {settings.cron_key && (
                     <p className="text-3xs text-muted-foreground/60 mt-1 font-mono break-all">
                       {t('settings.cron_url_label', 'Cron URL:')}{' '}
-                      <code className="text-primary/80">{`${siteOrigin(settings.site_url)}/status/cron.php?key=${settings.cron_key}`}</code>
+                      <code className="text-primary/80">{`${siteOrigin(settings.site_url)}/status/cron.php?key=${encodeURIComponent(settings.cron_key)}`}</code>
                     </p>
                   )}
                 </div>
@@ -586,6 +610,30 @@ export function SettingsPage() {
                 hint={t('settings.agent_token_hint', 'Prázdné = agenti se registrují cron klíčem.')}
               />
             </Panel>
+            {/* Asked again once the switch is saved. */}
+            <UpdatePanel key={savedSettings.update_notice} reveal={toUpdate} setReveal={setToUpdate}>
+              <div>
+                <label className={switchCls}>
+                  <input
+                    type="checkbox"
+                    checked={switchOn(settings, 'update_notice')}
+                    onChange={(e) => set('update_notice', e.target.checked ? '1' : '0')}
+                    className="rounded border-border"
+                    disabled={isLocked('update_notice')}
+                  />
+                  <span>
+                    {t('update.switch', 'Jednou denně se zeptat GitHubu, jestli nevyšla nová verze')}
+                    {lockBadge('update_notice')}
+                  </span>
+                </label>
+                <p className={hintCls}>
+                  {t(
+                    'update.switch_hint',
+                    'GitHub se při tom dozví jen adresu serveru. Nová verze se pak ukáže správcům v aplikaci a přijde jim o ní jeden e-mail.'
+                  )}
+                </p>
+              </div>
+            </UpdatePanel>
           </div>
         )}
 

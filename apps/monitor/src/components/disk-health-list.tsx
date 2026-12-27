@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { HardDrive } from 'lucide-react';
 import type { MetricTone } from '@/api/types';
+import { useNow } from '@/components/charts/use-chart-theme';
 import { Sparkline } from '@/components/sparkline';
 import { RangeMeter } from '@/components/meter';
 import { StatBlock } from '@/components/stat-block';
@@ -212,7 +213,7 @@ const TRANSPORT_KEY: Record<string, { key: string; fallback: string }> = {
 /** Header line: what the disk is, and the one-sentence verdict about it. */
 function DiskHeading({ disk, tools }: { disk: StorageDisk; tools: AgentTools | null }) {
   const { t } = useLanguage();
-  const [nowSecs] = React.useState(() => Math.floor(Date.now() / 1000));
+  const nowSecs = Math.floor(useNow() / 1000);
   const { verdict, text } = verdictSentence(disk, tools?.pkg_manager ?? null, nowSecs, t);
   const smart = disk.smart ?? null;
 
@@ -525,7 +526,7 @@ function DiskHistory({ days }: { days: StorageHistoryDay[] }) {
 /** When SMART was last read and whether the disk has ever tested itself. */
 function DiskFooter({ disk }: { disk: StorageDisk }) {
   const { t } = useLanguage();
-  const [nowSecs] = React.useState(() => Math.floor(Date.now() / 1000));
+  const nowSecs = Math.floor(useNow() / 1000);
   const readAgo = readingAgo(num(disk.smart?.checked_at), nowSecs, t);
   const selftests = num(disk.smart?.selftest_count);
 

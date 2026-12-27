@@ -120,6 +120,11 @@ jobs:
           coverage: none
           extensions: mbstring, curl, pdo
 
+      # The library is not in the repository. A pull request that raises it
+      # goes through the suites, which send an e-mail with it.
+      - name: PHPMailer in the version composer.lock pins
+        run: bash scripts/assemble-php-lib.sh apps/status
+
       # The whole PHP gate in one command, the same one the deploy and
       # `npm run test:php` run: php -l, both suites, every run_*_lint.php it
       # finds (each says in its header why it exists) and dead code. Each
@@ -165,6 +170,9 @@ jobs:
           php-version: '8.4'
           extensions: mbstring, curl, pdo, pdo_mysql
 
+      - name: PHPMailer in the version composer.lock pins
+        run: bash scripts/assemble-php-lib.sh apps/status
+
       - name: Integrační testy api.php
         env:
           BK_TEST_DB_HOST: 127.0.0.1
@@ -192,6 +200,9 @@ jobs:
           # Verze pinnute zamerne: nova verze nastroje umi najit nove veci a
           # shodila by build na zmene, kterou nikdo neudelal.
           tools: phpstan:2.2.9, psalm:6.16.1
+
+      - name: PHPMailer in the version composer.lock pins
+        run: bash scripts/assemble-php-lib.sh apps/status
 
       # config.php se necommituje (drzi pristupy k DB), ale kod ho vyzaduje.
       - name: Doplnit config ze vzoru

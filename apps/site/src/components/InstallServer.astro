@@ -12,7 +12,7 @@
 // comes from .github/workflows/release.yml.
 import Fold from './Fold.astro';
 import Words from './Words.astro';
-import { RELEASE_SUMS_URL, RELEASE_ZIP_URL } from '../config';
+import { GITHUB_REPO_URL, RELEASE_SUMS_URL, RELEASE_ZIP_URL } from '../config';
 import { dicts, type Lang } from '../i18n';
 
 interface Props {
@@ -33,6 +33,8 @@ const sourceBuild = [
 ].join('\n');
 
 const cronCommand = 'php -q /home/USER/public_html/status/cron.php >/dev/null 2>&1';
+// For a hosting that calls an address instead of running a command.
+const cronUrl = 'https://YOUR-DOMAIN/status/cron.php?key=YOUR_CRON_KEY';
 
 // The five connection constants of config.sample.php, nothing invented.
 const configLines = [
@@ -92,10 +94,12 @@ const configLines = [
       <p><a href={RELEASE_SUMS_URL} data-release="download">{t.verify.link}</a></p>
     </Fold>
     <Fold id="cron" title={t.cronLine.title}>
-      <p><Words text={t.cronLine.cpanel} /></p>
-      {/* cPanel's Command field takes the command alone: the five stars come
-          from the schedule picker, and pasted in front they break it. */}
+      <p><Words text={t.cronLine.panel} /></p>
+      {/* The panel's field takes the command alone: the five stars come from
+          the schedule next to it, and pasted in front they break it. */}
       <div class="code"><pre><code>{cronCommand}</code></pre></div>
+      <p>{t.cronLine.url}</p>
+      <div class="code"><pre><code>{cronUrl}</code></pre></div>
       <p>{t.cronLine.crontab}</p>
       <div class="code"><pre><code>{`* * * * * ${cronCommand}`}</code></pre></div>
     </Fold>
@@ -106,6 +110,8 @@ const configLines = [
     </Fold>
     <Fold id="update" title={t.update.title}>
       <p><Words text={t.update.text} /></p>
+      <p>{t.update.news}</p>
+      <p><a href={GITHUB_REPO_URL} rel="noopener">{t.update.link}</a></p>
     </Fold>
     <Fold id="manual" title={t.manual.title}>
       <p><Words text={t.manual.schema} /></p>

@@ -7,6 +7,7 @@ import { apiBody, appApi } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { certificateProblem } from '@/lib/certificate';
+import { everyWhileVisible } from '@/lib/every-while-visible';
 import { pluralForm } from '@/lib/plural';
 import { formatNumber } from '@/lib/metric-format';
 import { LoadingState, ErrorState } from '@/components/ui/states';
@@ -45,6 +46,7 @@ export function WebsitesPage() {
   const [websites, setWebsites] = useState<WebMonitor[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const listFailed = loadError !== null;
   const [showAddModal, setShowAddModal] = useState(false);
   const [newName, setNewName] = useState('');
@@ -79,9 +81,9 @@ export function WebsitesPage() {
   const loadDomains = domains.load;
 
   // SLA windows come from the light cached endpoint - sla_report with full
-  // outage details takes up to 3.7 s and does not belong here.
-  useEffect(() => {
-    let active = true;
+  // outage details takes up to 3.7 s and does not belong here. The code of the
+  // latest check comes with them, so this is read as often as the list is.
+  const loadOverview = React.useCallback(() => {
     fetch('/status/api.php?action=websites_overview', { credentials: 'include' })
       .then(async (r) => {
         // Signed out, the overview is simply not for this visitor - no error.
@@ -91,22 +93,20 @@ export function WebsitesPage() {
         return d;
       })
       .then((d) => {
-        if (!active || !d) return;
+        if (!d) return;
         if (typeof d.slaGoal === 'number') setSlaGoal(d.slaGoal);
         if (typeof d.sslAlertDays === 'number' && d.sslAlertDays > 0) setSslAlertDays(d.sslAlertDays);
         if (d.monitors && typeof d.monitors === 'object') setSlaByMonitor(d.monitors);
         setOverviewError(null);
       })
       .catch((err: unknown) => {
-        if (active) setOverviewError(err instanceof Error ? err.message : String(err));
+        // A code from before the outage must not stand beside the state of now.
+        setSlaByMonitor({});
+        setOverviewError(err instanceof Error ? err.message : String(err));
       });
-    return () => {
-      active = false;
-    };
   }, []);
 
   const loadWebsites = React.useCallback(() => {
-    setLoading(true);
     appApi
       .getMonitorList()
       .then(({ monitors: rows, sslAlertDays: listDays }) => {
@@ -145,14 +145,21 @@ export function WebsitesPage() {
       .finally(() => setLoading(false));
   }, [t]);
 
+  // The state and the code of a website change together, so they are always read
+  // together: a repaired one stood beside a red 500 until the page was reopened.
+  const loadStates = React.useCallback(() => {
+    loadWebsites();
+    loadOverview();
+  }, [loadWebsites, loadOverview]);
   useEffect(() => {
-    loadWebsites();
-  }, [loadWebsites]);
-  // A website just added brings its domain, so both are read again.
+    loadStates();
+    return everyWhileVisible(loadStates, 60_000);
+  }, [loadStates]);
+  // A website just added brings its domain, so that is read again too.
   const reload = React.useCallback(() => {
-    loadWebsites();
+    loadStates();
     loadDomains();
-  }, [loadWebsites, loadDomains]);
+  }, [loadStates, loadDomains]);
   usePageChrome({ onRefresh: reload });
 
   const handleAddWebsite = async (e: React.FormEvent) => {
@@ -162,6 +169,7 @@ export function WebsitesPage() {
     const formattedUrl = newUrl.startsWith('http://') || newUrl.startsWith('https://') ? newUrl : `https://${newUrl}`;
 
     setSaving(true);
+    setSaveError(null);
     try {
       const res = await fetch('/status/api.php?action=save_monitor', {
         method: 'POST',
@@ -176,7 +184,7 @@ export function WebsitesPage() {
       setShowAddModal(false);
       reload();
     } catch {
-      setLoadError(t('websites.save_error', 'Web se nepodařilo uložit.'));
+      setSaveError(t('websites.save_error', 'Web se nepodařilo uložit.'));
     } finally {
       setSaving(false);
     }
@@ -289,7 +297,7 @@ export function WebsitesPage() {
             );
           }
           const days = (w: WebMonitor) => w.details!.ssl_days_remaining as number;
-          const expired = withSsl.filter((w) => days(w) <= 0);
+          const expired = withSsl.filter((w) => days(w) < 0);
           // The same limit cron alerts at (Settings), not a second one of its own.
           const expiring = sslAlertDays === null ? [] : withSsl.filter((w) => days(w) <= sslAlertDays);
           const soonest = Math.min(...withSsl.map(days));
@@ -371,6 +379,7 @@ export function WebsitesPage() {
       )}
       {!listFailed && <DomainsFailed domains={domains} />}
       {loadError && <ErrorState message={loadError} />}
+      {saveError && <ErrorState message={saveError} />}
 
       {/* New website form */}
       {showAddModal && isAdmin && (
@@ -485,7 +494,7 @@ export function WebsitesPage() {
                   const problem = certificateProblem(web.details?.cert_state, web.details?.cert_host, t);
                   // Colour only near the alert limit; a valid certificate is plain text.
                   const cls =
-                    days <= 0
+                    days < 0
                       ? 'text-down'
                       : problem !== null || (sslAlertDays !== null && days <= sslAlertDays)
                         ? 'text-warning'
@@ -494,12 +503,14 @@ export function WebsitesPage() {
                     <div>
                       {label}
                       <p className={cn('mt-0.5 text-xs font-semibold', cls)}>
-                        {days <= 0
+                        {days < 0
                           ? t('websites.ssl_state_expired', 'Vypršel!')
                           : (problem ??
-                            (web.details?.cert_state === 'off'
-                              ? t('websites.ssl_state_unchecked', { days }, `Neověřuje se — vyprší za ${days} dní`)
-                              : t('websites.ssl_state_valid', { days }, `Platný — vyprší za ${days} dní`)))}
+                            (days === 0
+                              ? t('cert.last_day', 'Vyprší do 24 hodin')
+                              : web.details?.cert_state === 'off'
+                                ? t('websites.ssl_state_unchecked', { days }, `Neověřuje se — vyprší za ${days} dní`)
+                                : t('websites.ssl_state_valid', { days }, `Platný — vyprší za ${days} dní`)))}
                         {validTo ? (
                           <span className="text-muted-foreground font-normal">
                             {' '}
@@ -594,13 +605,19 @@ export function WebsitesPage() {
                         {t('websites.cpanel_resources', 'Zdroje hostingu (sdílené účtem):')}
                       </span>
                       {/* "UAPI OK" was printed whatever the exporter sent: figures of
-                          the whole server from its fallbacks, or nothing at all. */}
+                          the whole server from its fallbacks, or nothing at all. Or
+                          when it had stopped sending: the server keeps its last
+                          figures for a while and sends the error next to them. */}
                       {(() => {
                         const cp = web.details.cpanel_stats;
                         const figures = [cp.disk, cp.memory, cp.cpu, cp.processes, cp.database, cp.bandwidth].filter(
                           (f): f is { source?: string } => f != null
                         );
-                        return figures.length === 0 ? (
+                        return web.details.cpanel_stats_error ? (
+                          <span className="text-warning">
+                            {t('websites.cpanel_last_known', 'Poslední známé hodnoty')}
+                          </span>
+                        ) : figures.length === 0 ? (
                           <span className="text-warning">{t('websites.cpanel_empty', 'Bez hodnot')}</span>
                         ) : figures.some((f) => f.source) ? (
                           <span className="text-warning">

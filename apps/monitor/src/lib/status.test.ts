@@ -74,7 +74,7 @@ describe('statusMeta (rozhodnutí 5.10)', () => {
 describe('statusLabel a filtr', () => {
   it('pojmenuje oba neznámé stavy různě', () => {
     const t = (key: string, fallback?: unknown) => echo(key, fallback);
-    expect(statusLabel('unknown_new', t)).toBe('Čeká na první data');
+    expect(statusLabel('unknown_new', t)).toBe('Čeká na data');
     expect(statusLabel('unknown_stale', t)).toBe('Agent mlčí');
     expect(statusLabel('down', t)).toBe('Výpadek');
   });

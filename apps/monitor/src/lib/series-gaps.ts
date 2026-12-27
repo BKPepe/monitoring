@@ -53,20 +53,40 @@ export function insertGaps(points: MetricPoint[], options: GapOptions = {}): Met
   for (let i = 0; i < points.length; i++) {
     const point = points[i];
     const prev = points[i - 1];
-    if (prev && prev.v != null && point.v != null) {
+    // A step within the floor is a gap at no cadence. Nearly all of them are,
+    // and looking for the cadence around each took a month of a device seconds.
+    if (prev && prev.v != null && point.v != null && point.t - prev.t > floorMs) {
       // The cadence is measured LOCALLY: when the schedule changes inside the
       // window - the cron was retimed, the agent's interval edited - a single
       // global median makes every ordinary step of the slower era look like an
       // outage and shreds the chart into hundreds of false breaks.
       const local = medianOf(neighbourSteps(steps, i - 1, localWindow)) ?? global;
-      const threshold = Math.max(local * factor, floorMs);
-      if (point.t - prev.t > threshold) {
+      if (point.t - prev.t > local * factor) {
         out.push({ t: prev.t + local, v: null });
       }
     }
     out.push(point);
   }
   return out;
+}
+
+/**
+ * Brings series that are drawn on top of each other onto one list of times.
+ *
+ * ECharts adds the n-th point of the upper one to the n-th point of the lower
+ * one and never looks at the time. After an hour without the backup modem a
+ * download of the main line was drawn an hour later, as if the backup had
+ * carried it.
+ *
+ * What one of them did not measure is null in that one only. A hole is marked
+ * where none of them has anything, so a link that is away tears its own band
+ * and leaves the other one whole.
+ */
+export function onOneTimeline(series: MetricPoint[][]): MetricPoint[][] {
+  const measured = series.map((points) => new Map(points.filter((p) => p.v != null).map((p) => [p.t, p.v])));
+  const times = [...new Set(measured.flatMap((values) => [...values.keys()]))].sort((a, b) => a - b);
+  const marked = insertGaps(times.map((t) => ({ t, v: 0 })));
+  return measured.map((values) => marked.map(({ t }) => ({ t, v: values.get(t) ?? null })));
 }
 
 /** Steps around index `at`, used to judge one hole against its own era. */

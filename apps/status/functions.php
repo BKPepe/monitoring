@@ -269,6 +269,26 @@ function bk_version_is_older(?string $have, ?string $latest): bool {
     return version_compare($have, $latest, '<');
 }
 
+/**
+ * Why an agent that updates itself still runs without the version offered to
+ * it (`update_failed`): the reason, and for `space` the kB it needs and the kB
+ * that are free. Empty when it says nothing, or speaks of another version. Pure.
+ *
+ * @return array{}|array{0: string, 1?: int, 2?: int}
+ */
+function bk_agent_update_failed(mixed $raw, ?string $offered): array {
+    if (!is_array($raw) || $offered === null || ($raw['version'] ?? null) !== $offered) {
+        return [];
+    }
+    $why = $raw['why'] ?? null;
+    if ($why === 'space') {
+        $need = bk_ranged_int($raw['need_kb'] ?? null, 1, 10 ** 9);
+        $free = bk_ranged_int($raw['free_kb'] ?? null, 0, 10 ** 9);
+        return $need !== null && $free !== null ? [$why, $need, $free] : [];
+    }
+    return in_array($why, ['write', 'download', 'checksum', 'refused'], true) ? [$why] : [];
+}
+
 function bk_get_agent_latest_version($agent_type) {
     $agent_files = bk_agent_files();
     if (!isset($agent_files[$agent_type])) {
@@ -959,7 +979,8 @@ function bk_rollup_daily_metrics(PDO $pdo, int $days = 2): int {
 
     foreach (bk_metric_column_map() as $metric_key => $def) {
         $col = $def['col'] ?? null;
-        if ($col === null) {
+        // The average of a counter means nothing, see bk_rollup_counter_days().
+        if ($col === null || !empty($def['counter'])) {
             continue;
         }
         // A column name cannot be a bound parameter; it comes from our own map
@@ -994,6 +1015,54 @@ function bk_rollup_daily_metrics(PDO $pdo, int $days = 2): int {
         }
     }
 
+    return $written;
+}
+
+/** The daily rows of a counter hold its increments, under a key of their own. Those from before v0.1.6 hold its totals. */
+const BK_COUNTER_DAY_SUFFIX = '_inc';
+
+/**
+ * The counters' part of the daily aggregation. A day is the sum of the
+ * increments read in it, avg_val x samples as with a step metric.
+ *
+ * One monitor and one day at a time: a month of a router's minutes does not
+ * fit into the memory of a small hosting. The hour before midnight is read
+ * too, it gives the first reading of the day the one before it.
+ *
+ * @param int $days how many days before today
+ * @return int rows written
+ */
+function bk_rollup_counter_days(PDO $pdo, int $days): int {
+    $columns = [];
+    foreach (bk_metric_column_map() as $metric_key => $def) {
+        if (!empty($def['counter'])) {
+            $columns[$metric_key] = $def['col'];
+        }
+    }
+    $list = implode(', ', $columns);
+    $ids = $pdo->prepare("SELECT DISTINCT monitor_id FROM vps_metrics WHERE checked_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY) AND COALESCE({$list}) IS NOT NULL");
+    $ids->execute([$days]);
+    $read = $pdo->prepare("SELECT UNIX_TIMESTAMP(checked_at) AS ts, DATE_FORMAT(checked_at, '%Y-%m-%d') AS day, {$list} FROM vps_metrics
+        WHERE monitor_id = ? AND checked_at >= DATE_SUB(?, INTERVAL 1 HOUR) AND checked_at < DATE_ADD(?, INTERVAL 1 DAY) ORDER BY checked_at");
+    $write = $pdo->prepare("INSERT INTO metrics_daily (monitor_id, day, metric_key, min_val, avg_val, max_val, samples) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE min_val = VALUES(min_val), avg_val = VALUES(avg_val), max_val = VALUES(max_val), samples = VALUES(samples)");
+    $today = (string)$pdo->query("SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d')")->fetchColumn();
+    $written = 0;
+    foreach ($ids->fetchAll(PDO::FETCH_COLUMN) as $monitor_id) {
+        for ($ago = $days; $ago >= 0; $ago--) {
+            $day = date('Y-m-d', (int)strtotime("{$today} -{$ago} days"));
+            $read->execute([$monitor_id, "{$day} 00:00:00", "{$day} 00:00:00"]);
+            $rows = $read->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($columns as $metric_key => $col) {
+                $readings = array_values(array_filter($rows, static fn (array $row): bool => $row[$col] !== null));
+                $of = bk_counter_sums(array_map('floatval', array_column($readings, $col)), array_map('intval', array_column($readings, 'ts')), array_column($readings, 'day'))[$day] ?? null;
+                if ($of !== null) {
+                    $write->execute([$monitor_id, $day, $metric_key . BK_COUNTER_DAY_SUFFIX, $of['min'], $of['sum'] / $of['count'], $of['max'], $of['count']]);
+                    $written++;
+                }
+            }
+        }
+    }
     return $written;
 }
 
@@ -1050,7 +1119,7 @@ function bk_metric_column_map(): array {
     'swap' => ['col' => 'swap_usage', 'unit' => '%', 'label' => 'Využití swapu'],
     'disk_io_read' => ['col' => 'disk_io_read_kbps', 'unit' => 'KB/s', 'label' => 'Čtení z disku'],
     'disk_io_write' => ['col' => 'disk_io_write_kbps', 'unit' => 'KB/s', 'label' => 'Zápis na disk'],
-    'net_errors' => ['col' => 'net_errors', 'unit' => '', 'label' => 'Síťové chyby'],
+    'net_errors' => ['col' => 'net_errors', 'unit' => '', 'label' => 'Síťové chyby', 'step' => true],
     'iowait' => ['col' => 'iowait_pct', 'unit' => '%', 'label' => 'Čekání na I/O'],
     'inode_usage' => ['col' => 'inode_usage_pct', 'unit' => '%', 'label' => 'Využití inodů'],
     // These two series read the SAME column (how many people are online) and
@@ -1406,6 +1475,22 @@ function bk_counter_deltas(array $values, ?array $timestamps = null): array {
 }
 
 /**
+ * The increments of a counter over rows that others write too, each at the
+ * index of its row. The check of a TeamSpeak server adds a row a minute next
+ * to the reports of the agent on its machine, and a row without the counter is
+ * no gap in the counter's own readings. The time between them still is one.
+ *
+ * @param array<int,float|null> $values
+ * @param array<int,int> $timestamps
+ * @return array<int,float|null>
+ */
+function bk_counter_deltas_among(array $values, array $timestamps): array {
+    $read = array_filter($values, static fn (?float $v): bool => $v !== null);
+    $deltas = bk_counter_deltas(array_values($read), array_values(array_intersect_key($timestamps, $read)));
+    return array_replace(array_fill_keys(array_keys($values), null), array_combine(array_keys($read), $deltas));
+}
+
+/**
  * The family a metric belongs to, for the correlation panel (charts-29).
  *
  * Load 1/5/15 are one number averaged three ways and the RAM columns are one
@@ -1511,22 +1596,19 @@ function bk_attention_reasons(array $m): array {
     } elseif ($state['key'] === 'unknown_stale') {
         $out[] = ['kind' => 'status_unknown_stale', 'severity' => 'warning', 'params' => []];
     }
-    // An active check aimed at a private address never succeeds from the
-    // hosting; every outage it reports is false.
-    if (in_array((string)($m['type'] ?? ''), ['web', 'port', 'minecraft', 'teamspeak', 'discord', 'dns'], true)
-        && (string)($m['target'] ?? '') !== ''
-        && bk_validate_import_target((string)$m['target']) !== null) {
+    if (bk_target_out_of_reach((string)($m['type'] ?? ''), (string)($m['target'] ?? ''))) {
         $out[] = ['kind' => 'unreachable', 'severity' => 'warning', 'params' => []];
     }
     $ssl = $m['ssl_days'] ?? null;
     if (is_int($ssl) && $ssl <= (int)($m['ssl_alert_days'] ?? 14)) {
-        $out[] = $ssl <= 0
+        // 0 are the last 24 hours of a certificate that still holds.
+        $out[] = $ssl < 0
             ? ['kind' => 'ssl_expired', 'severity' => 'critical', 'params' => []]
             : ['kind' => 'ssl_expiring', 'severity' => 'warning', 'params' => [$ssl]];
     }
     // The expired one is said just above.
     $cert = $m['cert']['cert_state'] ?? null;
-    if (in_array($cert, BK_CERT_PROBLEMS, true) && !($cert === 'expired' && is_int($ssl) && $ssl <= 0)) {
+    if (in_array($cert, BK_CERT_PROBLEMS, true) && !($cert === 'expired' && is_int($ssl) && $ssl < 0)) {
         $out[] = ['kind' => 'ssl_invalid', 'severity' => 'warning', 'params' => [$cert, (string)($m['cert']['cert_host'] ?? '')],
             'since' => (int)($m['cert']['cert_since'] ?? 0)];
     }
@@ -1540,7 +1622,7 @@ function bk_attention_reasons(array $m): array {
     $latest = $m['agent_latest'] ?? null;
     $running = $m['agent_version'] ?? null;
     if (is_string($latest) && is_string($running) && $running !== '' && bk_version_is_older($running, $latest)) {
-        $out[] = ['kind' => 'agent_update', 'severity' => 'info', 'params' => [$latest, $running]];
+        $out[] = ['kind' => 'agent_update', 'severity' => 'info', 'params' => [$latest, $running, ...bk_agent_update_failed($m['update_failed'] ?? null, $latest)]];
     }
     return $out;
 }
@@ -1739,6 +1821,150 @@ function bk_counter_delta_points(array $points): array {
         }
     }
     return $out;
+}
+
+/** A measured number as JSON writes it: 5 for 5.0, and a string from the database as a number. */
+function bk_json_number(int|float|string $value): string {
+    return is_int($value) ? (string)$value : (string)json_encode((float)$value);
+}
+
+/**
+ * The readings of many columns, written as JSON while they are read.
+ *
+ * Thirty days of a router are 43 200 rows of about a hundred columns. Loaded
+ * at once, with an array for every value, they took almost a gigabyte, and a
+ * hosting that allows less answered with an error in place of every chart.
+ * Here a row is gone as soon as its values are written down.
+ *
+ * With $shared the times are one list for all the columns and a column holds
+ * a value for each of them, null where it has none. Repeating the time beside
+ * every value made the answer four times as long. Without it a column holds
+ * its own [time, value] pairs.
+ *
+ * @param iterable<array<string, mixed>> $rows `ts` and the columns, ascending by time
+ * @param list<string> $columns
+ * @param list<string> $counters which of them are cumulative: those give their
+ *   increments, by the rule of bk_counter_delta_points()
+ * @return array{times: string, columns: array<string, string>} the insides of
+ *   JSON lists. A column nobody measured in the window is an empty one.
+ */
+function bk_series_json(iterable $rows, array $columns, array $counters, bool $shared): array {
+    $times = [];
+    $text = array_fill_keys($columns, '');
+    $missing = array_fill_keys($columns, 0);
+    // A counter's increments need the pace of its readings, so its own ones
+    // wait for the end: the value and which of the times it belongs to.
+    $read = array_fill_keys($counters, []);
+    $read_at = $read;
+    foreach ($rows as $row) {
+        $at = count($times);
+        $times[] = (int)$row['ts'];
+        foreach ($columns as $column) {
+            $value = $row[$column];
+            if (isset($read[$column])) {
+                if ($value !== null) {
+                    $read[$column][] = (float)$value;
+                    $read_at[$column][] = $at;
+                }
+            } elseif ($value === null) {
+                $missing[$column]++;
+            } elseif ($shared) {
+                $text[$column] .= str_repeat('null,', $missing[$column]) . bk_json_number($value) . ',';
+                $missing[$column] = 0;
+            } else {
+                $text[$column] .= '[' . $times[$at] . ',' . bk_json_number($value) . '],';
+            }
+        }
+    }
+    foreach ($counters as $column) {
+        $own_times = array_map(static fn (int $at): int => $times[$at], $read_at[$column]);
+        $next = 0;
+        foreach (bk_counter_deltas($read[$column], $own_times) as $i => $delta) {
+            if ($delta === null) {
+                continue;
+            }
+            $added = bk_json_number(round($delta, 2));
+            $at = $read_at[$column][$i];
+            $text[$column] .= $shared ? str_repeat('null,', $at - $next) . $added . ',' : '[' . $times[$at] . ',' . $added . '],';
+            $next = $at + 1;
+        }
+        $missing[$column] = count($times) - $next;
+    }
+    foreach ($columns as $column) {
+        // Up to the last of the times, unless there is nothing at all.
+        if ($shared && $text[$column] !== '') {
+            $text[$column] .= str_repeat('null,', $missing[$column]);
+        }
+        $text[$column] = rtrim($text[$column], ',');
+    }
+    return ['times' => $shared ? implode(',', $times) : '', 'columns' => $text];
+}
+
+/**
+ * The increments of a counter added up by the hour or the day of the later
+ * reading: $buckets says under which key each reading belongs.
+ *
+ * Highest minus lowest is no such sum. With a restart in between it is all the
+ * counter had reached before it. An increment without a knowable value
+ * (bk_counter_deltas) is left out, so a sum is a lower bound, and a bucket
+ * without a single increment is missing.
+ *
+ * @param list<float> $values ascending by time
+ * @param list<int> $timestamps
+ * @param list<string> $buckets
+ * @return array<string, array{sum: float, min: float, max: float, count: int}>
+ */
+function bk_counter_sums(array $values, array $timestamps, array $buckets): array {
+    $sums = [];
+    foreach (bk_counter_deltas($values, $timestamps) as $i => $delta) {
+        if ($delta === null) {
+            continue;
+        }
+        $of = $sums[$buckets[$i]] ?? ['sum' => 0.0, 'min' => $delta, 'max' => $delta, 'count' => 0];
+        $sums[$buckets[$i]] = [
+            'sum' => $of['sum'] + $delta,
+            'min' => min($of['min'], $delta),
+            'max' => max($of['max'], $delta),
+            'count' => $of['count'] + 1,
+        ];
+    }
+    return $sums;
+}
+
+/**
+ * The days of a counter as points of a chart, [[ts, increment], ...], from the
+ * rows of metrics_daily under both of its keys (bk_rollup_counter_days).
+ *
+ * A day from before v0.1.6 kept the lowest and the highest total. When the
+ * highest of the day before lies between them, the counter was reset in the
+ * middle, and what was added is not knowable any more. The first of such days
+ * is left out when the next one stayed under it the whole day.
+ *
+ * @param list<array<string, mixed>> $rows day, metric_key, min_val, avg_val, max_val and samples, ascending by day
+ * @return list<array{0:int,1:float}>
+ */
+function bk_counter_day_points(array $rows): array {
+    $added = [];
+    $totals = [];
+    foreach ($rows as $row) {
+        if (str_ends_with((string)$row['metric_key'], BK_COUNTER_DAY_SUFFIX)) {
+            $added[$row['day']] = round((float)$row['avg_val'] * (int)$row['samples']);
+        } elseif ($row['min_val'] !== null && $row['max_val'] !== null) {
+            $totals[$row['day']] = [(float)$row['min_val'], (float)$row['max_val']];
+        }
+    }
+    $days = array_keys($totals);
+    foreach ($days as $i => $day) {
+        [$low, $high] = $totals[$day];
+        $before = $i > 0 ? $totals[$days[$i - 1]][1] : null;
+        $reset = $before !== null ? $low < $before && $before <= $high : isset($days[1]) && $totals[$days[1]][1] < $high;
+        if (!$reset) {
+            $added[$day] ??= round($high - $low);
+        }
+    }
+    ksort($added);
+    // Local midnight from PHP, as the other daily series have it.
+    return array_map(static fn (string $day, float $sum): array => [(int)strtotime($day), $sum], array_keys($added), array_values($added));
 }
 
 /**
@@ -2005,6 +2231,7 @@ function bk_client_user_agent(): ?string {
  *   - the configured time has passed since creation
  *   - it has not escalated yet (escalated_at is empty) - otherwise it would
  *     repeat on every cron run and train people to ignore it like the first one
+ *   - the monitor is not in maintenance: who switched that on knows about it
  *
  * @param array $incident Row from `incidents`
  * @param int   $after_mins Minutes without acknowledgement before escalating
@@ -2025,6 +2252,9 @@ function bk_escalation_due(array $incident, int $after_mins, ?int $now = null): 
     }
     if (!empty($incident['escalated_at'])) {
         return ['escalate' => false, 'reason' => 'incident už eskaloval', 'waiting_secs' => null];
+    }
+    if (is_in_maintenance($incident)) {
+        return ['escalate' => false, 'reason' => 'monitor je v údržbě', 'waiting_secs' => null];
     }
 
     $created_raw = $incident['created_at'] ?? null;
@@ -2094,7 +2324,8 @@ function bk_process_escalations(PDO $pdo, ?int $now = null): array {
     try {
         $stmt = $pdo->query("
             SELECT i.id, i.title, i.impact, i.status, i.created_at, i.resolved_at,
-                   i.acknowledged_at, i.escalated_at, i.monitor_id, m.name AS monitor_name
+                   i.acknowledged_at, i.escalated_at, i.monitor_id, m.name AS monitor_name,
+                   m.maintenance, m.maintenance_start, m.maintenance_end
             FROM incidents i
             LEFT JOIN monitors m ON m.id = i.monitor_id
             WHERE i.status != 'resolved' AND i.escalated_at IS NULL AND (i.monitor_id IS NULL OR m.archived_at IS NULL)
@@ -2206,7 +2437,9 @@ function bk_heartbeat_generate_token(): string {
  *   up      - the signal arrived in time and the job reports success
  *   down    - either the job missed the interval + grace, or it directly
  *             reported failure (?status=fail)
- *   unknown - it never reported yet, or has no interval configured
+ *   unknown - it never reported yet, has no interval configured, or was to
+ *             report while the monitoring itself stood still or the monitor
+ *             was in the archive, where its signals are refused
  *
  * The last one matters: a monitor that never got a signal is NOT down.
  * We know nothing about it. Created as 'down' it would alert on an outage
@@ -2256,10 +2489,20 @@ function bk_heartbeat_evaluate(array $monitor, ?int $now = null): array {
     // machine). Treated as fresh, but zero would claim it arrived just now.
     $age = $now - $last_ts;
 
+    // By when the job has to be heard. A signal it was to send while the
+    // monitoring stood still is lost, and only the next one can tell. Back
+    // from the archive it has a whole interval from that moment.
+    $restored_at = (int)(bk_monitor_details($monitor)['restored_at'] ?? 0);
+    $restored = $restored_at > $last_ts;
+    $wait = bk_heartbeat_due(max($last_ts, $restored_at), $interval, $grace, bk_rhythm()['standstills']) + $grace - $last_ts;
+    // The limit as it is set, an hour longer over the end of summer time.
+    $in_time = bk_heartbeat_due($last_ts, $interval, $grace, []) + $grace - $last_ts;
+
     // A reported failure beats age: the job ran on time but ended in error.
     // Staying silent just because the signal arrived would reduce the watchdog
     // to checking that cron starts - not that the backup was made.
-    if (($monitor['heartbeat_last_result'] ?? null) === 'fail' && $age <= $deadline) {
+    // One from before the archive is history, unless it is still in time.
+    if (($monitor['heartbeat_last_result'] ?? null) === 'fail' && $age <= ($restored ? $in_time : $wait)) {
         $msg = trim((string)($monitor['heartbeat_last_message'] ?? ''));
         return [
             'status' => 'down',
@@ -2272,7 +2515,7 @@ function bk_heartbeat_evaluate(array $monitor, ?int $now = null): array {
         ];
     }
 
-    if ($age > $deadline) {
+    if ($age > $wait) {
         return [
             'status' => 'down',
             'error' => sprintf(
@@ -2284,7 +2527,18 @@ function bk_heartbeat_evaluate(array $monitor, ?int $now = null): array {
             ),
             'age_secs' => $age,
             'deadline_secs' => $deadline,
-            'overdue_secs' => $age - $deadline,
+            'overdue_secs' => $age - $wait,
+        ];
+    }
+
+    if ($age > $in_time) {
+        return [
+            'status' => 'unknown',
+            'error' => ($restored ? 'Když se měla úloha ozvat, byl monitor v archivu.' : 'Když se měla úloha ozvat, monitoring sám nebyl dostupný.')
+                . ' Další hlášení čeká do ' . date('j. n. Y H:i', $last_ts + $wait) . '.',
+            'age_secs' => $age,
+            'deadline_secs' => $deadline,
+            'overdue_secs' => null,
         ];
     }
 
@@ -2295,6 +2549,41 @@ function bk_heartbeat_evaluate(array $monitor, ?int $now = null): array {
         'deadline_secs' => $deadline,
         'overdue_secs' => null,
     ];
+}
+
+/**
+ * When a job's next signal is due: the first one it was not to send while the
+ * monitoring stood still. Pure.
+ *
+ * It may come as late as its grace allows, and a little early when the last
+ * one was late. A standstill excuses it when the two were no further apart
+ * than the standstill was long, or five minutes: two runs of cron left out at
+ * one in the morning say nothing about the backup at two.
+ *
+ * A job that died must not wait for ever on a hosting that stands still every
+ * night. So it is excused seven times at most, and only until the monitoring
+ * has listened in vain for two and a half of its intervals.
+ *
+ * When summer time ends in between, what runs by the clock comes an hour later.
+ *
+ * @param list<array{0: int, 1: int}> $standstills ascending
+ */
+function bk_heartbeat_due(int $last, int $interval, int $grace, array $standstills): int {
+    $early = max(60, min($grace, intdiv($interval, 4)));
+    $nth = static fn (int $n): int => $last + $n * $interval
+        + ($interval < 7200 ? 0 : max(0, (int)date('Z', $last) - (int)date('Z', $last + $n * $interval)));
+    $due = $nth($n = 1);
+    $excused = $deaf = 0;
+    foreach ($standstills as [$from, $to]) {
+        $near = max(300, $to - $from);
+        if ($from <= $due + min($grace, $near) && $to >= $due - min($early, $near)
+            && $excused < 7 && $due - $last - $deaf <= 2.5 * $interval) {
+            $excused++;
+            $due = $nth($n += intdiv($to + $early - $due, $interval) + 1);
+        }
+        $deaf += max(0, $to - max($from, $last));
+    }
+    return $due;
 }
 
 /**
@@ -2324,104 +2613,108 @@ function bk_format_duration_secs(int $secs): string {
 }
 
 /**
- * Evaluates whether a monitor's latency is persistently degraded.
+ * Whether a monitor's response is slow for good.
  *
  * Monitoring could only say "the service is down". A site that slowed from
  * 80 ms to 900 ms and stayed there was still "up" and nobody ever learned.
  *
+ * Every check of the window has to be over the limit to raise the alert, and
+ * every one under it to end it. One slow answer (an overloaded DNS resolver, a
+ * lost packet) is noise. And while one good answer ended the alert, a response
+ * that moves around the limit sent a pair of messages many times a day.
  *
- * The condition is strict on purpose: both the AVERAGE and ALL checks in the
- * window must sit above the threshold. One slow response (overloaded DNS
- * resolver, random packet loss) is noise, not an incident - and an alert
- * that cries at noise teaches everyone to ignore it within a week.
+ * The window is as long as the monitor says, and no shorter than two steps of
+ * whoever measures. The oldest check has to be nearly as old as the window:
+ * two slow answers after an outage, or after a night in which nothing was
+ * checked, are not five minutes of a slow response.
  *
- * The window holds every 'up' row with a response time from the last
- * latency_threshold_mins minutes except a remote probe's (source 'probe'):
- * the alert is cron's decision about the monitor, and a probe measures from
- * another place, so its times would raise or clear the alert for a latency
- * cron never saw. A row from before schema r024 (source NULL) still counts.
+ * It holds the 'up' rows with a response except a remote probe's (source
+ * 'probe'): the alert is cron's decision about the monitor, and a probe
+ * measures from another place. A row from before schema r024 (source NULL)
+ * still counts.
  *
- * @return array{state: string, avg_ms: ?float, min_ms: ?float, checks: int}
- *         state: 'degraded' | 'recovered' | 'ok'
+ * @return array{state: string, avg_ms: ?float, minutes: int, checks: int}
+ *         state: 'degraded' | 'recovered' | 'unset' (the limit was taken out while the alert was on) | 'ok'
  */
 function bk_evaluate_latency(PDO $pdo, array $monitor, bool $alert_already_sent): array {
-    $threshold = isset($monitor['latency_threshold_ms']) && $monitor['latency_threshold_ms'] !== null
-        ? (int)$monitor['latency_threshold_ms']
-        : 0;
-    if ($threshold <= 0) {
-        return ['state' => 'ok', 'avg_ms' => null, 'min_ms' => null, 'checks' => 0];
+    $result = ['state' => 'ok', 'avg_ms' => null, 'minutes' => max(1, (int)($monitor['latency_threshold_mins'] ?? 5)), 'checks' => 0];
+    $threshold = $monitor['latency_threshold_ms'] ?? null;
+    if ($threshold === null || (int)$threshold <= 0) {
+        return ['state' => $alert_already_sent ? 'unset' : 'ok'] + $result;
     }
 
-    $window = max(1, (int)($monitor['latency_threshold_mins'] ?? 5));
+    // The agent of a router measures its line once a minute, the rest is cron's.
+    $step = ($monitor['type'] ?? '') === 'openwrt' ? 60 : (bk_rhythm()['step'] ?? 60);
+    $window = max(60 * $result['minutes'], 2 * $step);
 
     try {
         $stmt = $pdo->prepare("
             SELECT COUNT(*) AS checks,
                    AVG(response_time) AS avg_ms,
-                   MIN(response_time) AS min_ms
+                   MIN(response_time) AS min_ms,
+                   MAX(response_time) AS max_ms,
+                   TIMESTAMPDIFF(SECOND, MIN(checked_at), NOW()) AS oldest_secs
             FROM monitor_logs
             WHERE monitor_id = ?
               AND status = 'up'
               AND response_time IS NOT NULL
               AND response_time > 0
-              AND checked_at >= DATE_SUB(NOW(), INTERVAL ? MINUTE)
+              AND checked_at >= DATE_SUB(NOW(), INTERVAL ? SECOND)
               AND (source IS NULL OR source <> 'probe')
         ");
         $stmt->execute([(int)$monitor['id'], $window]);
         $row = $stmt->fetch();
     } catch (Throwable $e) {
-        return ['state' => 'ok', 'avg_ms' => null, 'min_ms' => null, 'checks' => 0];
+        return $result;
     }
 
-    $checks = (int)($row['checks'] ?? 0);
-    // At least two measurements - persistence cannot be judged from one.
-    if ($checks < 2) {
-        return ['state' => 'ok', 'avg_ms' => null, 'min_ms' => null, 'checks' => $checks];
+    $result['checks'] = (int)($row['checks'] ?? 0);
+    // At least two measurements - persistence cannot be judged from one. Cron
+    // is never on time to the second, hence the thirty.
+    $oldest = (int)($row['oldest_secs'] ?? 0);
+    if ($result['checks'] < 2 || $oldest < $window - $step - 30) {
+        return $result;
     }
-
-    $avg = (float)$row['avg_ms'];
-    $min = (float)$row['min_ms'];
-    $degraded = $min > $threshold;
-
-    if ($degraded && !$alert_already_sent) {
-        return ['state' => 'degraded', 'avg_ms' => round($avg, 1), 'min_ms' => $min, 'checks' => $checks];
+    $result['avg_ms'] = round((float)$row['avg_ms'], 1);
+    $result['minutes'] = max($result['minutes'], (int)round($oldest / 60));
+    if (!$alert_already_sent && (float)$row['min_ms'] > (int)$threshold) {
+        $result['state'] = 'degraded';
+    } elseif ($alert_already_sent && (float)$row['max_ms'] <= (int)$threshold) {
+        $result['state'] = 'recovered';
     }
-    if (!$degraded && $alert_already_sent) {
-        // Recovery is reported as soon as one check fits under the threshold -
-        // otherwise the "still ongoing" notice would hang after the return to normal.
-        return ['state' => 'recovered', 'avg_ms' => round($avg, 1), 'min_ms' => $min, 'checks' => $checks];
-    }
-    return ['state' => 'ok', 'avg_ms' => round($avg, 1), 'min_ms' => $min, 'checks' => $checks];
+    return $result;
 }
 
 /**
  * The notice about a response that keeps above the limit, or is back under it,
  * with its event already in the history. null = nothing to say. The caller
- * stores the latch (`sent` in latency_alert_sent) and sends the notice.
+ * stores the latch (`sent` in latency_alert_sent) and sends the notice. With
+ * no status there is only the latch to store: the limit was taken out, and
+ * under a new one the response is judged afresh.
  *
  * Judged only while the monitor runs, by whoever writes its checks: cron for
  * what it checks itself, agent_report.php for a router, whose agent measures
  * the line.
  *
- * @return array{sent: bool, status: string, message: string, avg_ms: float}|null
+ * @return array{sent: bool, status: ?string, message: string, avg_ms: ?float}|null
  */
 function bk_latency_notice(PDO $pdo, array $monitor, bool $already_sent): ?array {
     $lat = bk_evaluate_latency($pdo, $monitor, $already_sent);
     if ($lat['state'] === 'ok') {
         return null;
     }
+    if ($lat['state'] === 'unset') {
+        return ['sent' => false, 'status' => null, 'message' => '', 'avg_ms' => null];
+    }
     $ms = fn (float $value): string => number_format($value, 0, ',', ' ') . ' ms';
-    // Without a limit the state is 'ok', so there is one here.
+    // Without a limit the state is 'unset' or 'ok', so there is one here.
     $limit = $ms((float)$monitor['latency_threshold_ms']);
-    $minutes = (int)($monitor['latency_threshold_mins'] ?? 5);
     $router = $monitor['type'] === 'openwrt';
     $what = ($router ? 'Odezva připojení routeru ' : 'Odezva ') . "'{$monitor['name']}'";
-    // Back is the first check under the limit. The mean of the window is still
-    // above it then, so the message names the check.
     $message = $lat['state'] === 'degraded'
-        ? "{$what} je {$ms((float)$lat['avg_ms'])} a drží se nad limitem {$limit} už {$minutes} min (kontrol: {$lat['checks']})."
+        ? "{$what} je {$ms((float)$lat['avg_ms'])} a drží se nad limitem {$limit} už {$lat['minutes']} min (kontrol: {$lat['checks']})."
             . ($router ? '' : ' Služba odpovídá, ale výrazně pomaleji než obvykle.')
-        : "{$what} je zpět pod limitem {$limit}, naměřeno {$ms((float)$lat['min_ms'])}.";
+        : "{$what} je zpět pod limitem {$limit}, za posledních {$lat['minutes']} min v průměru {$ms((float)$lat['avg_ms'])}.";
     $status = 'latency_' . $lat['state'];
     log_monitor_event($pdo, (int)$monitor['id'], $monitor['name'], $monitor['type'], $status, $message);
     return ['sent' => $lat['state'] === 'degraded', 'status' => $status, 'message' => $message, 'avg_ms' => $lat['avg_ms']];
@@ -2520,7 +2813,8 @@ function bk_rollup_daily_uptime_time(PDO $pdo, int $days = 5): int {
  * covers is a gap. For an agent (vps, openwrt) that has reported before, a
  * gap is the outage itself - the router is off or its line is down. For an
  * active check a gap means cron did not run, which says nothing about the
- * service: that time is unmeasured and leaves the percentage alone.
+ * service: that time is unmeasured and leaves the percentage alone. So is an
+ * agent's gap while nobody could hear it (bk_unwatched).
  *
  * The functions below are pure (rows in, seconds out), so run_tests.php can
  * pin the arithmetic without a database; bk_uptime_segments_for() feeds them.
@@ -2571,9 +2865,12 @@ function bk_uptime_interval(array $timestamps): int {
  * @param bool $silence_is_down an agent type with silence detection on
  * @param bool $reported_before the agent is known to have reported before
  *        $from even though no row shows it (its logs were pruned)
+ * @param list<array{0:int,1:int}> $standstills when nobody could hear the
+ *        monitor (bk_unwatched), ascending
  * @return list<array{0:int,1:int,2:string}>
  */
-function bk_uptime_segments(array $rows, int $from, int $to, int $interval, bool $silence_is_down, bool $reported_before = false): array {
+function bk_uptime_segments(array $rows, int $from, int $to, int $interval, bool $silence_is_down, bool $reported_before = false,
+                            array $standstills = []): array {
     $segments = [];
     if ($to <= $from) {
         return $segments;
@@ -2592,7 +2889,22 @@ function bk_uptime_segments(array $rows, int $from, int $to, int $interval, bool
         }
         $segments[] = [$a, $b, $class];
     };
-    $gap_class = fn (bool $reported): string => ($silence_is_down && $reported) ? 'silent' : 'unmeasured';
+    $push_gap = function (int $a, int $b, bool $reported) use ($push, $silence_is_down, $standstills, $cap): void {
+        if ($silence_is_down && $reported) {
+            foreach ($standstills as [$still_from, $still_to]) {
+                // Nor is an agent late right after it: its next report is only on the way.
+                $still_to += $cap;
+                if ($still_to > $a && $still_from < $b) {
+                    $push($a, $still_from, 'silent');
+                    $push(max($a, $still_from), min($b, $still_to), 'unmeasured');
+                    $a = min($b, $still_to);
+                }
+            }
+            $push($a, $b, 'silent');
+        } else {
+            $push($a, $b, 'unmeasured');
+        }
+    };
 
     $cursor = $from;
     $reported = $reported_before;
@@ -2603,7 +2915,7 @@ function bk_uptime_segments(array $rows, int $from, int $to, int $interval, bool
             break;
         }
         if ($ts > $cursor) {
-            $push($cursor, $ts, $gap_class($reported));
+            $push_gap($cursor, $ts, $reported);
             $cursor = $ts;
         }
         $next = $i + 1 < $n ? (int)$rows[$i + 1][0] : PHP_INT_MAX;
@@ -2617,7 +2929,7 @@ function bk_uptime_segments(array $rows, int $from, int $to, int $interval, bool
         $reported = true;
     }
     if ($cursor < $to) {
-        $push($cursor, $to, $gap_class($reported));
+        $push_gap($cursor, $to, $reported);
     }
     return $segments;
 }
@@ -2777,12 +3089,17 @@ function bk_uptime_by_day(array $segments, int $from, int $to): array {
  * as reporting before when its last report (agent_last_seen) predates the
  * window - a router silent for five weeks is down, not unmeasured.
  * The window starts no earlier than the monitor existed, and ends when it was
- * archived: an archived monitor is not checked, and that is no outage.
+ * archived: an archived monitor is not checked, and that is no outage. Nor is
+ * it one after the return (bk_unwatched).
+ *
+ * A remote probe's rows count towards the availability. They are never a
+ * monitor's state and nobody is told of them, so whoever counts outages leaves
+ * them out ($probes = false).
  *
  * @param list<int>|null $monitor_ids null = every monitor
  * @return array<int, array{type:string,from:int,to:int,segments:list<array{0:int,1:int,2:string}>}>
  */
-function bk_uptime_segments_for(PDO $pdo, int $from, int $to, ?array $monitor_ids = null): array {
+function bk_uptime_segments_for(PDO $pdo, int $from, int $to, ?array $monitor_ids = null, bool $probes = true): array {
     $params = [];
     $where = '1=1';
     if ($monitor_ids !== null) {
@@ -2805,14 +3122,15 @@ function bk_uptime_segments_for(PDO $pdo, int $from, int $to, ?array $monitor_id
     // agent_offline_timeout = 0 switches silence detection off; then silence
     // is not an outage here either, only unmeasured time.
     $silence_detection = bk_agent_offline_secs() !== null;
+    $writers = $probes ? '' : " AND (source IS NULL OR source <> 'probe')";
     $stmt_prev = $pdo->prepare("
         SELECT UNIX_TIMESTAMP(checked_at), status FROM monitor_logs
-        WHERE monitor_id = ? AND checked_at < FROM_UNIXTIME(?)
+        WHERE monitor_id = ? AND checked_at < FROM_UNIXTIME(?){$writers}
         ORDER BY checked_at DESC, id DESC LIMIT 1
     ");
     $stmt_rows = $pdo->prepare("
         SELECT UNIX_TIMESTAMP(checked_at), status FROM monitor_logs
-        WHERE monitor_id = ? AND checked_at >= FROM_UNIXTIME(?) AND checked_at < FROM_UNIXTIME(?)
+        WHERE monitor_id = ? AND checked_at >= FROM_UNIXTIME(?) AND checked_at < FROM_UNIXTIME(?){$writers}
         ORDER BY checked_at ASC, id ASC
     ");
 
@@ -2842,9 +3160,9 @@ function bk_uptime_segments_for(PDO $pdo, int $from, int $to, ?array $monitor_id
         }
 
         $is_agent = in_array($type, ['vps', 'openwrt'], true);
+        $details = $is_agent ? bk_monitor_details($m) : [];
         $reported_before = false;
         if ($is_agent && $prev === null) {
-            $details = bk_monitor_details($m);
             $seen = $details['agent_last_seen'] ?? null;
             $reported_before = is_numeric($seen) && (int)$seen > 0 && (int)$seen < $m_from;
         }
@@ -2854,7 +3172,8 @@ function bk_uptime_segments_for(PDO $pdo, int $from, int $to, ?array $monitor_id
             'type' => $type,
             'from' => $m_from,
             'to' => $m_to,
-            'segments' => bk_uptime_segments($rows, $m_from, $m_to, $interval, $is_agent && $silence_detection, $reported_before),
+            'segments' => bk_uptime_segments($rows, $m_from, $m_to, $interval, $is_agent && $silence_detection, $reported_before,
+                bk_unwatched($details)),
         ];
     }
     return $out;
@@ -3108,7 +3427,7 @@ function bk_json_safe(mixed $payload): string {
  * apps/monitor/src/lib/status.ts; the keys, tones and icons must stay equal.
  *
  * "unknown" is two things (owner decision 5.10): a monitor that never
- * reported is waiting for its first data - neutral, nothing is wrong yet -
+ * reported is waiting for its data - neutral, nothing is wrong yet -
  * while one that reported and went quiet is a warning. $has_reported says
  * which; null (not known) takes the warning side, because silence that might
  * be a fault must not look calm.
@@ -3125,7 +3444,7 @@ function bk_status_label(?string $status, ?bool $has_reported = null, ?string $l
         'down' => ['Výpadek', 'Down', 'down', 'circle-x'],
         'maintenance' => ['Údržba', 'Maintenance', 'info', 'wrench'],
         'paused' => ['Pozastaveno', 'Paused', 'neutral', 'circle-pause'],
-        'unknown_new' => ['Čeká na první data', 'Waiting for first data', 'neutral', 'circle-dashed'],
+        'unknown_new' => ['Čeká na data', 'Waiting for data', 'neutral', 'circle-dashed'],
         'unknown_stale' => ['Agent mlčí', 'Agent is silent', 'warning', 'clock-alert'],
     ];
     $key = strtolower(trim((string)$status));
@@ -3170,10 +3489,12 @@ function bk_attention_reason_text(array $reason): array {
         'status_unknown_stale' => ['title' => t('finding_status_unknown_stale'), 'detail' => null],
         'unreachable' => ['title' => t('finding_unreachable'), 'detail' => t('finding_unreachable_detail')],
         'ssl_expired' => ['title' => t('finding_ssl_expired'), 'detail' => null],
-        'ssl_expiring' => ['title' => t('finding_ssl_expiring'), 'detail' => vsprintf(t('finding_ssl_expiring_detail'), $p)],
+        'ssl_expiring' => ['title' => t('finding_ssl_expiring'),
+            'detail' => (int)$p[0] > 0 ? vsprintf(t('finding_ssl_expiring_detail'), $p) : t('finding_ssl_last_day')],
         'ssl_invalid' => ['title' => t('finding_ssl_invalid'), 'detail' => sprintf(t("cert_{$p[0]}"), $p[1]) . ' ' . t('cert_switch_hint')],
         'metric_high' => ['title' => vsprintf(t('finding_metric_high'), $p), 'detail' => vsprintf(t('finding_metric_high_detail'), $p)],
-        'agent_update' => ['title' => vsprintf(t('finding_agent_update'), $p), 'detail' => vsprintf(t('finding_agent_update_detail'), $p)],
+        'agent_update' => ['title' => vsprintf(t('finding_agent_update'), $p), 'detail' => vsprintf(t('finding_agent_update_detail'), $p)
+            . (isset($p[2]) ? ' ' . vsprintf(t("finding_agent_update_{$p[2]}"), array_slice($p, 3)) : '')],
         'reboot_pending' => ['title' => t('finding_reboot_pending'), 'detail' => t('finding_reboot_pending_detail')],
         'os_updates_off' => ['title' => t('finding_os_updates_off'), 'detail' => bk_os_updates_off_detail($p)],
         'os_lists_stale' => ['title' => t('finding_os_lists_stale'), 'detail' => t('finding_os_updates_unknown')],
@@ -3243,7 +3564,9 @@ function bk_tip_findings(array $tips, array $reasons): array {
 
 /**
  * Whether a monitor has ever reported: a check ran or its agent was seen.
- * The one input bk_status_label() needs to split "unknown".
+ * The one input bk_status_label() needs to split "unknown". A job in that
+ * state waits for its first signal, or for the next one when the monitoring
+ * itself stood still (bk_heartbeat_evaluate). It has not gone silent.
  *
  * @param array<string,mixed> $monitor a monitors row
  * @param array<string,mixed> $details its decoded last_details
@@ -3252,9 +3575,9 @@ function bk_monitor_has_reported(array $monitor, array $details): bool {
     // cron.php stamps last_checked on a heartbeat on every run, ping or no
     // ping, so for a heartbeat only a received signal counts. Without this a
     // heartbeat that never pinged read "Agent mlčí" - no agent is involved,
-    // it is waiting for its first data (decision 5.10).
+    // it is waiting for its data (decision 5.10).
     if (strtolower((string)($monitor['type'] ?? '')) === 'heartbeat') {
-        return !empty($monitor['last_heartbeat']);
+        return !empty($monitor['last_heartbeat']) && ($monitor['status'] ?? null) !== 'unknown';
     }
     return !empty($monitor['last_checked']) || !empty($details['agent_last_seen']);
 }
@@ -3365,9 +3688,10 @@ function bk_enrich_threshold_tip(
         }
         $rec_key = 'kt_rec_dns';
     } elseif (strpos($proc_name, 'ts3server') !== false) {
-        $ts = $details['teamspeak_servers'][0] ?? null;
-        if (is_array($ts) && isset($ts['clients_online'])) {
-            $parts[] = sprintf(t('kt_ctx_ts3_clients'), (int)$ts['clients_online']);
+        // The process serves every voice server of the machine, not just the first.
+        $ts = array_filter(array_column(array_filter((array)($details['teamspeak_servers'] ?? []), 'is_array'), 'clients_online'), 'is_numeric');
+        if ($ts !== []) {
+            $parts[] = sprintf(t('kt_ctx_ts3_clients'), (int)array_sum($ts));
         }
         $rec_key = 'kt_rec_voice';
     } elseif (strpos($proc_name, 'java') !== false) {
@@ -3480,7 +3804,14 @@ function bk_get_knowledge_tips($monitor, $details, $check_stages, $status, $enab
             elseif ($details['temperature'] > 65) $add('warn', 'knowledge_tip_temperature_high');
         }
         if (isset($details['smart']) && strpos((string)$details['smart'], 'WARNING') !== false) {
-            $add('critical', 'knowledge_tip_smart_warning');
+            require_once __DIR__ . '/agent_alerts.php';
+            if (bk_smart_failing((string)$details['smart']) !== []) {
+                $add('critical', 'knowledge_tip_smart_warning');
+            }
+            $hot = (array)bk_smart_hot((string)$details['smart']);
+            if ($hot !== []) {
+                $add('warn', 'knowledge_tip_smart_hot', implode(', ', $hot));
+            }
         }
         // One of the services the server offers for a restart (service_restart.php).
         foreach (is_array($details['restart_services'] ?? null) ? $details['restart_services'] : [] as $service) {
@@ -3514,8 +3845,9 @@ function bk_get_knowledge_tips($monitor, $details, $check_stages, $status, $enab
             }
         }
     }
-    // The game server's own answer to the check, not the agent's.
-    if (isset($details['tps_1m'])) {
+    // The game server's own answer to the check, not the agent's. One that is
+    // down keeps the answer of its last good check.
+    if (isset($details['tps_1m']) && $status !== 'down') {
         $tps1 = floatval($details['tps_1m']);
         if ($tps1 < 15.0) {
             $add('critical', 'knowledge_tip_mc_tps_low', number_format($tps1, 2));
@@ -3539,7 +3871,10 @@ function bk_get_knowledge_tips($monitor, $details, $check_stages, $status, $enab
             ];
             foreach ($stage_tip_keys as $stage => $tip_key) {
                 if (isset($check_stages[$stage]) && empty($check_stages[$stage]['ok'])) {
-                    $add('critical', $tip_key);
+                    // An error page and a page that never came are two different faults.
+                    $add('critical', $stage === 'http' && ($check_stages['http']['status_code'] ?? 0) < 400 ? 'knowledge_tip_web_no_page' : $tip_key);
+                    // The check ended here (bk_web_stages).
+                    break;
                 }
             }
         }
@@ -3549,7 +3884,7 @@ function bk_get_knowledge_tips($monitor, $details, $check_stages, $status, $enab
             // was "brzy expiruje".
             $days = (int)$check_stages['tls']['cert']['days_remaining'];
             $ssl_alert_days = max(1, (int)get_setting('ssl_alert_days', '14'));
-            if ($days <= 0) {
+            if ($days < 0) {
                 $add('critical', 'knowledge_tip_ssl_expired');
             } elseif ($days <= $ssl_alert_days) {
                 $add('critical', 'knowledge_tip_ssl_expiring');
@@ -3936,7 +4271,7 @@ function bk_baseline_anomaly_from_stats(?float $mean, ?float $sigma, ?int $count
  * red, so a recovered WAN and an expiring certificate looked like outages.
  */
 function bk_alert_color_class(string $status): string {
-    if (in_array($status, ['up', 'wan_restored', 'lte_backup_restored', 'latency_recovered', 'storage_recovered',
+    if (in_array($status, ['up', 'agent_online', 'wan_restored', 'lte_backup_restored', 'latency_recovered', 'storage_recovered',
         // Router recoveries of alert sheet 2.2 - a restored link, firewall or
         // resolver is good news and must not arrive painted like an outage.
         'wan_link_restored', 'firewall_restored', 'dns_resolver_restored',
@@ -3970,11 +4305,15 @@ function bk_alert_color_class(string $status): string {
  * `wan_restored` closed the page of a server that was still down, a lost LTE
  * backup folded into a WAN page that stayed open after the WAN came back, and a
  * disk page would swallow the outage that follows. `down` and `agent_offline`
- * share the base key on purpose: both are the monitor gone, and `up` ends both.
+ * of a server or a router share the base key on purpose: both are the monitor
+ * gone, and `up` ends both. At any other monitor the agent is an extra. It may
+ * be silent while the service runs, so only its own return ends that.
  */
-function bk_pagerduty_dedup_key(int $monitor_id, string $status): string {
+function bk_pagerduty_dedup_key(int $monitor_id, string $status, string $type = ''): string {
     $base = 'bk-monitor-' . $monitor_id;
     return match ($status) {
+        'agent_online' => $base . '-agent',
+        'agent_offline' => in_array($type, ['vps', 'openwrt'], true) ? $base : $base . '-agent',
         'storage_failing', 'storage_warning', 'storage_recovered' => $base . '-storage',
         'wan_lost', 'wan_restored' => $base . '-wan',
         'lte_backup_lost', 'lte_backup_restored' => $base . '-lte',
@@ -4004,17 +4343,16 @@ function bk_should_notify_status_change(string $old_status, string $new_status, 
 }
 
 /**
- * Whether the monitor has an unresolved incident (auto-opened by an outage or
- * created by hand).
+ * Whether an outage of the monitor stands in an open incident and has not
+ * ended there yet. One opened by hand for something else than an outage has
+ * none, and it may stay open over any number of returns.
  */
 function bk_has_open_incident(PDO $pdo, int $monitor_id): bool {
     if ($monitor_id <= 0) {
         return false;
     }
     try {
-        $stmt = $pdo->prepare("SELECT id FROM incidents WHERE monitor_id = ? AND status != 'resolved' LIMIT 1");
-        $stmt->execute([$monitor_id]);
-        return $stmt->fetchColumn() !== false;
+        return in_array(true, array_column(bk_open_incidents($pdo, $monitor_id), 'down'), true);
     } catch (Throwable $e) {
         // No incidents table (an old install) - then there is nothing to close.
         return false;
@@ -4225,7 +4563,7 @@ function bk_pagerduty_action(string $status): ?string {
     if (in_array($status, ['down', 'agent_offline', 'wan_lost', 'lte_backup_lost', 'storage_failing'], true)) {
         return 'trigger';
     }
-    if (in_array($status, ['up', 'wan_restored', 'lte_backup_restored'], true)) {
+    if (in_array($status, ['up', 'agent_online', 'wan_restored', 'lte_backup_restored'], true)) {
         return 'resolve';
     }
     // storage_recovered deliberately does NOT resolve, even under its own key:
@@ -4587,8 +4925,9 @@ function bk_get_network_insights($pdo, $monitor, $details) {
         }
     } catch (PDOException $e) {}
 
-    // UPS na baterii (NUT) - "OB" = on battery, "LB" = low battery
-    if (!empty($details['ups_status'])) {
+    // UPS na baterii (NUT) - "OB" = on battery, "LB" = low battery. Not from
+    // agent.ps1: what it reads is the battery of a laptop too (bk_ups_rule).
+    if (!empty($details['ups_status']) && ($details['agent_type'] ?? null) !== 'powershell') {
         $ups = (string)$details['ups_status'];
         if (strpos($ups, 'OB') !== false || strpos($ups, 'LB') !== false) {
             $bat = isset($details['ups_battery_pct']) ? (int)$details['ups_battery_pct'] : null;
@@ -5544,17 +5883,48 @@ function bk_page_piece(array &$page, string $piece): bool {
     return !$page['found'] || $page['read'] < BK_PAGE_READ_LIMIT;
 }
 
+/**
+ * How far a web check got, by what curl knows of it: whether each stage went
+ * well, null for one the check never came to. So the one that failed is where
+ * it ended, and there is one at most. Pure.
+ *
+ * All of them used to say only whether the page came. A server that takes the
+ * connection and stays silent, as one with a hanging PHP does, was told to be
+ * out of reach on the network and to have answered with an error, both at once.
+ *
+ * @param ?bool $found whether PHP's own two questions found the name, null for
+ *        a site given by its address. A name curl has found is found as well
+ * @param int $code the last answer's, a redirect's too. 0 when none came
+ * @param float $name when curl knew the address, 0 when it did not
+ * @param float $connect when it was connected, 0 when it was not. After a
+ *        redirect it is not 0 even if the next server took no connection
+ * @return array{dns: ?bool, tcp: ?bool, tls: ?bool, http: ?bool}
+ */
+function bk_web_stages(?bool $found, int $errno, bool $answered, int $code, float $name, float $connect): array {
+    $connected = $answered || ($connect > 0 && !in_array($errno, [CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_CONNECT], true));
+    $named = $connected || ($errno !== CURLE_COULDNT_RESOLVE_HOST && ($found !== false || $name > 0));
+    $no_tls = $errno === CURLE_SSL_CONNECT_ERROR;
+    return [
+        'dns' => $found === null && $named ? null : $named,
+        'tcp' => $named ? $connected : null,
+        'tls' => $connected && $no_tls ? false : null,
+        'http' => $connected && !$no_tls ? $answered && $code >= 200 && $code < 400 : null,
+    ];
+}
+
 function check_http($url, $timeout = 5, $body_keyword = null, bool $check_cert = true) {
     $start = microtime(true);
     $wanted = is_string($body_keyword) && trim($body_keyword) !== '' ? $body_keyword : '';
     $page = ['text' => $wanted, 'found' => $wanted === '', 'read' => 0, 'tail' => ''];
 
-    $host = parse_url($url, PHP_URL_HOST);
+    // An address without the protocol is read as curl reads it.
+    $host = parse_url($url, PHP_URL_HOST) ?: parse_url("http://{$url}", PHP_URL_HOST);
+    $by_address = filter_var(trim((string)$host, '[]'), FILTER_VALIDATE_IP) !== false;
     $has_ipv4 = false;
     $has_ipv6 = false;
     $dns_start = microtime(true);
     $dns_records = ['A' => [], 'AAAA' => []];
-    if ($host) {
+    if ($host && !$by_address) {
         $dns_a = @dns_get_record($host, DNS_A);
         $has_ipv4 = !empty($dns_a);
         foreach ((array)$dns_a as $rec) {
@@ -5573,13 +5943,7 @@ function check_http($url, $timeout = 5, $body_keyword = null, bool $check_cert =
     // diagnostic "check pipeline" on the monitor detail. The verdict itself
     // comes from bk_http_verdict(): the HTTP code and, when the monitor has
     // one, the expected text in the body.
-    $check_stages = [
-        'dns' => [
-            'ok' => $host ? ($has_ipv4 || $has_ipv6) : false,
-            'time_ms' => $dns_time_ms,
-            'records' => $dns_records,
-        ],
-    ];
+    $check_stages = [];
 
     // Determine whether cURL is available
     if (function_exists('curl_init')) {
@@ -5618,7 +5982,7 @@ function check_http($url, $timeout = 5, $body_keyword = null, bool $check_cert =
         // Stopped by the check itself, the transfer ends with an error of
         // curl's. The page has answered all the same.
         $answered = curl_exec($ch) || $read_enough;
-        $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $http_code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
 
         $primary_ip = curl_getinfo($ch, CURLINFO_PRIMARY_IP);
@@ -5655,42 +6019,51 @@ function check_http($url, $timeout = 5, $body_keyword = null, bool $check_cert =
 
         $stage_ms = bk_http_stage_ms((float)$namelookup_time, (float)$connect_time, (float)$appconnect_time,
             (float)$starttransfer_time, (float)$total_time);
-        $check_stages['tcp'] = [
-            'ok' => $answered,
-            'time_ms' => $stage_ms['tcp'],
-        ];
+        $went = bk_web_stages($by_address ? null : $has_ipv4 || $has_ipv6, curl_errno($ch), $answered, $http_code,
+            (float)$namelookup_time, (float)$connect_time);
+        if ($went['dns'] !== null) {
+            $check_stages['dns'] = ['ok' => $went['dns'], 'time_ms' => $dns_time_ms, 'records' => $dns_records];
+        }
+        if ($went['tcp'] !== null) {
+            $check_stages['tcp'] = ['ok' => $went['tcp'], 'time_ms' => $went['tcp'] ? $stage_ms['tcp'] : null];
+        }
 
         // TLS certificate only for successfully established https connections - for
         // an unreachable host a separate SSL attempt would only double the timeout wait.
         if ($answered && stripos((string)$scheme, 'https') !== false && $origins !== []) {
             $tls = bk_tls_stage($origins, $check_cert, min((float)$timeout, 5.0));
+            // The page came over https, so the handshake went well, also when
+            // the look at its certificate got no answer in time.
             $check_stages['tls'] = [
-                'ok' => $tls['cert'] !== null,
+                'ok' => true,
                 'time_ms' => $stage_ms['tls'],
                 'cert' => $tls['cert'],
                 'state' => $tls['state'],
                 'host' => $tls['host'],
             ];
+        } elseif ($went['tls'] === false) {
+            $check_stages['tls'] = ['ok' => false, 'time_ms' => null, 'error' => $error];
         }
 
-        $check_stages['http'] = [
-            'ok' => $http_code >= 200 && $http_code < 400,
-            'time_ms' => $stage_ms['http'],
-            'status_code' => $http_code,
-            'headers' => [
-                'server' => $parsed_headers['server'] ?? null,
-                'cache_control' => $parsed_headers['cache-control'] ?? null,
-                'content_encoding' => $parsed_headers['content-encoding'] ?? null,
-                'etag' => $parsed_headers['etag'] ?? null,
-            ],
-        ];
+        if ($went['http'] !== null) {
+            $check_stages['http'] = [
+                'ok' => $went['http'],
+                'time_ms' => $answered ? $stage_ms['http'] : null,
+                'status_code' => $http_code > 0 ? $http_code : null,
+                'headers' => [
+                    'server' => $parsed_headers['server'] ?? null,
+                    'cache_control' => $parsed_headers['cache-control'] ?? null,
+                    'content_encoding' => $parsed_headers['content-encoding'] ?? null,
+                    'etag' => $parsed_headers['etag'] ?? null,
+                ],
+            ];
+        }
 
-        if ($wanted !== '') {
-            $keyword_found = $answered && $page['found'];
+        if ($wanted !== '' && $answered) {
             $check_stages['body'] = [
-                'ok' => $keyword_found,
+                'ok' => $page['found'],
                 'time_ms' => $stage_ms['body'],
-                'keyword_found' => $keyword_found,
+                'keyword_found' => $page['found'],
             ];
         }
 
@@ -5822,7 +6195,7 @@ function bk_http_verdict(int $http_code, bool $found, $body_keyword): array {
  */
 function bk_agent_backup_says_up(string $type, array $agent, array $monitor, int $now, int $max_age_secs = 660): bool {
     $seen = (int)($agent['agent_last_seen'] ?? 0);
-    if ($seen <= 0 || $now - $seen > $max_age_secs) {
+    if ($seen <= 0 || bk_listened_secs($seen, $now) > $max_age_secs) {
         return false;
     }
 
@@ -5977,13 +6350,16 @@ function bk_socket_read($socket, int $length, float $until): string {
  * the game software - just packet framing (int32 length/id/type +
  * null-terminated body). Auth -> exec command -> read the response.
  *
+ * @param string|null $why what went wrong: 'connect', 'password' or 'answer'
  * @return string|null The command response text, or null on connection/auth failure.
  */
-function bk_rcon_execute($host, $port, $password, $command, $timeout = 3) {
+function bk_rcon_execute($host, $port, $password, $command, $timeout = 3, ?string &$why = null) {
+    $why = 'connect';
     $socket = @fsockopen($host, $port, $errno, $errstr, $timeout);
     if (!$socket) {
         return null;
     }
+    $why = 'answer';
     stream_set_timeout($socket, $timeout);
     $until = microtime(true) + 2 * $timeout;
 
@@ -6025,6 +6401,7 @@ function bk_rcon_execute($host, $port, $password, $command, $timeout = 3) {
         }
         if ($resp['type'] === 2) {
             $auth_ok = ($resp['id'] === $auth_id); // ID -1 = špatné heslo
+            $why = $auth_ok ? $why : 'password';
             break;
         }
     }
@@ -6050,26 +6427,31 @@ function bk_rcon_execute($host, $port, $password, $command, $timeout = 3) {
  * 15m: X, Y, Z" (usually with §-colour codes) - the colour codes are removed
  * (in both possible encodings, so a code digit cannot merge with a real
  * number, e.g. "§220.0" would read as 220.0 untreated) and the first
- * comma-separated triple of numbers is extracted.
+ * comma-separated triple of numbers is extracted. A value a little over 20 has
+ * an asterisk before it.
+ *
+ * Without the values `tps_error` says why (bk_rcon_execute, or 'answer' when
+ * the server knows no such command). The card used to advise filling in the
+ * port and the password that were there.
+ *
+ * @return array{tps_1m?: float, tps_5m?: float, tps_15m?: float, tps_error: ?string}
  */
-function check_minecraft_rcon($host, $rcon_port, $rcon_password, $timeout = 3) {
-    if (empty($rcon_port) || empty($rcon_password)) {
-        return null;
-    }
-    $response = bk_rcon_execute($host, (int)$rcon_port, $rcon_password, 'tps', $timeout);
+function check_minecraft_rcon($host, $rcon_port, $rcon_password, $timeout = 3): array {
+    $response = bk_rcon_execute($host, (int)$rcon_port, $rcon_password, 'tps', $timeout, $why);
     if ($response === null) {
-        return null;
+        return ['tps_error' => $why];
     }
     $clean = preg_replace('/\xC2\xA7[0-9a-fk-or]/i', '', $response);
     $clean = preg_replace('/\xA7[0-9a-fk-or]/i', '', $clean);
 
-    if (!preg_match('/(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/', $clean, $m)) {
-        return null;
+    if (!preg_match('/(\d+(?:\.\d+)?)\s*,\s*\*?(\d+(?:\.\d+)?)\s*,\s*\*?(\d+(?:\.\d+)?)/', $clean, $m)) {
+        return ['tps_error' => 'answer'];
     }
     return [
         'tps_1m' => (float)$m[1],
         'tps_5m' => (float)$m[2],
         'tps_15m' => (float)$m[3],
+        'tps_error' => null,
     ];
 }
 
@@ -6082,7 +6464,6 @@ function check_minecraft_rcon($host, $rcon_port, $rcon_password, $timeout = 3) {
  * is tried once more.
  */
 function check_minecraft($host, $port = 25565, $timeout = 3, $rcon_port = null, $rcon_password = null) {
-    $start = microtime(true);
     $host = preg_replace('~^https?://~', '', $host);
 
     // Split host and port when given as host:port
@@ -6092,21 +6473,17 @@ function check_minecraft($host, $port = 25565, $timeout = 3, $rcon_port = null, 
         $port = intval($parts[1]);
     }
 
-    $result = check_minecraft_slp_attempt($host, $port, $timeout, $start);
+    $result = check_minecraft_slp_attempt($host, $port, $timeout);
     if ($result === null) {
         // A short pause and a second attempt - catches transient failures/delays
         usleep(300000); // 0.3 s
-        $result = check_minecraft_slp_attempt($host, $port, $timeout, $start);
+        $result = check_minecraft_slp_attempt($host, $port, $timeout);
     }
     if ($result !== null) {
         // TPS via RCON is optional (Paper/Spigot only) and must never break
-        // the basic SLP check - best-effort, silently skipped when RCON
-        // is unconfigured or fails.
+        // the basic SLP check: a failure of it is only named next to it.
         if ($result['status'] === 'up' && !empty($rcon_port) && !empty($rcon_password)) {
-            $tps = check_minecraft_rcon($host, $rcon_port, $rcon_password, $timeout);
-            if ($tps !== null) {
-                $result = array_merge($result, $tps);
-            }
+            $result = array_merge($result, check_minecraft_rcon($host, $rcon_port, $rcon_password, $timeout));
         }
         return $result;
     }
@@ -6125,8 +6502,11 @@ function check_minecraft($host, $port = 25565, $timeout = 3, $rcon_port = null, 
  * caller then retries), otherwise returns a
  * finished result array (status up or down - down is returned only where the
  * response is clearly valid yet plainly wrong, e.g. an invalid packet ID).
+ * The response is of this attempt alone: with the lost one before it, a server
+ * that answers in a millisecond had five seconds in its chart.
  */
-function check_minecraft_slp_attempt($host, $port, $timeout, $start) {
+function check_minecraft_slp_attempt($host, $port, $timeout) {
+    $start = microtime(true);
     $socket = @fsockopen($host, $port, $errno, $errstr, $timeout);
     if (!$socket) {
         return null;
@@ -6243,17 +6623,16 @@ function check_minecraft_slp_attempt($host, $port, $timeout, $start) {
     // Fetch and clean the MOTD
     $motd = '';
     if (isset($data['description'])) {
-        if (is_string($data['description'])) {
-            $motd = $data['description'];
-        } elseif (isset($data['description']['text'])) {
-            $motd = $data['description']['text'];
-        } elseif (isset($data['description']['extra']) && is_array($data['description']['extra'])) {
-            foreach ($data['description']['extra'] as $el) {
-                if (isset($el['text'])) {
-                    $motd .= $el['text'];
-                }
+        // Plain, or in pieces: a piece has its `text`, and more pieces in
+        // `extra` after it. Many servers send an empty `text` and all in `extra`.
+        $read = function (mixed $piece) use (&$read): string {
+            if (!is_array($piece)) {
+                return is_scalar($piece) ? (string)$piece : '';
             }
-        }
+            return array_is_list($piece) ? implode('', array_map($read, $piece))
+                : $read($piece['text'] ?? '') . $read($piece['extra'] ?? '');
+        };
+        $motd = $read($data['description']);
         $motd = preg_replace('/§[0-9a-fk-orx]/i', '', $motd);
         $motd = trim($motd);
     }
@@ -6452,7 +6831,7 @@ function build_teamspeak_health_areas($monitor, $current_status, $check_stages, 
     // TeamSpeak process (20 %) - only when an agent is attached and reports ts3_process
     if ($agent_fresh && isset($agent_data['ts3_process']) && is_array($agent_data['ts3_process'])) {
         $areas[] = ['key' => 'process', 'label' => 'TeamSpeak proces', 'weight_pct' => 20, 'score_pct' => 100, 'status' => 'ok'];
-    } elseif ($agent_fresh && !empty($agent_data['cpu'])) {
+    } elseif ($agent_fresh && is_numeric($agent_data['cpu'] ?? null)) {
         // The agent is attached but found no ts3server process
         $areas[] = ['key' => 'process', 'label' => 'TeamSpeak proces', 'weight_pct' => 20, 'score_pct' => 0, 'status' => 'fail'];
     } else {
@@ -7437,20 +7816,27 @@ function bk_deliver_email($to, $subject, $html_body, array $extra_headers = []) 
  * PHPMailer's ErrorInfo is the readable part, and the SMTP layer holds the
  * server's own code and words (5.7.1, "Relaying denied"). ErrorInfo can be an
  * empty string, which ?? would never fall through, so emptiness is checked.
+ * It may repeat the server's words three times and the code at the very end,
+ * where the column would cut it off, so they are said once, in brackets.
  * The recipient's address is replaced: PHPMailer names it in a refused RCPT,
  * and the row keeps the recipient in its own column already.
  */
 function bk_smtp_failure_reason(string $error_info, string $exception_message, array $smtp_error, string $recipient,
                                 string $sender = ''): string {
     $reason = trim($error_info) !== '' ? trim($error_info) : trim($exception_message);
+    $reason = trim(explode(' SMTP server error: ', $reason, 2)[0]);
     $server = trim(implode(' ', array_filter([
         trim((string)($smtp_error['smtp_code'] ?? '')),
         trim((string)($smtp_error['smtp_code_ex'] ?? '')),
         trim((string)($smtp_error['detail'] ?? '')),
     ], fn (string $part): bool => $part !== '')));
     if ($server !== '' && !str_contains($reason, $server)) {
-        $reason .= ($reason !== '' ? ' ' : '') . '(server: ' . $server . ')';
+        foreach (['error', 'detail'] as $said) {
+            $reason = str_replace(trim((string)($smtp_error[$said] ?? '')), '', $reason);
+        }
+        $reason = trim($reason . ' (server: ' . $server . ')');
     }
+    $reason = (string)preg_replace('/\s+/u', ' ', $reason);
     if ($reason === '') {
         $reason = 'SMTP send failed without a message.';
     }
@@ -7507,9 +7893,12 @@ function send_sms($phone, $message) {
         
         $url = "https://api.twilio.com/2010-04-01/Accounts/$sid/Messages.json";
         
+        // Twilio wants the prefix of a country, and nine digits are a Czech number
+        // (bk_send_whatsapp says the same).
+        $digits = (string)preg_replace('/[^0-9]/', '', (string)$phone);
         $data = [
             'From' => $from,
-            'To' => $phone,
+            'To' => strlen($digits) === 9 ? '+420' . $digits : $phone,
             'Body' => $message
         ];
         
@@ -7518,6 +7907,8 @@ function send_sms($phone, $message) {
         curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($data));
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_USERPWD, "$sid:$token");
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 10); // a gateway that never answers must not hold cron or an agent
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true); // Twilio's account token goes in this request
         
         $response = curl_exec($ch);
@@ -7568,6 +7959,8 @@ function send_sms($phone, $message) {
         curl_setopt($ch, CURLOPT_POSTFIELDS, $xml);
         curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: text/xml']);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 10);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true); // the gateway's login goes in this body
         
         $response = curl_exec($ch);
@@ -7798,17 +8191,19 @@ function bk_callmebot_scrub(string $s, string $phone, string $key): string {
  * notices are held in the monitor's details and go out with the first report
  * after the window, with those that were settled inside it taken out:
  *
- * - a problem and its recovery inside one window cancel out;
+ * - a problem and its recovery inside one window cancel out.
  * - a recovery of an alert sent before the window is held too, so it still
- *   closes that alert, and cancels out if the problem comes back;
+ *   closes that alert, and cancels out if the problem comes back.
+ * - of the disks and partitions each is on its own, and one that fails its test
+ *   never counts as recovered.
  * - thresholds and the connection table are dropped, not held: they say nothing
  *   an hour later, and the caller judges them afresh when the window ends.
  *
  * Pure.
  *
- * @param list<array{0: string, 1: ?string}> $pending The report's notices.
- * @param array<string, array{0: string, 1: ?string}> $held What the window has held so far.
- * @return array{send: list<array{0: string, 1: ?string}>, held: array<string, array{0: string, 1: ?string}>|null}
+ * @param list<array{0: string, 1: ?string, 2?: ?string}> $pending The report's notices, those about storage with bk_storage_about().
+ * @param array<string, array{0: string, 1: ?string, 2?: ?string}> $held What the window has held so far.
+ * @return array{send: list<array{0: string, 1: ?string, 2?: ?string}>, held: array<string, array{0: string, 1: ?string, 2?: ?string}>|null}
  */
 function bk_maintenance_hold(array $pending, array $held, bool $in_window): array {
     if (!$in_window) {
@@ -7822,8 +8217,10 @@ function bk_maintenance_hold(array $pending, array $held, bool $in_window): arra
         'dns_resolver_restored' => 'dns_resolver_failed',
         'public_ipv4_restored' => 'public_ipv4_lost',
         'wan_ipv6_restored' => 'wan_ipv6_lost',
+        'agent_online' => 'agent_offline',
     ];
-    foreach ($pending as [$status, $message]) {
+    foreach ($pending as $notice) {
+        [$status, $message] = $notice;
         $pair = $recovery_of[$status] ?? array_search($status, $recovery_of, true);
         if ($pair !== false) {
             if (isset($held[$pair])) {
@@ -7831,16 +8228,34 @@ function bk_maintenance_hold(array $pending, array $held, bool $in_window): arra
             } else {
                 $held[$status] = [$status, $message];
             }
-        } elseif ($status === 'storage_failing' || $status === 'storage_warning') {
-            // Several disks: one entry per message.
-            $held[$status . ':' . $message] = [$status, $message];
-        } elseif ($status === 'storage_recovered') {
-            // Names no disk. A warning is over if it recovered; a failing disk
-            // never counts as recovered (see bk_pagerduty_action).
-            $held = array_filter($held, static fn (array $n): bool => $n[0] !== 'storage_warning');
+        } elseif (in_array($status, ['storage_failing', 'storage_warning', 'storage_recovered'], true)) {
+            $about = $notice[2] ?? null;
+            $settled = $about === null ? [] : array_filter($held,
+                static fn (array $n): bool => $n[0] !== $status && ($n[2] ?? null) === $about);
+            if ($settled !== []) {
+                $held = array_diff_key($held, $settled);
+            } else {
+                // Several disks: one entry per message.
+                $held[$status . ':' . $message] = $notice;
+            }
         }
     }
     return ['send' => [], 'held' => $held];
+}
+
+/**
+ * What a notice about storage speaks of, so that the end of a warning finds its
+ * beginning: how hot one disk is, how full one partition. Null for what has no
+ * end of its own.
+ *
+ * @param array<string, string> $event of bk_storage_alert_eval() or bk_fs_alert_eval()
+ */
+function bk_storage_about(array $event): ?string {
+    return match ($event['type']) {
+        'disk_temp_critical', 'disk_temp_normal' => 'temp:' . $event['disk'],
+        'fs_full', 'fs_freed' => 'fs:' . $event['mount'],
+        default => null,
+    };
 }
 
 /**
@@ -7866,45 +8281,91 @@ function is_in_maintenance($monitor) {
 }
 
 /**
- * Runs the notification process on a monitor status change
+ * How the app's own lines about a fall begin, and its line about a return that
+ * leaves the incident open. bk_open_incidents() knows the fall by them.
  */
+const BK_INCIDENT_FELL = ['Automaticky detekován výpadek.', 'Incident znovu otevřen, monitor je stále nedostupný.',
+    'Monitor je v tuto chvíli nedostupný.'];
+const BK_INCIDENT_BACK = 'Monitor je opět dostupný.';
+
+/**
+ * The open incidents of a monitor, the newest first.
+ *
+ * `own`: it began with the monitor's fall, so it ends with its return. One that
+ * a person opened while the monitor ran does not.
+ * `down`: a fall is written in it and no return after that.
+ *
+ * @return list<array{id: int, status: string, own: bool, down: bool}>
+ */
+function bk_open_incidents(PDO $pdo, int $monitor_id): array {
+    $stmt = $pdo->prepare("SELECT i.id, i.status, u.automatic, u.message FROM incidents i
+                           LEFT JOIN incident_updates u ON u.incident_id = i.id
+                           WHERE i.monitor_id = ? AND i.status != 'resolved' ORDER BY i.id DESC, u.id");
+    $stmt->execute([$monitor_id]);
+    $open = [];
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $said = (string)$row['message'];
+        $automatic = $row['automatic'] === null ? bk_incident_update_automatic($said) : (int)$row['automatic'] === 1;
+        $fell = $automatic && array_filter(BK_INCIDENT_FELL, static fn (string $words): bool => str_starts_with($said, $words)) !== [];
+        $id = (int)$row['id'];
+        $open[$id] ??= ['id' => $id, 'status' => (string)$row['status'], 'own' => $fell, 'down' => false];
+        if ($fell || ($automatic && $said === BK_INCIDENT_BACK)) {
+            $open[$id]['down'] = $fell;
+        }
+    }
+    return array_values($open);
+}
+
+/** Closes an open incident by itself and says why. */
+function bk_incident_close(PDO $pdo, int $incident_id, string $said, string $said_en): void {
+    $pdo->prepare("UPDATE incidents SET status = 'resolved', resolved_at = NOW() WHERE id = ?")->execute([$incident_id]);
+    bk_incident_update_add($pdo, $incident_id, 'resolved', true, $said, $said_en);
+}
+
 /**
  * Lifecycle of incidents tied to a monitor.
  *
- * An outage automatically opens an incident (once - while it is open, further
- * down passes of cron add nothing), recovery automatically closes it with a
- * timeline record. Manual steps (acknowledge, notes, postmortem) are done
- * by the admin via the API - this only guarantees no outage vanishes
- * without a record.
+ * An outage opens an incident (once - while it is open, further down passes of
+ * cron add nothing) and the recovery closes it with a timeline record. Manual
+ * steps (acknowledge, notes, postmortem) are done by the admin via the API -
+ * this only guarantees no outage vanishes without a record.
+ *
+ * With one that a person has opened, the outage is written into it, because a
+ * second one would split the story. It stays open after the recovery: a restart
+ * in the middle of announced work used to close the announcement.
  */
 function bk_incident_lifecycle($pdo, $monitor, $new_status, $error_msg = '') {
     $monitor_id = (int)($monitor['id'] ?? 0);
-    if ($monitor_id <= 0) {
+    if ($monitor_id <= 0 || !in_array($new_status, ['down', 'up'], true)) {
         return;
     }
     try {
-        if ($new_status === 'down') {
-            $stmt = $pdo->prepare("SELECT id FROM incidents WHERE monitor_id = ? AND status != 'resolved' LIMIT 1");
-            $stmt->execute([$monitor_id]);
-            if ($stmt->fetchColumn() === false) {
-                $ins = $pdo->prepare("INSERT INTO incidents (title, impact, status, monitor_id) VALUES (?, 'major', 'investigating', ?)");
-                $ins->execute(['Výpadek: ' . ($monitor['name'] ?? ('monitor #' . $monitor_id)), $monitor_id]);
-                bk_incident_update_add($pdo, (int)$pdo->lastInsertId(), 'investigating', true,
-                    'Automaticky detekován výpadek.' . ($error_msg !== '' ? ' Důvod: ' . $error_msg : ''),
-                    'Outage detected automatically.' . ($error_msg !== '' ? ' Reason: ' . $error_msg : ''));
+        $open = bk_open_incidents($pdo, $monitor_id);
+        if ($new_status === 'up') {
+            foreach ($open as $incident) {
+                if ($incident['own']) {
+                    bk_incident_close($pdo, $incident['id'], 'Monitor je opět dostupný - incident uzavřen automaticky.',
+                        'The monitor is reachable again, the incident was closed automatically.');
+                } elseif ($incident['down']) {
+                    bk_incident_update_add($pdo, $incident['id'], $incident['status'], true, BK_INCIDENT_BACK, 'The monitor is reachable again.');
+                }
             }
-        } elseif ($new_status === 'up') {
-            $stmt = $pdo->prepare("SELECT id FROM incidents WHERE monitor_id = ? AND status != 'resolved'");
-            $stmt->execute([$monitor_id]);
-            foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $incident_id) {
-                $pdo->prepare("UPDATE incidents SET status = 'resolved', resolved_at = NOW() WHERE id = ?")->execute([$incident_id]);
-                bk_incident_update_add($pdo, (int)$incident_id, 'resolved', true,
-                    'Monitor je opět dostupný - incident uzavřen automaticky.',
-                    'The monitor is reachable again, the incident was closed automatically.');
-            }
+            return;
         }
+        if (in_array(true, array_column($open, 'down'), true)) {
+            return;
+        }
+        if ($open === []) {
+            $pdo->prepare("INSERT INTO incidents (title, impact, status, monitor_id) VALUES (?, 'major', 'investigating', ?)")
+                ->execute(['Výpadek: ' . ($monitor['name'] ?? ('monitor #' . $monitor_id)), $monitor_id]);
+            $open = [['id' => (int)$pdo->lastInsertId(), 'status' => 'investigating']];
+        }
+        bk_incident_update_add($pdo, $open[0]['id'], $open[0]['status'], true,
+            'Automaticky detekován výpadek.' . ($error_msg !== '' ? ' Důvod: ' . $error_msg : ''),
+            'Outage detected automatically.' . ($error_msg !== '' ? ' Reason: ' . $error_msg : ''));
     } catch (Throwable $e) {
         // The incident is an auxiliary record - its failure must not stop notifications.
+        error_log("[bk_incident_lifecycle] monitor {$monitor_id}, {$new_status}: " . $e->getMessage());
     }
 }
 
@@ -7963,7 +8424,8 @@ function bk_log_notification(
             substr($channel, 0, 24),
             $recipient !== null && $recipient !== '' ? substr($recipient, 0, 190) : null,
             $ok ? 1 : 0,
-            $error !== null && $error !== '' ? substr($error, 0, 255) : null,
+            // By characters. Half of one is no text, and a strict MySQL refuses the row.
+            $error !== null && $error !== '' ? mb_strimwidth($error, 0, 255, '…', 'UTF-8') : null,
             // Stored as given, not forced into bk_notification_kinds(): a typo in
             // a future call site must stay visible in the log instead of quietly
             // joining the 'other' pile, where nobody would ever find it.
@@ -8098,8 +8560,14 @@ function bk_notification_summary(PDO $pdo, int $hours): array {
  * is fine again. A latest CallMeBot acceptance that says "0 messages left" is
  * unknown too: the quota is spent and the next message will not go.
  *
+ * `count` and `since` take every attempt that nobody confirmed. `refused` and
+ * `refusedSince` only the refusals at the very end, one after another. With no
+ * other attempt before them `refusedSince` is null: the log is read a week
+ * back, and the first one may be older.
+ *
  * @return list<array{channel: string, recipient: ?string, state: string, since: string, lastAt: string,
- *                    count: int, lastReason: ?string, lastSentAt: ?string, legacy: bool, quotaSpent: bool}>
+ *                    count: int, refused: int, refusedSince: ?string, lastReason: ?string, lastSentAt: ?string,
+ *                    legacy: bool, quotaSpent: bool}>
  */
 function bk_notification_problems(array $rows): array {
     $pairs = [];
@@ -8127,7 +8595,9 @@ function bk_notification_problems(array $rows): array {
         $last_sent_at = null;
         $since = null;
         $count = 0;
+        $refused = 0;
         foreach ($list as $r) {
+            $refused = ($r['delivery'] ?? '') === 'failed' ? $refused + 1 : 0;
             if (($r['delivery'] ?? '') === 'sent') {
                 $last_sent_at = (string)$r['at'];
                 $since = $quota_spent ? (string)$r['at'] : null;
@@ -8144,6 +8614,8 @@ function bk_notification_problems(array $rows): array {
             'since' => (string)$since,
             'lastAt' => (string)$last['at'],
             'count' => $count,
+            'refused' => $refused,
+            'refusedSince' => $refused > 0 && $refused < count($list) ? (string)$list[count($list) - $refused]['at'] : null,
             'lastReason' => $reason !== null && $reason !== '' ? (string)$reason : null,
             'lastSentAt' => $last_sent_at,
             // Derived from ok, not reported by the provider: the page says so.
@@ -8276,7 +8748,7 @@ function bk_channel_notice_step(array $problems, array $latch, int $now, int $mi
                                 int $repeat_secs = 86400, int $retry_secs = 3600): array {
     $broken = [];
     foreach ($problems as $p) {
-        if (!empty($p['quotaSpent']) || ($p['state'] === 'failed' && $p['count'] >= $min_failures)) {
+        if (!empty($p['quotaSpent']) || $p['refused'] >= $min_failures) {
             $broken[bk_channel_pair_key((string)$p['channel'], $p['recipient'])] = $p;
         }
     }
@@ -8339,11 +8811,10 @@ function bk_channel_notice_message(array $problems): array {
         $who = $name . ($masked !== null ? " ({$masked})" : '');
         if (!empty($p['quotaSpent'])) {
             $lines[] = sprintf(t('chnotice_quota'), $who);
-        } elseif ($p['lastSentAt'] === null) {
-            // The log is read a week back, so the first failure may be older.
-            $lines[] = sprintf(t('chnotice_failed_week'), $who, (int)$p['count']);
+        } elseif ($p['refusedSince'] === null) {
+            $lines[] = sprintf(t('chnotice_failed_week'), $who, (int)$p['refused']);
         } else {
-            $lines[] = sprintf(t('chnotice_failed'), $who, (int)$p['count'], date('j. n. Y H:i', (int)strtotime((string)$p['since'])));
+            $lines[] = sprintf(t('chnotice_failed'), $who, (int)$p['refused'], date('j. n. Y H:i', (int)strtotime((string)$p['refusedSince'])));
         }
     }
     $subject = sprintf(t('chnotice_subject'), implode(', ', array_keys($names)));
@@ -8458,14 +8929,17 @@ function bk_daily_reminder_due(string $last_sent, int $hour, ?int $now = null): 
  * offline timeout, through bk_get_collection_issues(), so the e-mail and the
  * app's banner judge a silent agent by the same rule.
  *
- * Two sections, never one. A silent agent is not an outage: nothing crashed,
- * the data simply stopped arriving - and that is the fault this whole feature
- * exists for (four days invisible, because the service itself was fine).
- * Folded into the outage list it would be buried among them again.
+ * Two sections, never one. What is down stands among the outages, whoever
+ * found it: a check, a job that did not speak up in time or cron that waited
+ * for an agent in vain. The silent section is for what no outage shows, the
+ * agent that went quiet under a service that runs (four days invisible, the
+ * fault this whole feature exists for). It says that nothing crashed, so a
+ * server that is down must not be in it.
  *
- * Excluded: monitors in maintenance (a planned outage is not news) and
- * archived ones (out of service for good - trigger_notifications() ignores
- * them too, and a reminder must not resurrect them).
+ * Excluded: monitors in maintenance (a planned outage is not news, one planned
+ * for later hides nothing yet) and archived ones (out of service for good -
+ * trigger_notifications() ignores them too, and a reminder must not resurrect
+ * them).
  *
  * @param array   $monitors  `monitors` rows plus 'details' (decoded
  *                           last_details) and 'last_error' (the reason stored
@@ -8538,7 +9012,7 @@ function bk_daily_reminder_select(
             continue;
         }
         $status = strtolower(trim((string)($m['status'] ?? '')));
-        if (!empty($m['maintenance']) || $status === 'maintenance') {
+        if ($status === 'maintenance' || is_in_maintenance($m)) {
             continue;
         }
         $id = (int)($m['id'] ?? 0);
@@ -8546,31 +9020,21 @@ function bk_daily_reminder_select(
         $type = (string)($m['type'] ?? '');
         $details = is_array($m['details'] ?? null) ? $m['details'] : [];
 
-        // A heartbeat past interval + grace belongs to the silent section: the
-        // job did not fail, it stopped reporting. One that announced its own
-        // failure DID fail and falls through to the outage list below.
-        $heartbeat_silent = false;
-        if ($type === 'heartbeat') {
-            $hb = bk_heartbeat_evaluate($m, $now);
-            if ($hb['overdue_secs'] !== null) {
-                $heartbeat_silent = true;
-                $add_silent($id, $name, $type, 'heartbeat_overdue', (string)$hb['error'], $hb['age_secs']);
-            }
-        }
-
-        // A silent agent is the same subject as a silent heartbeat: cron puts
-        // its monitor down because the agent stopped reporting, and listed
-        // here as well it was in the e-mail twice and counted as 2 problems.
+        // The collection outages of this monitor - read from the same source
+        // as the app's banner, so the e-mail cannot disagree with the screen.
         $issues = bk_get_collection_issues($m, $details);
-        $agent_silent = in_array('agent_silent', array_column($issues, 'type'), true);
 
         // 'unknown' and 'paused' are not faults: the first means nobody has
         // measured yet, the second that nobody is supposed to. Reported daily
         // they would teach the reader to skip the whole message.
         $alert_class = bk_alert_color_class($status);
-        if (!$heartbeat_silent && !$agent_silent
-            && !in_array($status, ['unknown', 'paused', ''], true)
-            && $alert_class !== 'good') {
+        if (!in_array($status, ['unknown', 'paused', ''], true) && $alert_class !== 'good') {
+            // What else is wrong with it stands in the same row: listed again
+            // among the silent it was in the e-mail twice and counted as two
+            // problems. A server or a router is down because its agent went
+            // quiet, so there the silence is the reason and nothing else.
+            $also = array_filter($issues, static fn (array $issue): bool => $issue['type'] !== 'agent_silent'
+                || !in_array(strtolower($type), ['vps', 'openwrt'], true));
             $report['outages'][] = [
                 'id' => $id,
                 'name' => $name,
@@ -8582,11 +9046,18 @@ function bk_daily_reminder_select(
                 'since' => ($m['last_status_change'] ?? null) ?: null,
                 'duration_secs' => $age_of($m['last_status_change'] ?? null),
                 'warning' => $alert_class === 'warn',
+                'also' => array_values(array_column($also, 'message')),
             ];
+            continue;
         }
 
-        // The collection outages of this monitor - read from the same source
-        // as the app's banner, so the e-mail cannot disagree with the screen.
+        // A job past its time that cron has not put down yet.
+        if ($type === 'heartbeat') {
+            $hb = bk_heartbeat_evaluate($m, $now);
+            if ($hb['overdue_secs'] !== null) {
+                $add_silent($id, $name, $type, 'heartbeat_overdue', (string)$hb['error'], $hb['age_secs']);
+            }
+        }
         foreach ($issues as $issue) {
             $add_silent($id, $name, $type, (string)($issue['type'] ?? 'other'),
                 (string)($issue['message'] ?? ''), $age_of($issue['since'] ?? null));
@@ -8654,15 +9125,18 @@ function bk_daily_reminder_select(
  *
  * Split from the selection so the rule "what counts as broken" can be tested
  * without a database - the part that talks to MySQL stays this thin on purpose.
+ *
+ * @param bool $taken_over also the open incidents somebody has acknowledged,
+ *        for the infrastructure report (bk_digest_wrong_now)
  */
-function bk_daily_reminder_collect(PDO $pdo, ?int $now = null): array {
+function bk_daily_reminder_collect(PDO $pdo, ?int $now = null, bool $taken_over = false): array {
     $now = $now ?? time();
 
     // Archived monitors are filtered in SQL as well as in the selection: no
     // reason to read rows nobody may ever be told about.
     $stmt = $pdo->query("
         SELECT id, name, type, status, last_checked, last_status_change, last_details,
-               maintenance, archived_at,
+               maintenance, maintenance_start, maintenance_end, archived_at,
                heartbeat_interval, heartbeat_grace, last_heartbeat,
                heartbeat_last_result, heartbeat_last_message
         FROM monitors
@@ -8686,7 +9160,7 @@ function bk_daily_reminder_collect(PDO $pdo, ?int $now = null): array {
         $row['details'] = bk_monitor_details($row);
         $row['last_error'] = null;
         $status = strtolower(trim((string)($row['status'] ?? '')));
-        if (!in_array($status, ['up', 'maintenance', 'paused', 'unknown', ''], true) && empty($row['maintenance'])) {
+        if (!in_array($status, ['up', 'maintenance', 'paused', 'unknown', ''], true) && !is_in_maintenance($row)) {
             $reason_stmt->execute([(int)$row['id'], (string)$row['status']]);
             $reason = $reason_stmt->fetchColumn();
             $row['last_error'] = ($reason !== false && $reason !== null && $reason !== '') ? (string)$reason : null;
@@ -8697,15 +9171,17 @@ function bk_daily_reminder_collect(PDO $pdo, ?int $now = null): array {
     // Open incidents nobody has taken over. An acknowledged one has an owner -
     // reminding them daily is what makes people filter the sender.
     $inc_stmt = $pdo->query("
-        SELECT i.id, i.title, i.impact, i.status, i.created_at, i.monitor_id, m.name AS monitor_name
+        SELECT i.id, i.title, i.impact, i.status, i.created_at, i.monitor_id, m.name AS monitor_name,
+               m.maintenance, m.maintenance_start, m.maintenance_end
         FROM incidents i
         LEFT JOIN monitors m ON m.id = i.monitor_id
-        WHERE i.status != 'resolved' AND i.acknowledged_at IS NULL
-          AND (i.monitor_id IS NULL OR (m.archived_at IS NULL AND m.maintenance = 0))
+        WHERE i.status != 'resolved'" . ($taken_over ? '' : ' AND i.acknowledged_at IS NULL') . "
+          AND (i.monitor_id IS NULL OR m.archived_at IS NULL)
         ORDER BY i.created_at ASC
         LIMIT 50
     ");
-    $incidents = $inc_stmt ? $inc_stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+    $incidents = array_values(array_filter($inc_stmt ? $inc_stmt->fetchAll(PDO::FETCH_ASSOC) : [],
+        static fn (array $inc): bool => !is_in_maintenance($inc)));
 
     $last_cron = (string)get_setting('last_cron_run', '');
     // The watchdog's own limit, so the reminder and action=collection_health
@@ -8765,9 +9241,9 @@ function bk_daily_reminder_recipients(array $audience, array $alert_ids): array 
  * assigned one monitor read the names, error texts and incidents of all the
  * others - by e-mail and on WhatsApp.
  *
- * $with_silent = false leaves out the silent section: with
- * agent_notify_admin_only on, the collection diagnostics stay with the
- * administrators even next to an outage of the same user.
+ * $with_silent = false leaves out the silent section and what stands of it
+ * under an outage: with agent_notify_admin_only on, the collection diagnostics
+ * stay with the administrators even next to an outage of the same user.
  *
  * @param ?int[] $monitor_ids
  */
@@ -8778,6 +9254,9 @@ function bk_daily_reminder_scoped(array $report, ?array $monitor_ids, bool $with
     $allowed = array_flip(array_map('intval', $monitor_ids));
     $mine = static fn (array $item, string $key): bool => isset($item[$key]) && isset($allowed[(int)$item[$key]]);
     $report['outages'] = array_values(array_filter($report['outages'], static fn (array $i): bool => $mine($i, 'id')));
+    if (!$with_silent) {
+        $report['outages'] = array_map(static fn (array $i): array => ['also' => []] + $i, $report['outages']);
+    }
     $report['silent'] = $with_silent
         ? array_values(array_filter($report['silent'], static fn (array $i): bool => $mine($i, 'id')))
         : [];
@@ -8821,6 +9300,9 @@ function bk_render_daily_reminder(array $report): array {
             $detail = htmlspecialchars($duration($item['duration_secs']));
             $detail .= ' &middot; ' . htmlspecialchars(strtoupper($item['type']));
             $detail .= '<br>' . htmlspecialchars($item['reason'] ?? t('reminder_no_reason'));
+            foreach ($item['also'] ?? [] as $also) {
+                $detail .= '<br>' . htmlspecialchars(t('reminder_silent_also') . ' ' . $also);
+            }
             $rows .= $row($item['warning'] ? '#f39c12' : '#ef233c', $head, $detail);
         }
         $body .= $section(t('reminder_section_outages'), '', $rows);
@@ -9136,9 +9618,10 @@ function bk_send_shared_channels(PDO $pdo, string $status, string $kind, string 
  * @param callable(): array{0: string, 1: string, 2: string} $render subject,
  *        HTML body and short text, in the language set when it is called
  * @param array<string, true> $skip channels known to be broken, by bk_channel_pair_key()
+ * @param bool $mail_only for what can wait: neither WhatsApp nor the shared channels
  * @return array{attempted: int, sent: int, unknown: int, failed: int}
  */
-function bk_send_admin_notice(PDO $pdo, string $status, callable $render, int $pushover_priority, array $skip = []): array {
+function bk_send_admin_notice(PDO $pdo, string $status, callable $render, int $pushover_priority, array $skip = [], bool $mail_only = false): array {
     $count = ['attempted' => 0, 'sent' => 0, 'unknown' => 0, 'failed' => 0];
     $rendered = bk_render_per_lang($render);
     // The audience of no monitor: the administrators.
@@ -9153,7 +9636,7 @@ function bk_send_admin_notice(PDO $pdo, string $status, callable $render, int $p
             $count['attempted']++;
             $count[$delivery]++;
         }
-        if (!empty($admin['whatsapp_notifications']) && !isset($skip[bk_channel_pair_key('whatsapp', $admin['phone'])])) {
+        if (!$mail_only && !empty($admin['whatsapp_notifications']) && !isset($skip[bk_channel_pair_key('whatsapp', $admin['phone'])])) {
             $wa = bk_send_whatsapp((string)$admin['phone'], mb_strimwidth($text, 0, 900, '…', 'UTF-8'),
                 (string)$admin['whatsapp_apikey']);
             bk_log_notification($pdo, null, $status, 'whatsapp', $admin['phone'],
@@ -9162,6 +9645,9 @@ function bk_send_admin_notice(PDO $pdo, string $status, callable $render, int $p
             $count['attempted']++;
             $count[$wa['delivery'] === 'sent' ? 'sent' : ($wa['delivery'] === 'unknown' ? 'unknown' : 'failed')]++;
         }
+    }
+    if ($mail_only) {
+        return $count;
     }
     // The shared channels belong to nobody, so they speak the global language.
     [$shared_subject, , $shared_text] = $rendered((string)get_setting('email_lang', 'cs'));
@@ -9765,30 +10251,23 @@ function bk_send_test_notification(string $channel, ?string $to_email, string $l
 }
 
 /**
- * Builds and sends the periodic summary report (weekly/monthly) to the e-mails
- * of all administrators. Called from cron.php (automatically, guarded against
- * duplicate sending) and from admin.php (manual immediate send).
+ * Builds the digest ('weekly' or 'monthly') and sends it to every
+ * administrator. True when at least one mail went: the period is then done,
+ * and a retry would send it twice to the others. $counts says how many of how
+ * many, and the first error.
  *
- * @param PDO $pdo
- * @param string $period 'weekly' nebo 'monthly'
- * @return bool True when the report reached at least one administrator.
- */
-/**
- * Sends the digest to every administrator. True when at least one mail went:
- * the period is then done, and a retry would send it twice to the others.
- * $counts says how many of how many, and the first error.
+ * $scheduled is cron's own turn. A digest somebody asked for with the button
+ * is no period, so the next one is not compared with it (bk_digest_remember).
  *
  * @param array{sent: int, total: int, error: string}|null $counts
  * @param-out array{sent: int, total: int, error: string} $counts
  */
-function send_digest_report($pdo, $period = 'weekly', ?array &$counts = null) {
+function send_digest_report($pdo, $period = 'weekly', ?array &$counts = null, bool $scheduled = false) {
     $GLOBALS['last_mail_error'] = '';
     $counts = ['sent' => 0, 'total' => 0, 'error' => ''];
     try {
-        // The language wrapper moved inside - the digest renders per recipient
-        // language (users.email_lang), not once globally.
-        $counts = send_digest_report_inner($pdo, $period);
-    } catch (Exception $e) {
+        $counts = send_digest_report_inner($pdo, $period, $scheduled);
+    } catch (Throwable $e) {
         $GLOBALS['last_mail_error'] = $e->getMessage();
         $counts['error'] = $e->getMessage();
     }
@@ -9800,13 +10279,23 @@ function send_digest_report($pdo, $period = 'weekly', ?array &$counts = null) {
  * went, with the first refusal's reason. "Sent" used to mean "at least one",
  * and the button then said the digest reached every administrator.
  *
+ * Every mail is ready before the first one goes, and one that throws is
+ * refused like any other. Cron tries a digest nobody got again in a minute, so
+ * a failure behind a mail that went would send that mail every minute.
+ *
  * @return array{sent: int, total: int, error: string}
  */
 function bk_digest_deliver(array $admins, callable $render): array {
     $result = ['sent' => 0, 'total' => count($admins), 'error' => ''];
-    foreach ($admins as $adm) {
-        [$subject, $html_body] = $render(bk_recipient_lang($adm));
-        if (send_email($adm['email'], $subject, $html_body, [], ['kind' => 'digest'])) {
+    $mails = array_map(static fn (array $adm): array => [$adm['email'], ...$render(bk_recipient_lang($adm))], $admins);
+    foreach ($mails as [$to, $subject, $html_body]) {
+        try {
+            $went = send_email($to, $subject, $html_body, [], ['kind' => 'digest']);
+        } catch (Throwable $e) {
+            $went = false;
+            $GLOBALS['last_mail_error'] = $e->getMessage();
+        }
+        if ($went) {
             $result['sent']++;
         } elseif ($result['error'] === '') {
             $result['error'] = (string)($GLOBALS['last_mail_error'] ?? '');
@@ -9911,6 +10400,14 @@ function bk_infra_score($availability, $avg_latency_ms, $incident_count, $expiri
 }
 
 /**
+ * The rules the digest's score is counted by. Raised when a part of
+ * bk_infra_score() changes its meaning: a score stored by other rules is not
+ * compared with a new one (build_digest_data). 2 = only an outage somebody was
+ * told of is an incident. Before it a failed request of a probe was one too.
+ */
+const BK_DIGEST_SCORE_RULES = 2;
+
+/**
  * The version of the health score formula (N-1). Raised whenever a weight, a
  * curve or the "enough data" rule changes, so a client can say which rules a
  * number was computed by. docs/api.md "Health score" describes version 1.
@@ -9988,7 +10485,8 @@ function bk_health_linear(float $value, float $good, float $bad): float {
  * - disk (10): disk usage the same way; a disk whose SMART verdict failed = 0.
  * - temperature (10): the worse of the CPU (100 up to 65 °C, 0 from 90 °C -
  *   the knowledge tip's warning line) and the disk closest to its class limit
- *   L (bk_disk_temp_limit: 100 up to L - 10, 0 at L).
+ *   L (bk_disk_temp_limit: 100 up to L - 10, 0 at L). A disk that says itself
+ *   that it is outside its limits = 0.
  *
  * Besides the points, every component names what cost it points
  * (`deductions`): each item says what was measured, from where the curve
@@ -10118,6 +10616,10 @@ function bk_health_score(array $in): array {
         $disk_limit = $num('disk_temp_limit') ?? 70.0;
         $temps[] = [bk_health_linear($disk_t, $disk_limit - 10, $disk_limit), 'disk_temp_high', $disk_t, $disk_limit - 10, '°C'];
     }
+    if (($in['disk_says_hot'] ?? null) === true) {
+        // Which limit it is past the disk does not say.
+        $temps[] = [0.0, 'disk_says_hot', null, null, null];
+    }
     [$points['temperature'], $losses['temperature']] = $worst($temps);
     $temp_values = array_values(array_filter([$cpu_t, $disk_t], fn ($v) => $v !== null));
     $values['temperature'] = [$temp_values ? max($temp_values) : null, '°C'];
@@ -10230,8 +10732,11 @@ const BK_HEALTH_MACHINE_LISTS = [
  * Hardware readings (CPU/RAM, disks, temperatures), the router's latches and
  * the failed services of a report older than 10 cadences are left out: they
  * describe the machine as it was, not as it is, and the stale data already
- * costs its freshness. The public view gets neither latches nor the names of
- * services and disks - they are the machine's internals.
+ * costs its freshness. An agent may report into a TeamSpeak or a Minecraft
+ * monitor, which cron checks from outside every minute: what the agent
+ * measured is as old as its own report, not as that check. The public view
+ * gets neither latches nor the names of services and disks - they are the
+ * machine's internals.
  *
  * @param array<string,mixed> $monitor a monitors row
  * @param array<string,mixed> $details its decoded last_details
@@ -10246,8 +10751,9 @@ function bk_health_inputs(array $monitor, array $details, ?float $availability, 
     $num = fn ($v): ?float => is_numeric($v) ? (float)$v : null;
 
     $seen = [];
-    if (is_numeric($details['agent_last_seen'] ?? null) && (int)$details['agent_last_seen'] > 0) {
-        $seen[] = (int)$details['agent_last_seen'];
+    $agent_seen = is_numeric($details['agent_last_seen'] ?? null) ? (int)$details['agent_last_seen'] : 0;
+    if ($agent_seen > 0) {
+        $seen[] = $agent_seen;
     }
     if ($type === 'heartbeat') {
         if (!empty($monitor['last_heartbeat']) && ($t = strtotime((string)$monitor['last_heartbeat'])) !== false) {
@@ -10262,7 +10768,7 @@ function bk_health_inputs(array $monitor, array $details, ?float $availability, 
     // (CORR-2); anything not known to report every minute gets the slow end.
     $cadence = $type === 'heartbeat' ? max(60, (int)($monitor['heartbeat_interval'] ?? 300)) : ($type === 'openwrt' ? 60 : 300);
     $age = ($reported && $seen) ? max(0, $now - max($seen)) : null;
-    $current = $age !== null && $age <= 10 * $cadence;
+    $current = $age !== null && ($agent_seen > 0 ? $now - $agent_seen : $age) <= 10 * $cadence;
 
     $alerts = null;
     if ($reported && ($monitor['status'] ?? '') !== 'paused') {
@@ -10308,12 +10814,17 @@ function bk_health_inputs(array $monitor, array $details, ?float $availability, 
     $disk_temp = null;
     $disk_temp_limit = null;
     $smart_failed = null;
+    // Of a server's disks agent_alerts.php keeps the ones it has told of.
+    $disk_says_hot = !empty($details['smart_hot']);
     foreach (is_array($details['storage_disks'] ?? null) ? $details['storage_disks'] : [] as $disk) {
         if (!is_array($disk)) {
             continue;
         }
         $smart = is_array($disk['smart'] ?? null) ? $disk['smart'] : [];
-        if (is_numeric($smart['temperature_c'] ?? null)) {
+        // The agent repeats the last reading of a sleeping disk in every report.
+        // A day, and no less: how often an awake one is read is the agent's
+        // setting (SMART_INTERVAL_MINUTES), which it does not send.
+        if (is_numeric($smart['temperature_c'] ?? null) && $now - (int)($smart['checked_at'] ?? $now) <= 86400) {
             // The disk closest to its own class limit decides, not the
             // hottest one: an NVMe at 65 °C is fine, a spinning disk is not.
             $t = (float)$smart['temperature_c'];
@@ -10322,8 +10833,9 @@ function bk_health_inputs(array $monitor, array $details, ?float $availability, 
                 $disk_temp = $t;
                 $disk_temp_limit = $limit;
             }
+            $disk_says_hot = $disk_says_hot || bk_disk_says_hot($smart);
         }
-        if (($smart['state'] ?? null) === 'failing' || ($smart['passed'] ?? null) === false) {
+        if (bk_disk_fails($smart)) {
             $smart_failed = true;
         } elseif (($smart['passed'] ?? null) === true && $smart_failed === null) {
             $smart_failed = false;
@@ -10354,6 +10866,7 @@ function bk_health_inputs(array $monitor, array $details, ?float $availability, 
         'cpu_temp_c' => $current ? $num($details['temperature'] ?? null) : null,
         'disk_temp_c' => $current ? $disk_temp : null,
         'disk_temp_limit' => $current ? $disk_temp_limit : null,
+        'disk_says_hot' => $current && $disk_says_hot,
     ];
 }
 
@@ -10535,8 +11048,9 @@ function bk_health_deduction_label(array $d): string {
         'smart_failed' => t('health_d_smart_failed'),
         'cpu_temp_high' => sprintf(t('health_d_cpu_temp_high'), (string)$value),
         'disk_temp_high' => sprintf(t('health_d_disk_temp_high'), (string)$value),
-        // Without the day count the feed's own words, never "in 0 days".
-        'ssl_expiring' => is_numeric($params[0] ?? null) ? sprintf(t('health_d_ssl_expiring'), (int)$params[0]) : t('finding_ssl_expiring'),
+        'disk_says_hot' => t('health_d_disk_says_hot'),
+        // Without the day count, and on the last day, the feed's own words, never "in 0 days".
+        'ssl_expiring' => is_numeric($params[0] ?? null) && (int)$params[0] > 0 ? sprintf(t('health_d_ssl_expiring'), (int)$params[0]) : t('finding_ssl_expiring'),
         'status_down', 'status_warning', 'status_unknown_stale', 'unreachable', 'ssl_expired', 'ssl_invalid' => t('finding_' . $kind),
         'incident_open' => t('health_d_incident_open'),
         'wan_lost' => t('health_d_wan_lost'),
@@ -11202,6 +11716,48 @@ function bk_disk_temp_limit(array $disk): int {
     return 70;
 }
 
+/**
+ * Does this disk fail? One question for the alert, the health score, the lines
+ * of the report and the weekly rule. Mirrors `lib/disk-health.ts:diskFails`.
+ *
+ * A disk that hangs, answers with an error or sleeps comes with the values of
+ * its last reading (`checked_at` says when). What that reading said holds until
+ * another one says otherwise, so the values are asked and not only the state:
+ * a failing disk that stopped answering got worse, it was not cured.
+ *
+ * smartctl calls the test of an NVMe disk failed for every warning the disk
+ * has. One whose only warning is the temperature is no disk to replace, it is
+ * told by its temperature (bk_disk_says_hot).
+ *
+ * @param array<string, mixed> $smart the `smart` object of one disk
+ */
+function bk_disk_fails(array $smart): bool {
+    $bits = $smart['exit_bits'] ?? null;
+    $cw = $smart['critical_warning'] ?? null;
+    if ($cw === 0x02) {
+        return false;
+    }
+    return ($smart['state'] ?? null) === 'failing'
+        || ($smart['passed'] ?? null) === false
+        // smartctl(8): bit 3 = the disk itself says FAILING, bit 4 = a prefail
+        // attribute is at its threshold or under it.
+        || (is_int($bits) && ($bits & 0x18) !== 0)
+        // NVMe: every warning but the temperature, which has a rule of its own.
+        || (is_int($cw) && ($cw & 0x3D) !== 0);
+}
+
+/**
+ * Does an NVMe disk itself say that it is outside its temperature limits? They
+ * are its maker's and can be lower than bk_disk_temp_limit(). Mirrors
+ * `lib/disk-health.ts:diskSaysHot`.
+ *
+ * @param array<string, mixed> $smart the `smart` object of one disk
+ */
+function bk_disk_says_hot(array $smart): bool {
+    $cw = $smart['critical_warning'] ?? null;
+    return is_int($cw) && ($cw & 0x02) !== 0;
+}
+
 /** The alert latches of one disk, with every field present. */
 function bk_storage_alert_state($raw): array {
     $raw = is_array($raw) ? $raw : [];
@@ -11222,6 +11778,8 @@ function bk_storage_alert_state($raw): array {
         'wear_step' => $counted($raw['wear_step'] ?? null),
         'temp_hot' => !empty($raw['temp_hot']),
         'temp_streak' => $counted($raw['temp_streak'] ?? null),
+        // The lowest temperature that was too much.
+        'temp_from' => $int_or_null($raw['temp_from'] ?? null),
         'eol' => $int_or_null($raw['eol'] ?? null),
         // Power-on hours of the last evaluated reading. A drop of more than
         // 48 h is another drive in the same slot (3.4 step 3), and its
@@ -11294,12 +11852,7 @@ function bk_storage_alert_eval(array $fresh_disks, array $states, int $now): arr
             $st['hours'] = $hours;
         }
 
-        $cw = $smart['critical_warning'] ?? null;
-        $bits = $smart['exit_bits'] ?? null;
-        // Bit 3 = the disk failed in the past, bit 4 = it is failing now.
-        $bits_bad = $bits !== null && ($bits & 0x18) !== 0;
-        $cw_bad = $cw !== null && ($cw & 0x3D) !== 0;
-        $failing = ($smart['state'] ?? null) === 'failing' || $bits_bad || $cw_bad;
+        $failing = bk_disk_fails($smart);
         $clean = !$failing && ($smart['passed'] ?? null) === true;
 
         if ($failing) {
@@ -11340,15 +11893,18 @@ function bk_storage_alert_eval(array $fresh_disks, array $states, int $now): arr
         $temp = $smart['temperature_c'] ?? null;
         if ($temp !== null) {
             $limit = bk_disk_temp_limit($disk);
-            if ($temp >= $limit) {
+            if ($temp >= $limit || bk_disk_says_hot($smart)) {
                 $st['temp_streak']++;
+                $st['temp_from'] = min($st['temp_from'] ?? $limit, $temp);
                 if (!$st['temp_hot'] && $st['temp_streak'] >= 2) {
-                    $events[] = bk_storage_alert_event($key, 'disk_temp_critical', 'storage_warning',
-                        sprintf('Disk %s má %d °C (limit %d °C).', $label, $temp, $limit));
+                    $events[] = bk_storage_alert_event($key, 'disk_temp_critical', 'storage_warning', $temp >= $limit
+                        ? sprintf('Disk %s má %d °C (limit %d °C).', $label, $temp, $limit)
+                        : sprintf('Disk %s má %d °C a sám hlásí teplotu mimo své meze.', $label, $temp));
                     $st['temp_hot'] = true;
                 }
-            } elseif ($temp <= $limit - 5) {
+            } elseif ($temp <= ($st['temp_from'] ?? $limit) - 5) {
                 $st['temp_streak'] = 0;
+                $st['temp_from'] = null;
                 if ($st['temp_hot']) {
                     $events[] = bk_storage_alert_event($key, 'disk_temp_normal', 'storage_recovered',
                         sprintf('Disk %s zchladl na %d °C.', $label, $temp));
@@ -13545,7 +14101,8 @@ function bk_reports_24h_applies(array $details): bool {
  * The window starts at the later of "24 h ago" and the router's boot time: a
  * router that was powered off did not lose reports, it was off, and that is
  * G21's event, not a collection failure. Maintenance is excluded for the same
- * reason - nothing is expected while the monitor is knowingly silent.
+ * reason - nothing is expected while the monitor is knowingly silent - and so
+ * is the time in which the monitoring itself stood still.
  *
  * @param array<string, mixed> $monitor_row id, status, maintenance window
  * @return array{from: int, expected: int}
@@ -13561,7 +14118,7 @@ function bk_reports_24h_expected(array $monitor_row, ?int $boot_time, int $now, 
     if ($first_report !== null && $first_report > $from && $first_report <= $now) {
         $from = $first_report;
     }
-    $minutes = max(0, intdiv($now - $from, 60));
+    $minutes = max(0, intdiv(bk_listened_secs($from, $now), 60));
     if (in_array(strtolower((string)($monitor_row['status'] ?? '')), ['paused', 'maintenance'], true)) {
         // Silent on purpose right now: nothing is expected, so nothing is missing.
         return ['from' => $from, 'expected' => 0];
@@ -13638,8 +14195,10 @@ function bk_update_reports_24h(PDO $pdo, ?int $now = null): int {
         try {
             $stmt_first->execute([(int)$row['id']]);
             $first = $stmt_first->fetchColumn();
+            // Nor does one owe anything from the time its monitor was archived.
+            $since = max((int)$first, (int)($details['restored_at'] ?? 0));
             $window = bk_reports_24h_expected($row, bk_ranged_int($details['boot_time'] ?? null, 1, 4102444800), $now,
-                $first !== false && $first !== null ? (int)$first : null);
+                $since > 0 ? $since : null);
             $stmt_count->execute([(int)$row['id'], $window['from']]);
             $received = (int)$stmt_count->fetchColumn();
             $stmt_fresh->execute([(int)$row['id']]);
@@ -13658,16 +14217,6 @@ function bk_update_reports_24h(PDO $pdo, ?int $now = null): int {
 }
 
 /**
- * The Routers section of the weekly digest, as language-neutral data.
- *
- * Its own function, not twenty lines inside `build_digest_data`, because it
- * is the one part of the digest that can be tested against a database on its
- * own: what the engine found, which items are new this week and what the
- * snapshot did to `router_rec_state`.
- *
- * Returns ['routers' => [...], 'more' => int, 'critical' => [...]].
- */
-/**
  * Which items the e-mail prints in full, and which are one title in the
  * "unchanged since last week" line.
  *
@@ -13677,8 +14226,8 @@ function bk_update_reports_24h(PDO $pdo, ?int $now = null): int {
  * reader has seen it; it is still listed, by title, so nothing silently
  * disappears.
  *
- * `$state` is the state as it was BEFORE this build saved anything, which is
- * why the rise is computed here and not read from `raised_digest_week`.
+ * `$state` is the state before this digest is told (bk_digest_remember), which
+ * is why the rise is computed here and not read from `raised_digest_week`.
  */
 function bk_digest_router_new_split(array $items, array $state, string $iso_week): array {
     $rank = bk_router_rec_thresholds()['severity'];
@@ -13699,19 +14248,29 @@ function bk_digest_router_new_split(array $items, array $state, string $iso_week
     return ['full' => $full, 'open' => $open];
 }
 
-function bk_digest_routers(PDO $pdo, bool $save_snapshot = true): array {
-    // Language-neutral: the e-mail is rendered once per recipient language,
-    // so a sentence built here would carry the language of whoever happened
-    // to trigger cron.
-    //
-    // The build is repeated - `send_digest_report_inner` builds the data
-    // before it even looks for recipients, and cron retries every minute from
-    // 08:00 to 12:00 until one send succeeds - so it is bounded by design:
+/**
+ * The Routers section of the weekly digest, as language-neutral data.
+ *
+ * Its own function, not twenty lines inside `build_digest_data`, because it
+ * is the one part of the digest that can be tested against a database on its
+ * own: what the engine found and which items are new this week.
+ *
+ * It stores nothing. `told` are the arguments of bk_router_rec_state_save()
+ * for each router, for when the digest has reached somebody.
+ *
+ * @return array{routers: list<array<string, mixed>>, more: int, critical: list<array<string, mixed>>,
+ *               told: list<array{int, array<mixed>, string, array<mixed>, array<mixed>}>}
+ */
+function bk_digest_routers(PDO $pdo): array {
+    // The build is repeated - once for each language of the recipients, and
+    // cron tries every minute from 08:00 to 12:00 until one send succeeds - so
+    // it is bounded by design:
     // ids and names first (no `last_details`, up to 60 kB each), then chunks
     // of 50 with one details query and one inputs batch, and `facts` only for
     // the routers that are really rendered.
     $routers = [];
     $router_critical = [];
+    $told = [];
     $routers_more = 0;
     $rt_start = microtime(true);
     $iso_week = date('o-\WW');
@@ -13724,7 +14283,7 @@ function bk_digest_routers(PDO $pdo, bool $save_snapshot = true): array {
         $rt_in = implode(',', array_fill(0, count($rt_ids), '?'));
         // Every column the rules read: without the plan columns, the rules that
         // compare with the tariff never fired in the e-mail.
-        $stmt_rt = $pdo->prepare("SELECT id, name, type, hdd_threshold, last_details, wan_plan_down_mbit, wan_plan_up_mbit,
+        $stmt_rt = $pdo->prepare("SELECT id, name, type, preset_id, hdd_threshold, last_details, wan_plan_down_mbit, wan_plan_up_mbit,
                 wan_plan_ok_pct, wan_probe_enabled FROM monitors WHERE id IN ($rt_in)");
         $stmt_rt->execute($rt_ids);
         $rt_rows = [];
@@ -13738,17 +14297,14 @@ function bk_digest_routers(PDO $pdo, bool $save_snapshot = true): array {
                 continue;
             }
             $in = $rt_inputs[$rid] ?? ['window' => bk_router_rec_window($end_day), 'disks' => [], 'state' => []];
-            $in['monitor'] = $row;
+            $in['monitor'] = bk_router_rec_monitor($pdo, $row);
             $in['details'] = bk_monitor_details($row);
             $in['now'] = time();
             $res = bk_router_rec_evaluate($in);
             $state = $in['state'];
-            // The snapshot is written BEFORE the split, from every item the
-            // rules produced: a muted item is still open, and a page-only
-            // item still has to keep its state (X12).
-            if ($save_snapshot) {
-                bk_router_rec_state_save($pdo, $rid, $res['items'], $iso_week, $res['not_evaluated'], $state);
-            }
+            // Every item the rules produced, before the split: a muted item is
+            // still open, and a page-only item still has to keep its state (X12).
+            $told[] = [$rid, $res['items'], $iso_week, $res['not_evaluated'], $state];
             $split = bk_router_rec_split($res['items'], $state);
             $visible = [];
             foreach ($split['items'] as $item) {
@@ -13756,9 +14312,6 @@ function bk_digest_routers(PDO $pdo, bool $save_snapshot = true): array {
                     $visible[] = $item;
                 }
             }
-            // New / unchanged is decided against the state as it was BEFORE
-            // this build wrote anything, so a retry in the same week and a
-            // manual send render exactly the same split.
             ['full' => $full, 'open' => $open] = bk_digest_router_new_split($visible, $state, $iso_week);
             $worst = 9;
             foreach ($visible as $item) {
@@ -13798,7 +14351,7 @@ function bk_digest_routers(PDO $pdo, bool $save_snapshot = true): array {
     // One line so a regression of last_cron_duration_ms is attributable.
     error_log(sprintf('[digest] Doporučení routerů: %d routerů, %d ms.', count($rt_list), $rt_ms));
 
-    return ['routers' => $routers, 'more' => $routers_more, 'critical' => $router_critical];
+    return ['routers' => $routers, 'more' => $routers_more, 'critical' => $router_critical, 'told' => $told];
 }
 
 /**
@@ -13878,7 +14431,7 @@ function bk_digest_router_facts(PDO $pdo, array $routers): array {
                 'rotational' => $disk['rotational'] ?? null,
                 'size_bytes' => isset($disk['size_bytes']) && is_numeric($disk['size_bytes']) ? (int)$disk['size_bytes'] : null,
                 'smart_state' => $smart['state'] ?? null,
-                'smart_passed' => $smart['passed'] ?? null,
+                'smart_fails' => bk_disk_fails($smart),
                 'temperature_c' => isset($smart['temperature_c']) && is_numeric($smart['temperature_c']) ? (int)$smart['temperature_c'] : null,
                 'wear_pct' => isset($smart['wear_pct']) && is_numeric($smart['wear_pct']) ? (float)$smart['wear_pct'] : null,
                 'written_bytes' => isset($smart['written_bytes']) && is_numeric($smart['written_bytes']) ? (int)$smart['written_bytes'] : null,
@@ -13910,6 +14463,7 @@ function bk_digest_updates(PDO $pdo, int $now): array {
             'status' => 'up',
             'agent_version' => bk_agent_str($det, 'agent_version', 32),
             'agent_latest' => bk_get_agent_latest_version(bk_agent_str($det, 'agent_type', 32) ?? ''),
+            'update_failed' => $det['update_failed'] ?? null,
         ]));
         if ($reasons) {
             $out[] = ['name' => (string)$row['name'], 'reasons' => $reasons];
@@ -13955,12 +14509,95 @@ function bk_digest_repairs(PDO $pdo, int $from): array {
 }
 
 /**
- * Builds all the data for the infrastructure report (weekly/monthly). A purely
- * computational function without side effects, except writing the trend
- * snapshot into settings at the end (needed for the next report; log retention
- * makes it impossible otherwise - see the digest_snapshot_* comment below).
+ * What is wrong at the moment the infrastructure report is built, the first of
+ * its recommendations: what the daily reminder would list, with the incidents
+ * somebody has taken over, then the domains, the links and the restarts the
+ * monitoring relies on, and what a device says about itself. The report used
+ * to say that all was in order above a server that was down.
+ *
+ * Left out is what the report words itself: the load, the certificates and the
+ * critical items of the routers, a switched off firewall among them.
+ *
+ * @param array<string, array{name: string, state: string, endsOn: ?string, days: ?int, registry: ?string, yearly: bool}> $domains bk_domains()
+ * @return list<string> in the language that is set
  */
-function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
+function bk_digest_wrong_now(PDO $pdo, int $now, array $domains): array {
+    require_once __DIR__ . '/hosting_panel.php';
+    require_once __DIR__ . '/service_restart.php';
+    $out = [];
+    $down = [];
+    $report = bk_daily_reminder_collect($pdo, $now, taken_over: true);
+    foreach ($report['outages'] as $item) {
+        $since = $item['since'] !== null ? strtotime((string)$item['since']) : false;
+        if ($item['warning']) {
+            $out[] = $item['name'] . ': ' . t('finding_status_warning');
+            continue;
+        }
+        $down[$item['id']] = true;
+        $out[] = $since !== false ? sprintf(t('digest_now_down'), $item['name'], date('d.m.Y H:i', $since))
+            : $item['name'] . ': ' . t('finding_status_down');
+    }
+    foreach ($report['silent'] as $item) {
+        $out[] = $item['name'] . ': ' . $item['message'];
+    }
+    foreach ($report['incidents'] as $item) {
+        // The incident of an outage that lasts stands above as the outage.
+        if (!isset($down[(int)$item['monitor_id']])) {
+            $out[] = sprintf(t('digest_now_incident'), $item['title'], date('d.m.Y H:i', $now - (int)$item['age_secs']));
+        }
+    }
+    foreach (bk_domain_reasons($domains) as [$reason]) {
+        if ($reason['severity'] !== 'info') {
+            $out[] = bk_attention_reason_text($reason)['title'];
+        }
+    }
+
+    $devices = $pdo->query("SELECT id, name FROM assets")->fetchAll(PDO::FETCH_KEY_PAIR);
+    foreach (bk_hosting_reasons($pdo, $now) as $asset_id => [$reason]) {
+        $out[] = $devices[$asset_id] . ': ' . bk_attention_reason_text($reason)['title'];
+    }
+    $monitors = $pdo->query("SELECT * FROM monitors WHERE archived_at IS NULL AND type NOT IN ('node', 'probe') ORDER BY name, id")->fetchAll(PDO::FETCH_ASSOC);
+    $names = array_column($monitors, 'name', 'id');
+    foreach (bk_restart_reasons($pdo, $now) as $monitor_id => [$reason]) {
+        $out[] = $names[$monitor_id] . ': ' . bk_attention_reason_text($reason)['title'];
+    }
+
+    // The same tips the findings call critical, from the newest check of the
+    // monitoring itself, never of a remote probe.
+    $worded = ['knowledge_tip_cpu_high', 'knowledge_tip_ram_high', 'knowledge_tip_hdd_high', 'knowledge_tip_ssl_expiring', 'knowledge_tip_ssl_expired'];
+    $last_check = $pdo->prepare("SELECT status, check_stages FROM monitor_logs WHERE monitor_id = ? AND (source IS NULL OR source <> 'probe') ORDER BY id DESC LIMIT 1");
+    foreach ($monitors as $monitor) {
+        if (isset($down[(int)$monitor['id']]) || in_array($monitor['status'], ['paused', 'maintenance'], true) || is_in_maintenance($monitor)) {
+            continue;
+        }
+        $details = bk_monitor_details($monitor);
+        $last_check->execute([(int)$monitor['id']]);
+        $check = $last_check->fetch() ?: [];
+        $stages = json_decode((string)($check['check_stages'] ?? ''), true);
+        foreach (bk_get_knowledge_tips($monitor, $details, is_array($stages) ? $stages : null, (string)($check['status'] ?? $monitor['status']),
+            bk_get_enabled_metrics($monitor, $pdo), $pdo) as $tip) {
+            if ($tip['severity'] === 'critical' && !in_array($tip['kind'], $worded, true)) {
+                $out[] = $monitor['name'] . ': ' . $tip['text'];
+            }
+        }
+        if (bk_agent_old_report($details, $now) === null) {
+            foreach (BK_HEALTH_ROUTER_LATCHES as $latch => [$kind]) {
+                if (($details[$latch] ?? null) === true && $kind !== 'firewall_disabled') {
+                    $out[] = $monitor['name'] . ': ' . bk_health_deduction_label(['kind' => $kind]);
+                }
+            }
+        }
+    }
+    return $out;
+}
+
+/**
+ * Builds all the data for the infrastructure report (weekly/monthly), with its
+ * sentences in the language that is set. It stores nothing: what the next
+ * report needs is in 'snapshot' and 'routers_told', and it is stored once this
+ * one has reached somebody (bk_digest_remember).
+ */
+function build_digest_data($pdo, $period = 'weekly') {
     require_once __DIR__ . '/domains.php';
     $days = ($period === 'monthly') ? 30 : 7;
     $site_title = get_setting('site_title', 'Blood Kings Status');
@@ -13974,10 +14611,13 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
     $hub_location = bk_known_hub_location();
 
     // --- Trend snapshot from the previous period ---
-    $snapshot_key = 'digest_snapshot_' . $period;
-    $prev_snapshot = json_decode(get_setting($snapshot_key, ''), true);
+    $prev_snapshot = json_decode(get_setting('digest_snapshot_' . $period, ''), true);
     if (!is_array($prev_snapshot)) {
         $prev_snapshot = null;
+    } elseif (($prev_snapshot['score_rules'] ?? 1) !== BK_DIGEST_SCORE_RULES) {
+        // The first digest after an update would tell of a change in the score
+        // that is only in the way it is counted.
+        $prev_snapshot['score'] = null;
     }
 
     // --- Core KPIs ---
@@ -14010,9 +14650,23 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
     // "Incidenty: 20" and took the score's incident part to 0. Over the same
     // calendar days as the availability, a monitor at a time: a month of
     // segments of the whole fleet at once would not fit a hosting's memory.
+    // Only what anybody could be told of: a remote probe's failed request and
+    // a silence shorter than the agents' limit are in the availability, and
+    // they are no incident.
+    $dg_silence = (int)bk_agent_offline_secs();
     $dg_runs = [];
     foreach ($dg_ids as $dg_mid) {
-        array_push($dg_runs, ...bk_outage_runs(bk_uptime_segments_for($pdo, $dg_from, time(), [$dg_mid])));
+        $dg_segments = bk_uptime_segments_for($pdo, $dg_from, time(), [$dg_mid], probes: false);
+        foreach (bk_outage_runs($dg_segments) as $run) {
+            if ($run['first_down'] === null && $run['secs'] < $dg_silence) {
+                continue;
+            }
+            // Down from its first second: a monitor added in the period began with it.
+            if ($run['started'] === null && $dg_segments[$dg_mid]['from'] > $dg_from) {
+                $run['started'] = $dg_segments[$dg_mid]['from'];
+            }
+            $dg_runs[] = $run;
+        }
     }
     $incident_count = count($dg_runs);
     $avg_latency = $overall['avg_latency'] !== null ? (int)round($overall['avg_latency']) : null;
@@ -14106,18 +14760,21 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
     });
     $best_monitors = array_slice($best_monitors, 0, 4);
 
-    // --- Agent Health (the last vps_metrics row per monitor in the window) ---
+    // --- Agent Health (the last measured load per monitor in the window) ---
+    // Only a row with a load counts: a check of Discord or Minecraft stores the
+    // number of people there in the same table, and it read as an agent that
+    // measures nothing.
     $stmt_agent_health = $pdo->prepare("
-        SELECT vm.cpu_usage, vm.ram_usage, vm.hdd_usage, vm.checked_at, m.name, m.cpu_threshold, m.ram_threshold, m.hdd_threshold
-        FROM vps_metrics vm
-        INNER JOIN (
-            SELECT monitor_id, MAX(checked_at) as max_at
-            FROM vps_metrics
-            WHERE checked_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
-            GROUP BY monitor_id
-        ) latest ON latest.monitor_id = vm.monitor_id AND latest.max_at = vm.checked_at
-        JOIN monitors m ON m.id = vm.monitor_id
+        SELECT vm.cpu_usage, vm.ram_usage, vm.hdd_usage, vm.checked_at,
+               m.name, m.preset_id, m.cpu_threshold, m.ram_threshold, m.hdd_threshold
+        FROM monitors m
+        JOIN vps_metrics vm ON vm.id = (
+            SELECT v.id FROM vps_metrics v
+            WHERE v.monitor_id = m.id AND v.checked_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
+              AND (v.cpu_usage IS NOT NULL OR v.ram_usage IS NOT NULL OR v.hdd_usage IS NOT NULL)
+            ORDER BY v.checked_at DESC, v.id DESC LIMIT 1)
         WHERE m.archived_at IS NULL
+        ORDER BY m.id
     ");
     $stmt_agent_health->execute([$days]);
     // A machine that went silent stays in the table with the time of its last
@@ -14167,7 +14824,7 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
 
         $days_remaining = $stages['tls']['cert']['days_remaining'] ?? null;
         if ($days_remaining === null) continue;
-        if ($days_remaining <= 0) {
+        if ($days_remaining < 0) {
             $certs_expired++;
             $expiring_list[] = ['name' => $row['name'], 'days_remaining' => $days_remaining];
         } elseif ($days_remaining < 30) {
@@ -14333,6 +14990,7 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
             $stmt_bi = $pdo->prepare("
                 SELECT checked_from, error_message FROM monitor_logs
                 WHERE monitor_id = ? AND status = 'down' AND checked_at <= FROM_UNIXTIME(?)
+                  AND (source IS NULL OR source <> 'probe')
                 ORDER BY checked_at DESC, id DESC LIMIT 1
             ");
             $stmt_bi->execute([$bi_run['monitor_id'], $bi_run['first_down']]);
@@ -14352,50 +15010,59 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
                 : (($bi_row['error_message'] ?? '') ?: t('digest_unspecified_error')),
             'duration_sec' => max(60, $bi_run['secs']), // min. 60 s, the e-mail prints minutes
             'resolved' => !$bi_run['ongoing'],
+            // Already running when the period began: the day it started and its
+            // whole length are not in it, so the mail says neither.
+            'from_before' => $bi_run['started'] === null,
             'date' => date('d.m.Y', $bi_run['started'] ?? $dg_from),
         ];
     }
 
     // --- Recommendations (reused as the "warnings" count too) ---
-    $recommendations = [];
+    // First what is wrong now, then what to look at in time.
+    $domains = bk_domains($pdo, time());
+    $wrong_now = bk_digest_wrong_now($pdo, time(), $domains);
+    $advice = [];
     foreach ($expiring_list as $c) {
-        if ($c['days_remaining'] <= 0) {
-            $recommendations[] = sprintf(t('digest_cert_expired'), $c['name']);
+        if ($c['days_remaining'] < 0) {
+            $wrong_now[] = sprintf(t('digest_cert_expired'), $c['name']);
         } else {
-            $recommendations[] = sprintf(t('digest_cert_expiring'), $c['name'], $c['days_remaining']);
+            $advice[] = $c['days_remaining'] > 0 ? sprintf(t('digest_cert_expiring'), $c['name'], $c['days_remaining'])
+                : sprintf(t('digest_cert_last_day'), $c['name']);
         }
     }
     foreach ($agent_health as $ah) {
         // Nothing measured is no reading above a limit (null >= 0 is true in PHP).
-        if (is_numeric($ah['cpu_usage']) && $ah['cpu_usage'] >= $ah['cpu_threshold']) $recommendations[] = sprintf(t('digest_cpu_high'), $ah['name'], $ah['cpu_threshold']);
-        if (is_numeric($ah['ram_usage']) && $ah['ram_usage'] >= $ah['ram_threshold']) $recommendations[] = sprintf(t('digest_ram_high'), $ah['name'], $ah['ram_threshold']);
-        if (is_numeric($ah['hdd_usage']) && $ah['hdd_usage'] >= $ah['hdd_threshold']) $recommendations[] = sprintf(t('digest_hdd_high'), $ah['name'], $ah['hdd_threshold']);
+        // The limits the alerts use, a preset's included.
+        $ah_limits = bk_monitor_thresholds($pdo, $ah);
+        foreach (['cpu', 'ram', 'hdd'] as $ah_key) {
+            $ah_limit = $ah_limits[$ah_key] ?? BK_DEFAULT_THRESHOLDS[$ah_key];
+            if (is_numeric($ah[$ah_key . '_usage']) && $ah[$ah_key . '_usage'] >= $ah_limit) {
+                $wrong_now[] = sprintf(t('digest_' . $ah_key . '_high'), $ah['name'], $ah_limit);
+            }
+        }
     }
     if ($dns_failures > 0) {
-        $recommendations[] = sprintf(t('digest_dns_failing'), $dns_failures);
+        $advice[] = sprintf(t('digest_dns_failing'), $dns_failures);
     }
     // Monitors without IPv6 (current last_details, 'web' type only)
     $stmt_ipv6 = $pdo->query("SELECT name, last_details FROM monitors WHERE type = 'web' AND archived_at IS NULL");
     foreach ($stmt_ipv6->fetchAll() as $m) {
         $ld = bk_monitor_details($m);
         if (($ld['has_ipv4'] ?? false) && empty($ld['has_ipv6'])) {
-            $recommendations[] = sprintf(t('digest_no_ipv6'), $m['name']);
+            $advice[] = sprintf(t('digest_no_ipv6'), $m['name']);
         }
     }
     if ($perf_worst !== null && $perf_worst['avg_latency'] !== null && $perf_worst['avg_latency'] > 200) {
-        $recommendations[] = sprintf(t('digest_high_latency'), $perf_worst['name'], $perf_worst['avg_latency']);
+        $advice[] = sprintf(t('digest_high_latency'), $perf_worst['name'], $perf_worst['avg_latency']);
     }
+    $recommendations = array_merge($wrong_now, $advice);
     // --- Routers: the weekly recommendations (CORE 3.8) -------------------
-    // Weekly only: the section asks what a WEEK of measurements says.
-    $routers = [];
-    $routers_more = 0;
-    $router_critical = [];
-    if ($period === 'weekly') {
-        $rt = bk_digest_routers($pdo, (bool)$save_snapshot);
-        $routers = $rt['routers'];
-        $routers_more = $rt['more'];
-        $router_critical = $rt['critical'];
-    }
+    // The section is weekly only, it asks what a WEEK of measurements says. A
+    // critical item is wrong now, whichever of the two reports it is.
+    $rt = bk_digest_routers($pdo);
+    $is_weekly = $period === 'weekly';
+    $router_critical = $rt['critical'];
+    $router_advice = array_filter($rt['routers'], fn (array $r): bool => $r['items_full'] !== [] || $r['items_open'] !== []) !== [];
 
     // Router items that page are warnings of the week too - the stat box must
     // not say "0 warnings" above a critical disk.
@@ -14403,16 +15070,16 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
 
     // --- Executive Summary (rule-generated sentences, not AI) ---
     $executive_summary = [];
-    if ($score === null) {
-        // Nothing measured: no verdict either way (W1-B3).
-        $executive_summary[] = t('digest_summary_no_data');
-    } elseif ($score >= 95) {
-        $executive_summary[] = t('digest_summary_healthy');
-    } elseif ($score >= 80) {
-        $executive_summary[] = t('digest_summary_mostly_healthy');
-    } else {
-        $executive_summary[] = t('digest_summary_needs_attention');
-    }
+    // The score is about the whole period, so a server that went down an hour
+    // ago leaves it high: the first sentence goes by what is wrong now too.
+    $troubled = $wrong_now !== [] || $router_critical !== [];
+    $executive_summary[] = t(match (true) {
+        $score === null => 'digest_summary_no_data', // Nothing measured: no verdict either way (W1-B3).
+        $score < 80 => 'digest_summary_needs_attention',
+        $troubled => 'digest_summary_wrong_now',
+        $score < 95 => 'digest_summary_mostly_healthy',
+        default => 'digest_summary_healthy',
+    });
     if ($availability !== null) {
         $executive_summary[] = sprintf(t('digest_summary_availability'), number_format($availability, 3, ',', ' '));
     }
@@ -14421,10 +15088,12 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
     } elseif ($trend_latency === 'up') {
         $executive_summary[] = t('digest_summary_latency_worsened');
     }
-    // "No outage" only about a period somebody measured: with nothing measured
-    // it followed "stav nelze posoudit".
-    if ($incident_count === 0 && $availability !== null) {
-        $executive_summary[] = t('digest_summary_no_outages');
+    // "No outage" only about a period somebody measured, and not above a
+    // monitor that a probe or a short silence cost some of its availability.
+    if ($incident_count === 0) {
+        if ($availability !== null && $worst_monitors === []) {
+            $executive_summary[] = t('digest_summary_no_outages');
+        }
     } elseif ($biggest_incident !== null) {
         $incident_phrase = $incident_count > 1 ? sprintf(t('digest_summary_incidents_plural'), $incident_count) : t('digest_summary_incident_singular');
         // Without a known place the sentence ended in "()".
@@ -14432,15 +15101,17 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
             ? sprintf(t('digest_summary_incident_detail'), $incident_phrase, $biggest_incident['monitor'], $biggest_incident['location'])
             : sprintf(t('digest_summary_incident_detail_noloc'), $incident_phrase, $biggest_incident['monitor']);
     }
-    if (!empty($recommendations)) {
-        $executive_summary[] = sprintf(t('digest_summary_recommended_action'), $recommendations[0]);
-    } elseif (!empty($router_critical)) {
+    if ($wrong_now !== []) {
+        $executive_summary[] = sprintf(t('digest_summary_look_first'), $wrong_now[0]);
+    } elseif ($router_critical !== []) {
         // `$recommendations` is a list of STRINGS everywhere it is consumed, so
         // a router item cannot be pushed into it. The summary line carries the
         // neutral item instead and render_digest_html turns it into a sentence
         // in the recipient's language.
-        $executive_summary[] = ['key' => 'digest_summary_recommended_action', 'rec' => $router_critical[0]];
-    } else {
+        $executive_summary[] = ['key' => 'digest_summary_look_first', 'rec' => $router_critical[0]];
+    } elseif ($advice !== []) {
+        $executive_summary[] = sprintf(t('digest_summary_recommended_action'), $advice[0]);
+    } elseif ($availability !== null) {
         $executive_summary[] = t('digest_summary_no_critical_action');
     }
 
@@ -14472,7 +15143,7 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
         'agent_health' => $agent_health,
         'updates' => bk_digest_updates($pdo, time()),
         'repairs' => bk_digest_repairs($pdo, $dg_from),
-        'domains' => array_values(array_filter(bk_domains($pdo, time()), fn (array $d): bool => !in_array($d['state'], ['off', 'unknown', 'ok'], true))),
+        'domains' => array_values(array_filter($domains, fn (array $d): bool => !in_array($d['state'], ['off', 'unknown', 'ok'], true))),
         'ssl' => ['expiring' => $certs_expiring, 'renewed' => $certs_renewed, 'expired' => $certs_expired, 'list' => array_slice($expiring_list, 0, 6)],
         'dns' => ['failures' => $dns_failures, 'slow' => $dns_slow],
         'biggest_incident' => $biggest_incident,
@@ -14481,44 +15152,44 @@ function build_digest_data($pdo, $period = 'weekly', $save_snapshot = true) {
         'removed_servers' => $removed_servers,
         'config_change_examples' => array_slice($config_change_examples, 0, 6),
         'recommendations' => array_slice($recommendations, 0, 8),
-        'routers' => $routers,
-        'routers_more' => $routers_more,
+        'recommendations_more' => max(0, count($recommendations) - 8),
+        'routers' => $is_weekly ? $rt['routers'] : [],
+        'routers_more' => $is_weekly ? $rt['more'] : 0,
+        'routers_told' => $is_weekly ? $rt['told'] : [],
         'router_critical' => $router_critical,
+        'router_advice' => $router_advice,
+        'troubled' => $troubled,
         'executive_summary' => $executive_summary,
+        'snapshot' => [
+            'score' => $score, 'score_rules' => BK_DIGEST_SCORE_RULES, 'availability' => $availability, 'avg_latency' => $avg_latency,
+            'avg_cpu' => $avg_cpu, 'avg_ram' => $avg_ram, 'dns_health' => $dns_health,
+            'regions' => array_filter(array_column($regions, 'avg_latency', 'name'), fn (?int $ms): bool => $ms !== null),
+            'saved_at' => date('c'),
+        ],
     ];
 
     if ($period === 'monthly') {
         $data['monthly'] = build_monthly_digest_extras($pdo, $days, $regions, $prev_snapshot, $score, $event_counts, $dg_runs);
     }
 
-    // --- Store the snapshot for the next period (availability, latency, score, regions, ...) ---
-    // Skipped for previews - repeated viewing would otherwise overwrite the
-    // comparison base before the corresponding period actually runs.
-    if ($save_snapshot) {
-        $region_latency_map = [];
-        foreach ($regions as $r) {
-            if ($r['avg_latency'] !== null) $region_latency_map[$r['name']] = $r['avg_latency'];
-        }
-        $new_snapshot = [
-            'score' => $score, 'availability' => $availability, 'avg_latency' => $avg_latency,
-            'avg_cpu' => $avg_cpu, 'avg_ram' => $avg_ram, 'dns_health' => $dns_health,
-            'regions' => $region_latency_map, 'saved_at' => date('c'),
-        ];
-        try {
-            bk_setting_set($pdo, $snapshot_key, json_encode($new_snapshot, JSON_UNESCAPED_UNICODE));
-        } catch (PDOException $e) {
-            // Ignored - the report still goes out, only the next trend will lack a comparison
-        }
-    }
-
     return $data;
+}
+
+/**
+ * The goal of availability in percent, 99,95 as well as 99.95. One stored with
+ * a comma, before save_settings knew it, was read up to it, so the goal was 99.
+ * What is no percentage is the default.
+ */
+function bk_sla_goal(): float {
+    $goal = (float)str_replace(',', '.', (string)get_setting('sla_goal_pct', '99.95'));
+    return $goal > 0 && $goal <= 100 ? $goal : (float)bk_settings_defaults()['sla_goal_pct'];
 }
 
 /**
  * Extra sections for the monthly report only (SLA, best/worst day, heatmaps, growth).
  */
 function build_monthly_digest_extras($pdo, $days, $regions, $prev_snapshot, $score, $event_counts, array $outage_runs = []) {
-    $sla_goal = (float)get_setting('sla_goal_pct', '99.95');
+    $sla_goal = bk_sla_goal();
 
     // Best/worst day (the ratio is computed in PHP, not in ORDER BY - same reason as worst monitors above).
     // Archived monitors are out, as everywhere else in the digest: a monitor
@@ -14778,10 +15449,10 @@ function bk_digest_router_facts_lines(array $facts): array {
         if ($kind) {
             $parts[] = implode(' ', $kind);
         }
-        if (($disk['smart_state'] ?? null) === 'ok' && ($disk['smart_passed'] ?? null) !== false) {
-            $parts[] = t('digest_fact_smart_ok');
-        } elseif (($disk['smart_passed'] ?? null) === false || ($disk['smart_state'] ?? null) === 'failing') {
+        if (!empty($disk['smart_fails'])) {
             $parts[] = t('digest_fact_smart_failing');
+        } elseif (($disk['smart_state'] ?? null) === 'ok') {
+            $parts[] = t('digest_fact_smart_ok');
         }
         if (($disk['temperature_c'] ?? null) !== null) {
             $parts[] = bk_rec_num($disk['temperature_c']) . ' °C';
@@ -14813,7 +15484,7 @@ function render_digest_html($data) {
     $period_label = $is_monthly ? t('digest_title_monthly') : t('digest_title_weekly');
     // A null score (nothing measured, W1-B3) is grey and prints no number.
     $score_color = $data['score'] === null ? '#888896' : ($data['score'] >= 90 ? '#1ec773' : ($data['score'] >= 70 ? '#f39c12' : '#ef233c'));
-    $accent_color = $data['score'] !== null && $data['score'] >= 70 ? '#1ec773' : '#c1121f';
+    $accent_color = $data['score'] === null || $data['score'] < 70 ? '#c1121f' : ($data['troubled'] ? '#f39c12' : '#1ec773');
 
     $body = '';
 
@@ -14881,7 +15552,8 @@ function render_digest_html($data) {
             $u = $m['uptime_pct'] !== null ? $m['uptime_pct'] . '%' : htmlspecialchars(t('digest_na'));
             $bw_html .= '<tr><td style="padding:7px 10px; border-top:1px solid #22222f; color:#e1e1e6;">' . htmlspecialchars($m['name']) . '</td><td style="padding:7px 10px; border-top:1px solid #22222f; text-align:right; color:#ef233c;">' . $u . '</td></tr>';
         }
-        if (empty($data['worst_monitors'])) {
+        // A router that was silent all week wrote no row, and only the count knows of it.
+        if (empty($data['worst_monitors']) && $data['incident_count'] === 0) {
             $bw_html .= '<tr><td colspan="2" style="padding:7px 10px; border-top:1px solid #22222f; color:#888896;">' . htmlspecialchars(t('digest_summary_no_outages')) . '</td></tr>';
         }
         $bw_html .= '</tbody></table>';
@@ -14984,14 +15656,16 @@ function render_digest_html($data) {
     // --- Biggest incident ---
     if ($data['biggest_incident'] !== null) {
         $bi = $data['biggest_incident'];
-        $dur_min = round($bi['duration_sec'] / 60);
+        $dur = bk_format_duration((int)round($bi['duration_sec'] / 60));
+        $dur = $bi['from_before'] ? sprintf(t('digest_incident_longer'), $dur) : $dur;
+        $bi_date = $bi['from_before'] ? sprintf(t('digest_incident_before'), $bi['date']) : $bi['date'];
         $status_color = $bi['resolved'] ? '#1ec773' : '#ef233c';
         $status_text = $bi['resolved'] ? t('digest_incident_resolved') : t('digest_incident_ongoing');
         $bi_html = '<div style="background-color:#12121a; border-radius:6px; padding:16px;">'
             . '<div style="font-size:15px; font-weight:bold; color:#ffffff;">' . htmlspecialchars($bi['monitor']) . '</div>'
-            . '<div style="font-size:13px; color:#888896; margin-top:2px;">' . ($bi['location'] !== null ? htmlspecialchars($bi['location']) . ' &middot; ' : '') . htmlspecialchars($bi['date']) . '</div>'
+            . '<div style="font-size:13px; color:#888896; margin-top:2px;">' . ($bi['location'] !== null ? htmlspecialchars($bi['location']) . ' &middot; ' : '') . htmlspecialchars($bi_date) . '</div>'
             . '<div style="font-size:13px; color:#e1e1e6; margin-top:8px;">' . htmlspecialchars($bi['reason']) . '</div>'
-            . '<div style="margin-top:10px; font-size:13px;"><span style="color:#888896;">' . htmlspecialchars(t('digest_incident_duration_label')) . '</span> <strong style="color:#ffffff;">' . $dur_min . ' min</strong> &middot; <span style="color:' . $status_color . '; font-weight:bold;">' . htmlspecialchars($status_text) . '</span></div>'
+            . '<div style="margin-top:10px; font-size:13px;"><span style="color:#888896;">' . htmlspecialchars(t('digest_incident_duration_label')) . '</span> <strong style="color:#ffffff;">' . htmlspecialchars($dur) . '</strong> &middot; <span style="color:' . $status_color . '; font-weight:bold;">' . htmlspecialchars($status_text) . '</span></div>'
             . '</div>';
         $body .= bk_email_section(t('digest_section_biggest_incident'), $bi_html);
     }
@@ -15179,26 +15853,29 @@ function render_digest_html($data) {
         $rec_html .= '<div style="font-size:13px; padding:4px 0; color:#e1e1e6;">&bull; '
             . htmlspecialchars((string)($rec['name'] ?? '') . ': ' . bk_router_rec_render($rec)['title']) . '</div>';
     }
-    if (empty($data['recommendations'])) {
-        if ($rec_html === '') {
-            $rec_html = '<div style="font-size:13px; color:#1ec773;">' . htmlspecialchars(t('digest_no_recommendations')) . '</div>';
-        }
-    } else {
-        foreach ($data['recommendations'] as $r) {
-            $rec_html .= '<div style="font-size:13px; padding:4px 0; color:#e1e1e6;">&bull; ' . htmlspecialchars($r) . '</div>';
-        }
+    foreach ($data['recommendations'] as $r) {
+        $rec_html .= '<div style="font-size:13px; padding:4px 0; color:#e1e1e6;">&bull; ' . htmlspecialchars($r) . '</div>';
     }
-    $body .= bk_email_section(t('digest_section_recommendations'), $rec_html);
+    if ($data['recommendations_more'] > 0) {
+        $rec_html .= '<div style="font-size:12px; color:#888896; padding-top:4px;">'
+            . htmlspecialchars(sprintf(t('digest_router_more_items'), $data['recommendations_more'])) . '</div>';
+    }
+    // "All looks fine" only about something measured, and not when a router
+    // has advice of its own. Then there is no section at all.
+    if ($rec_html === '' && !$data['router_advice']) {
+        $rec_html = $data['availability'] !== null
+            ? '<div style="font-size:13px; color:#1ec773;">' . htmlspecialchars(t('digest_no_recommendations')) . '</div>'
+            : '<div style="font-size:13px; color:#888896;">' . htmlspecialchars(t('digest_not_enough_data')) . '</div>';
+    }
+    if ($rec_html !== '') {
+        $body .= bk_email_section(t('digest_section_recommendations'), $rec_html);
+    }
 
     $subtitle = htmlspecialchars($data['site_title']) . ' &middot; ' . $data['range_from'] . ' &ndash; ' . $data['range_to'];
     return render_email_wrapper('📊 ' . $period_label, $subtitle, $accent_color, $body);
 }
 
-function send_digest_report_inner($pdo, $period = 'weekly') {
-    // The data is language-neutral and built once; the language applies only at
-    // HTML render time - once per language among the recipients.
-    $data = build_digest_data($pdo, $period);
-
+function send_digest_report_inner($pdo, $period = 'weekly', bool $scheduled = false) {
     // Recipients - all administrators with an e-mail set (the audience of no
     // monitor), including their language
     $admins = array_values(array_filter(bk_alert_audience($pdo, []),
@@ -15208,14 +15885,50 @@ function send_digest_report_inner($pdo, $period = 'weekly') {
         return ['sent' => 0, 'total' => 0, 'error' => $GLOBALS['last_mail_error']];
     }
 
-    $render = bk_render_per_lang(function () use ($data, $period) {
+    // Built once for each language among the recipients: the data has sentences
+    // in it, and in one language for all a mail was half English, half Czech.
+    $built = [];
+    $render = bk_render_per_lang(function () use ($pdo, $period, &$built) {
+        $data = $built[] = build_digest_data($pdo, $period);
         $period_label = ($period === 'monthly') ? t('digest_subject_monthly') : t('digest_subject_weekly');
         return [
             "📊 $period_label – {$data['site_title']} ({$data['range_from']} – {$data['range_to']})",
             render_digest_html($data),
         ];
     });
-    return bk_digest_deliver($admins, $render);
+    $counts = bk_digest_deliver($admins, $render);
+    if ($counts['sent'] > 0) {
+        bk_digest_remember($pdo, $built[0], $scheduled);
+    }
+    return $counts;
+}
+
+/**
+ * What a digest that reached somebody leaves behind for the next one, taken
+ * from the data that was mailed: which items of the routers were told, and,
+ * when cron sent it, the figures the next period is compared with.
+ *
+ * A mail nobody got leaves nothing, or the next attempt would be compared with
+ * itself. The mail is out by now, so what fails here is only written down.
+ *
+ * @param array<string, mixed> $data build_digest_data()
+ */
+function bk_digest_remember(PDO $pdo, array $data, bool $scheduled): void {
+    try {
+        foreach ($data['routers_told'] as $told) {
+            bk_router_rec_state_save($pdo, ...$told);
+        }
+    } catch (Throwable $e) {
+        error_log('[digest] The told items of the routers were not stored: ' . $e->getMessage());
+    }
+    if (!$scheduled) {
+        return;
+    }
+    try {
+        bk_setting_set($pdo, 'digest_snapshot_' . $data['period'], json_encode($data['snapshot'], JSON_UNESCAPED_UNICODE));
+    } catch (Throwable $e) {
+        error_log('[digest] The base of the next comparison was not stored: ' . $e->getMessage());
+    }
 }
 
 /**
@@ -15496,18 +16209,47 @@ function bk_totp_generate_secret($length = 16) {
     return $secret;
 }
 
-function bk_totp_verify_code($secret, $code, $discrepancy = 1) {
+/**
+ * The 30-second step a code belongs to, null for a code that is not valid now.
+ * A phone's clock may be off by $discrepancy steps either way.
+ */
+function bk_totp_code_step(?string $secret, string $code, int $discrepancy = 1): ?int {
     // Spaces anywhere go: an authenticator shows "123 456", the form's
     // placeholder too, and a code typed that way was refused as wrong.
-    $code = (string)preg_replace('/\s+/', '', (string)$code);
-    if (empty($secret) || $code === '') return false;
-    $timeStep = floor(time() / 30);
-    for ($i = -$discrepancy; $i <= $discrepancy; $i++) {
-        if (hash_equals(bk_totp_calculate($secret, $timeStep + $i), $code)) {
-            return true;
+    $code = (string)preg_replace('/\s+/', '', $code);
+    if ((string)$secret === '' || $code === '') return null;
+    $now = intdiv(time(), 30);
+    for ($step = $now - $discrepancy; $step <= $now + $discrepancy; $step++) {
+        if (hash_equals(bk_totp_calculate($secret, $step), $code)) {
+            return $step;
         }
     }
-    return false;
+    return null;
+}
+
+/**
+ * Uses up the step of a code that signs in. A code passes once (RFC 6238,
+ * 5.2): it is valid for about ninety seconds, and whoever saw it typed could
+ * sign in with it as well. False = this step or a later one is used already.
+ *
+ * One UPDATE decides, so of two requests with the same code only one passes.
+ * A stored step no phone can show yet was written under a clock that ran
+ * ahead, and it must not keep the account out until that time comes.
+ */
+function bk_totp_spend_step(PDO $pdo, int $user_id, int $step): bool {
+    try {
+        $stmt = $pdo->prepare("UPDATE users SET totp_last_step = ?
+            WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ? OR totp_last_step > ?)");
+        $stmt->execute([$step, $user_id, $step, intdiv(time(), 30) + 1]);
+        return $stmt->rowCount() > 0;
+    } catch (PDOException $e) {
+        // No such column: its migration has not run. Signing in works as it
+        // did before it, health.php says what is wrong with the database.
+        if ($e->getCode() !== '42S22') {
+            throw $e;
+        }
+        return true;
+    }
 }
 
 /**
@@ -15515,6 +16257,10 @@ function bk_totp_verify_code($secret, $code, $discrepancy = 1) {
  * replacing any previous set. Returns the PLAINTEXT codes - they are shown
  * exactly once; only hashes survive, so a DB dump cannot be used to sign in.
  * The alphabet omits 0/O, 1/l/I - the codes are meant to be read off paper.
+ *
+ * The new set replaces the old one whole or not at all, in the caller's
+ * transaction when it has one: cut off between the two, the account would
+ * have no code left and nobody would know.
  */
 function bk_totp_generate_recovery_codes(PDO $pdo, int $user_id, int $count = 10): array {
     $alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
@@ -15526,10 +16272,24 @@ function bk_totp_generate_recovery_codes(PDO $pdo, int $user_id, int $count = 10
         }
         $codes[] = substr($raw, 0, 5) . '-' . substr($raw, 5);
     }
-    $pdo->prepare("DELETE FROM totp_recovery_codes WHERE user_id = ?")->execute([$user_id]);
-    $ins = $pdo->prepare("INSERT INTO totp_recovery_codes (user_id, code_hash) VALUES (?, ?)");
-    foreach ($codes as $c) {
-        $ins->execute([$user_id, hash('sha256', str_replace('-', '', $c))]);
+    $own = !$pdo->inTransaction();
+    if ($own) {
+        $pdo->beginTransaction();
+    }
+    try {
+        $pdo->prepare("DELETE FROM totp_recovery_codes WHERE user_id = ?")->execute([$user_id]);
+        $ins = $pdo->prepare("INSERT INTO totp_recovery_codes (user_id, code_hash) VALUES (?, ?)");
+        foreach ($codes as $c) {
+            $ins->execute([$user_id, hash('sha256', str_replace('-', '', $c))]);
+        }
+        if ($own) {
+            $pdo->commit();
+        }
+    } catch (Throwable $e) {
+        if ($own && $pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
     }
     return $codes;
 }
@@ -15547,13 +16307,13 @@ function bk_totp_try_recovery_code(PDO $pdo, int $user_id, string $code): ?int {
         return null;
     }
     try {
-        $stmt = $pdo->prepare("SELECT id FROM totp_recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL LIMIT 1");
+        // One statement finds the code and uses it up. Read first and written
+        // after, one code signed in both of two requests sent together.
+        $stmt = $pdo->prepare("UPDATE totp_recovery_codes SET used_at = NOW() WHERE user_id = ? AND code_hash = ? AND used_at IS NULL");
         $stmt->execute([$user_id, hash('sha256', $norm)]);
-        $row = $stmt->fetch();
-        if (!$row) {
+        if ($stmt->rowCount() === 0) {
             return null;
         }
-        $pdo->prepare("UPDATE totp_recovery_codes SET used_at = NOW() WHERE id = ?")->execute([(int)$row['id']]);
         return bk_totp_recovery_remaining($pdo, $user_id);
     } catch (Throwable $e) {
         // Without the table (old DB before migration) recovery simply does not exist.
@@ -15862,6 +16622,11 @@ function bk_audit_log($pdo, $action, $description = '', $target_type = null, $ta
     if ($actor_username === null && isset($_SESSION['admin_username'])) {
         $actor_username = $_SESSION['admin_username'];
     }
+    // Cut to their columns. A row that does not fit is refused as a whole, and
+    // a failed sign-in that is not here is not counted. A name padded with
+    // invisible characters still finds its account.
+    $actor_username = $actor_username === null ? null : mb_substr((string)$actor_username, 0, 50);
+    $description = $description === null ? null : mb_substr((string)$description, 0, 16000);
     // The visitor's real IP, not Cloudflare's address - see bk_client_ip().
     $ip = bk_client_ip();
     $ua = bk_client_user_agent();
@@ -15870,6 +16635,7 @@ function bk_audit_log($pdo, $action, $description = '', $target_type = null, $ta
         $stmt->execute([$actor_user_id, $actor_username, $action, $target_type, $target_id, $description, $ip, $ua]);
     } catch (PDOException $e) {
         // Table missing yet or DB error - the audit log is best-effort and must not kill the main action
+        error_log("[audit] {$action}: " . $e->getMessage());
     }
 }
 
@@ -16010,22 +16776,28 @@ function bk_login_first_factor_passed(PDO $pdo, array $user, string $via): bool 
 
 /**
  * Checks the second factor of an account with 2FA: the current TOTP code, or
- * one of its recovery codes in its place when the phone is gone. A recovery
- * code is consumed on match and the audit records how many remain. A failed
- * code is not logged here: each caller writes its own login_failed row, which
- * is what the lockout counts. Returns ['ok' => bool, 'recovery_left' => int
- * when a recovery code was used, otherwise null].
+ * one of its recovery codes in its place when the phone is gone. Either is
+ * used up by it, and the audit records how many recovery codes remain. A
+ * refused code is not logged here: the caller writes the login_failed row,
+ * which is what the lockout counts.
+ *
+ * @param array<string, mixed> $user
+ * @return array{ok: bool, used: bool, recovery_left: ?int} used = the TOTP
+ *   code is right, but has signed in once already. recovery_left is a number
+ *   only when a recovery code was used.
  */
 function bk_login_second_factor(PDO $pdo, array $user, string $code): array {
-    if (bk_totp_verify_code($user['totp_secret'], $code)) {
-        return ['ok' => true, 'recovery_left' => null];
+    $step = bk_totp_code_step($user['totp_secret'], $code);
+    if ($step !== null) {
+        $ok = bk_totp_spend_step($pdo, (int)$user['id'], $step);
+        return ['ok' => $ok, 'used' => !$ok, 'recovery_left' => null];
     }
     $recovery_left = bk_totp_try_recovery_code($pdo, (int)$user['id'], $code);
     if ($recovery_left === null) {
-        return ['ok' => false, 'recovery_left' => null];
+        return ['ok' => false, 'used' => false, 'recovery_left' => null];
     }
     bk_audit_log($pdo, 'totp_recovery_used', "Zbývá {$recovery_left} záložních kódů", 'user', $user['id'], $user['id'], $user['username']);
-    return ['ok' => true, 'recovery_left' => $recovery_left];
+    return ['ok' => true, 'used' => false, 'recovery_left' => $recovery_left];
 }
 
 /**
@@ -16047,6 +16819,7 @@ function bk_login_start_session(PDO $pdo, array $user, string $via): void {
     $_SESSION['admin_username'] = $user['username'];
     $_SESSION['admin_id'] = $user['id'];
     $_SESSION['admin_role'] = $user['role'];
+    bk_session_password_set((int)$user['id'], (string)$user['password_hash']);
     unset($_SESSION['pending_2fa_user_id'], $_SESSION['pending_2fa_via'],
         $_SESSION['oauth_state'], $_SESSION['oauth_provider'], $_SESSION['oauth_link_user_id'], $_SESSION['reauth_at']);
     // A password typed just now covers the next few minutes (R356). An OAuth
@@ -16056,6 +16829,17 @@ function bk_login_start_session(PDO $pdo, array $user, string $via): void {
     }
     bk_csrf_token();
     bk_audit_log($pdo, 'login_success', $via, 'user', $user['id'], $user['id'], $user['username']);
+}
+
+/**
+ * Ties the current session to a password of its own account. Called at the
+ * sign-in and when the account changes its password here, so this session goes
+ * on and every other one ends (bk_session_role).
+ */
+function bk_session_password_set(int $user_id, string $password_hash): void {
+    if ($user_id === (int)($_SESSION['admin_id'] ?? 0)) {
+        $_SESSION['admin_password_mark'] = bk_password_mark($password_hash);
+    }
 }
 
 /**
@@ -16086,9 +16870,15 @@ function bk_issue_password_reset_token($pdo, $user_id, $ttl_seconds = 172800) {
  * from the request's Host, and anyone may ask for a reset: a forged Host
  * mailed the victim a valid token on the attacker's address (R335).
  *
- * @return bool Whether the e-mail matched an existing account. The caller MUST
- *              NOT reveal it - otherwise the form can probe who is registered.
+ * It goes to the address the account has, never to the typed one. To the
+ * database `státus.example` equals `status.example`, so the owner of the first
+ * domain got a link to an account at the second.
  *
+ * One mail in ten minutes for an account: anybody may ask, and each link ends
+ * the one before it.
+ *
+ * @return bool Whether a mail went out. The caller MUST NOT reveal it -
+ *              otherwise the form can probe who is registered.
  */
 function bk_password_reset_request(PDO $pdo, string $email, string $site_title): bool {
     $email = trim($email);
@@ -16096,8 +16886,10 @@ function bk_password_reset_request(PDO $pdo, string $email, string $site_title):
         return false;
     }
 
-    $stmt = $pdo->prepare("SELECT id, username FROM users WHERE email = ? LIMIT 1");
-    $stmt->execute([$email]);
+    $stmt = $pdo->prepare("SELECT id, username, email FROM users u WHERE email = ? AND NOT EXISTS (
+            SELECT 1 FROM audit_log a WHERE a.actor_user_id = u.id AND a.action = 'password_reset_requested' AND a.created_at > ?)
+        ORDER BY id LIMIT 1");
+    $stmt->execute([$email, date('Y-m-d H:i:s', time() - 600)]);
     $user = $stmt->fetch();
     if (!$user) {
         return false;
@@ -16116,7 +16908,7 @@ function bk_password_reset_request(PDO $pdo, string $email, string $site_title):
         . '<p><a href="' . htmlspecialchars($set_link) . '">' . htmlspecialchars($set_link) . '</a></p>'
         . '<p>Pokud jste o obnovení hesla nežádali, tento e-mail můžete ignorovat.</p>';
 
-    send_email($email, $subject, $body, [], ['kind' => 'password_reset']);
+    send_email($user['email'], $subject, $body, [], ['kind' => 'password_reset']);
     // Whose account it is says enough, the log does not need the address too.
     bk_audit_log($pdo, 'password_reset_requested', '', 'user', $user['id'], $user['id'], $user['username']);
     return true;
@@ -16430,20 +17222,8 @@ function bk_apply_agent_service_result($pdo, array $svc_monitor, bool $running, 
  * Returns an error text for the user, or null when the target is fine.
  */
 function bk_validate_import_target(string $target): ?string {
-    $host = trim($target);
-    // A possible URL (web service) - only the host matters.
-    if (preg_match('#^[a-z][a-z0-9+.-]*://([^/]+)#i', $host, $m)) {
-        $host = $m[1];
-    }
-    // Port separation: [ipv6]:port, host:port. Bare IPv6 (more colons) is left alone.
-    if ($host !== '' && $host[0] === '[') {
-        if (preg_match('/^\[([^\]]+)\](?::\d+)?$/', $host, $m)) {
-            $host = $m[1];
-        }
-    } elseif (substr_count($host, ':') === 1) {
-        $host = preg_replace('/:\d+$/', '', $host);
-    }
-
+    // Only the host of a URL or host:port matters.
+    $host = bk_target_host($target);
     if ($host === '') {
         return 'Služba nehlásí použitelnou cílovou adresu. Vytvořte monitor ručně a adresu doplňte.';
     }
@@ -16454,7 +17234,8 @@ function bk_validate_import_target(string $target): ?string {
         return null;
     }
     $lower = strtolower($host);
-    foreach (['.local', '.localhost', '.internal', '.lan', '.home.arpa'] as $suffix) {
+    // localhost.localdomain, the default name of the Red Hat family, is the hosting itself.
+    foreach (['.local', '.localhost', '.localdomain', '.internal', '.lan', '.home.arpa'] as $suffix) {
         if (str_ends_with($lower, $suffix)) {
             return "Cíl '{$host}' je interní jméno - z hostingu není dosažitelné. Zadejte veřejnou adresu ručně.";
         }
@@ -16465,7 +17246,119 @@ function bk_validate_import_target(string $target): ?string {
     if (!preg_match('/^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i', $host)) {
         return "Cíl '{$host}' není platný hostname ani IP adresa.";
     }
+    // "donald" is what a machine calls itself. The hosting cannot find it, and
+    // every service imported from such a machine was down from the start.
+    if (!str_contains($host, '.')) {
+        return "Cíl '{$host}' je jen jméno stroje, ne adresa - z hostingu není dosažitelný. Zadejte veřejnou adresu ručně.";
+    }
     return null;
+}
+
+/**
+ * Whether a check from the hosting never reaches the target, so that every
+ * outage it reports is false: an address in a private network, or a machine's
+ * bare name. A Discord monitor asks discord.com, its target is a number.
+ */
+function bk_target_out_of_reach(string $type, string $target): bool {
+    return in_array(strtolower($type), ['web', 'port', 'minecraft', 'teamspeak', 'dns'], true)
+        && trim($target) !== '' && bk_validate_import_target($target) !== null;
+}
+
+/**
+ * What the process of a found service is called, by the service's type. The
+ * router's agent sends the name, agent.sh, agent.py and agent.ps1 only say
+ * that they saw it.
+ */
+const BK_DISCOVERED_PROCESSES = [
+    'teamspeak' => 'ts3server', 'minecraft' => 'java', 'nginx' => 'nginx', 'docker' => 'dockerd',
+    'postgresql' => 'postgres', 'adguard' => 'AdGuardHome', 'mosquitto' => 'mosquitto',
+];
+
+/**
+ * Whether an agent reports into this monitor. A server and a router are made
+ * for one, but it may report into any other type too (a TeamSpeak with an
+ * agent on its machine).
+ */
+function bk_monitor_has_agent(string $type, array $details): bool {
+    return in_array(strtolower($type), ['vps', 'openwrt'], true) || (int)($details['agent_last_seen'] ?? 0) > 0;
+}
+
+/**
+ * How a service its agent found can be watched. Pure.
+ *
+ * From the hosting ('active') when there is a public address and cron has a
+ * check for it, by the agent on the machine otherwise. `blocked` says why
+ * neither is possible.
+ *
+ * The address is the first public one of: what the agent says about the
+ * service, the address its own monitor is checked on from outside, the name
+ * of the machine and the monitor's target. An address in a private network is
+ * the service's real one, so nothing else is tried instead of it.
+ *
+ * @param array<string, mixed> $svc one entry of the report's discovered_services
+ * @param array<string, mixed> $source type and target of the monitor the agent reports into
+ * @param array<string, mixed> $details its last_details
+ * @return array{mode: string, target: ?string, process: ?string, blocked: ?string}
+ */
+function bk_discovered_service_plan(array $svc, array $source, array $details): array {
+    $own = trim((string)($svc['target'] ?? ''));
+    if ($own === '127.0.0.1' || $own === 'localhost') {
+        $own = '';
+    }
+    $source_type = strtolower((string)($source['type'] ?? ''));
+    $source_target = trim((string)($source['target'] ?? ''));
+    $candidates = $own !== '' ? [$own] : array_values(array_filter([
+        in_array($source_type, ['web', 'port', 'minecraft', 'teamspeak'], true) ? bk_target_host($source_target) : '',
+        trim((string)($details['hostname'] ?? '')),
+        $source_type === 'discord' ? '' : bk_target_host($source_target),
+    ], fn (string $address): bool => $address !== ''));
+
+    $target = $candidates[0] ?? null;
+    $blocked = 'Agent nehlásí žádnou adresu, přes kterou by šla služba z hostingu testovat.';
+    foreach ($candidates as $i => $candidate) {
+        $refused = bk_validate_import_target($candidate);
+        if ($refused === null) {
+            [$target, $blocked] = [$candidate, null];
+            break;
+        }
+        $blocked = $i === 0 ? $refused : $blocked;
+    }
+
+    $type = strtolower((string)($svc['type'] ?? 'web'));
+    $port = (int)($svc['port'] ?? 0);
+    $process = trim((string)($svc['process'] ?? ''));
+    $evidence = is_array($svc['evidence'] ?? null) ? $svc['evidence'] : null;
+    if ($process === '' && in_array('process', $evidence ?? [], true)) {
+        $process = BK_DISCOVERED_PROCESSES[$type] ?? '';
+    }
+    // A VPN listens on UDP - WireGuard always, OpenVPN by default - which the
+    // hosting's port check (a TCP connect) cannot reach: only the agent can
+    // check it (R106 made both detectable).
+    $checkable = !in_array($type, ['wireguard', 'vpn'], true)
+        && ($port > 0 || in_array($type, ['web', 'port', 'minecraft', 'teamspeak', 'discord'], true));
+    $mode = 'active';
+    if ($blocked !== null || !$checkable) {
+        if (bk_monitor_has_agent($source_type, $details) && ($process !== '' || $port > 0)) {
+            [$mode, $blocked] = ['agent', null];
+        } else {
+            $blocked ??= 'Službu nelze kontrolovat z hostingu (neznámý typ bez portu) a zdrojový monitor není agent, který by kontrolu převzal.';
+        }
+    }
+    // Found by its config file or its socket only: a check of the process or
+    // the port would be down from the start.
+    if ($evidence !== null && array_intersect(['process', 'port'], $evidence) === []) {
+        $blocked = 'Agent při posledním hledání neviděl proces ani otevřený port téhle služby, takže není podle čeho ji hlídat.';
+    }
+    return ['mode' => $mode, 'target' => $target, 'process' => $process !== '' ? $process : null, 'blocked' => $blocked];
+}
+
+/** The host of a monitor's target: a URL, host:port, [IPv6]:port or a bare host. Bare IPv6 has more colons and stays. */
+function bk_target_host(string $target): string {
+    $host = (string)preg_replace(['#^[a-z][a-z0-9+.-]*://#i', '#[/?\#].*$#s'], '', trim($target));
+    if (preg_match('/^\[([^\]]+)\](?::\d+)?$/', $host, $m)) {
+        return $m[1];
+    }
+    return substr_count($host, ':') === 1 ? (string)preg_replace('/:\d+$/', '', $host) : $host;
 }
 
 /**
@@ -16902,7 +17795,7 @@ function bk_rec_rules_disk_health(array $in, array $state): array {
             $reason = 'nvme';
         } elseif ($pre_eol === 3) {
             $reason = 'emmc';
-        } elseif (($smart['state'] ?? null) === 'failing') {
+        } elseif (bk_disk_fails($smart)) {
             $reason = ($smart['passed'] ?? null) === false ? 'verdict' : 'attribute';
         }
         if ($reason !== null) {
@@ -18546,6 +19439,15 @@ function bk_router_rec_inputs_batch(PDO $pdo, array $monitor_ids, string $end_da
 }
 
 /**
+ * A router's row as the rules read it: the limit of a full disk is that of its
+ * preset, as it is for the alert. The page and the mail knew only the router's
+ * own one and said nothing until 90 % with a preset of 80 %.
+ */
+function bk_router_rec_monitor(PDO $pdo, array $monitor): array {
+    return ['hdd_threshold' => bk_monitor_thresholds($pdo, $monitor)['hdd']] + $monitor;
+}
+
+/**
  * The same inputs for ONE router - the live page's entry point.
  *
  * It calls the batch with a single id on purpose: the page and the weekly
@@ -18555,7 +19457,7 @@ function bk_router_rec_inputs(PDO $pdo, array $monitor, array $details, string $
     $id = (int)($monitor['id'] ?? 0);
     $batch = bk_router_rec_inputs_batch($pdo, [$id], $end_day);
     $in = $batch[$id] ?? ['window' => bk_router_rec_window($end_day), 'disks' => [], 'state' => []];
-    $in['monitor'] = $monitor;
+    $in['monitor'] = bk_router_rec_monitor($pdo, $monitor);
     $in['details'] = $details;
     $in['now'] = time();
     return $in;
@@ -19146,9 +20048,9 @@ function bk_router_rec_render(array $item): array {
 /**
  * The weekly snapshot of one router's recommendations.
  *
- * Called ONLY by the weekly digest build (`save_snapshot = true`), because
- * "new this week" has to mean the same thing for everybody who reads the
- * e-mail; a page view must never move that line.
+ * Called ONLY after a weekly digest has reached somebody (bk_digest_remember),
+ * because "new this week" has to mean the same thing for everybody who reads
+ * the e-mail. A page view must never move that line.
  *
  * Three groups of keys, and the difference between them is the whole point:
  *   - firing keys get `active = 1`, their severity, a `first_digest_week` if
@@ -19161,9 +20063,8 @@ function bk_router_rec_render(array $item): array {
  *
  * The write is skipped entirely when it would change nothing (every firing key
  * already stands with the same severity and was last seen in THIS ISO week,
- * and nothing evaluated is still active): the digest is rebuilt on every cron
- * run from 08:00 to 12:00 until a send succeeds, and only the first build of a
- * week has anything to say.
+ * and nothing evaluated is still active): of the digests somebody sends by hand
+ * in one week only the first has anything to say.
  */
 function bk_router_rec_state_save(PDO $pdo, int $monitor_id, array $items, string $iso_week, array $not_evaluated = [], array $state = []): void {
     $th = bk_router_rec_thresholds();
@@ -19244,6 +20145,202 @@ function bk_router_rec_state_save(PDO $pdo, int $monitor_id, array $items, strin
     }
 }
 
+/** Two runs of cron further apart than this, and than twice the usual, are a standstill: two of them did not come. */
+const BK_STANDSTILL_SECS = 150;
+/** Every agent reports at least once in five minutes. When none got through for longer, none could. */
+const BK_STANDSTILL_DEAF_SECS = 360;
+/** Short ones a minute apart make one of an hour at most. A hosting may go on like that for days. */
+const BK_STANDSTILL_JOINED_SECS = 3600;
+/** So many are kept. A job that reports once a month needs the one from the day it was to report. */
+const BK_STANDSTILLS_KEPT = 200;
+
+/**
+ * How cron runs, and when the monitoring itself stood still.
+ *
+ * A server, a router or a job is judged by the time since it was last heard.
+ * While the hosting of the monitoring is down nobody can be heard, and the
+ * first run after an hour of that took every one of them down at once. So cron
+ * notes that time (bk_rhythm_mark), and whoever judges a silence counts only
+ * the time the monitoring listened (bk_listened_secs).
+ *
+ * @return array{at: ?int, step: ?int, standstills: list<array{0: int, 1: int}>} at: the last sign of cron, step: the
+ *         usual time between two runs, standstills: [from, to], the oldest first
+ */
+function bk_rhythm(): array {
+    static $stored = null, $rhythm = [];
+    $now_stored = (string)get_setting('collection_rhythm', '');
+    if ($now_stored !== $stored) {
+        $stored = $now_stored;
+        $rhythm = json_decode($stored, true);
+        $rhythm = is_array($rhythm) ? $rhythm : [];
+    }
+    /** @var array{at?: ?int, step?: ?int, standstills?: list<array{0: int, 1: int}>} $rhythm */
+    return ['at' => $rhythm['at'] ?? null, 'step' => $rhythm['step'] ?? null, 'standstills' => $rhythm['standstills'] ?? []];
+}
+
+/** So many stays in the archive are kept for each monitor. */
+const BK_UNWATCHED_KEPT = 20;
+
+/**
+ * When nobody could hear this monitor, the earliest first: the standstills of
+ * the monitoring itself, and the monitor's own time in the archive, where its
+ * reports are refused. A silence in it is no outage.
+ *
+ * @param array<string, mixed> $details bk_monitor_details()
+ * @return list<array{0: int, 1: int}>
+ */
+function bk_unwatched(array $details): array {
+    /** @var list<array{0: int, 1: int}> $archived */
+    $archived = $details['unwatched'] ?? [];
+    $stretches = [...bk_rhythm()['standstills'], ...$archived];
+    sort($stretches);
+    return $stretches;
+}
+
+/**
+ * The parts of a gap between two runs of cron in which nobody could be heard.
+ * Pure.
+ *
+ * A cron that stopped while the web went on deafened nobody: the agents got
+ * through, and whoever stayed silent among them was gone. In a short gap they
+ * may just have been between two reports, so it is taken whole. Unless somebody
+ * got through in the middle of it, then only cron was late.
+ *
+ * @param list<int> $reports when somebody got through in the gap, ascending
+ * @return list<array{0: int, 1: int}>
+ */
+function bk_standstill_parts(int $from, int $to, array $reports): array {
+    if ($to - $from <= 2 * BK_STANDSTILL_DEAF_SECS) {
+        $middle = array_filter($reports, static fn (int $at): bool => $at - $from > 60 && $to - $at > 60);
+        return $middle === [] ? [[$from, $to]] : [];
+    }
+    $parts = [];
+    foreach ([...$reports, $to] as $at) {
+        if ($at - $from > BK_STANDSTILL_DEAF_SECS) {
+            $parts[] = [$from, $at];
+        }
+        $from = $at;
+    }
+    return $parts;
+}
+
+/**
+ * The rhythm with one more run in it. Pure.
+ *
+ * How often cron runs is learned, it may be every minute or once an hour. A gap
+ * of more than twice the usual one is a standstill. It also doubles what is
+ * usual, so that a cron somebody made slower is soon not taken for a standing
+ * one. A short gap in which somebody got through is usual at once. Every run
+ * that comes in time takes a half off again: on a hosting that keeps going
+ * down and up a smaller part let the gaps pass for the usual ones.
+ *
+ * @param array{at: ?int, step: ?int, standstills: list<array{0: int, 1: int}>} $rhythm bk_rhythm()
+ * @param callable(int, int): list<int> $reports when somebody got through between two times, ascending
+ * @return array{at: int, step: ?int, standstills: list<array{0: int, 1: int}>}
+ */
+function bk_rhythm_step(array $rhythm, int $now, callable $reports): array {
+    ['at' => $at, 'step' => $step, 'standstills' => $standstills] = $rhythm;
+    if ($at !== null && $now > $at) {
+        if ($step !== null && $now - $at > max(BK_STANDSTILL_SECS, 2 * $step)) {
+            $parts = bk_standstill_parts($at, $now, $reports($at, $now));
+            foreach ($parts as [$from, $to]) {
+                $standstills = bk_standstill_add($standstills, $from, $to);
+            }
+            $step = $parts === [] && $now - $at <= 2 * BK_STANDSTILL_DEAF_SECS ? $now - $at : 2 * $step;
+        } else {
+            $step = max(60, $now - $at, intdiv((int)$step, 2));
+        }
+    }
+    return ['at' => $now, 'step' => $step, 'standstills' => array_slice($standstills, -BK_STANDSTILLS_KEPT)];
+}
+
+/**
+ * The newest standstill joins those it overlaps, and one that ended less than
+ * a minute before: in between nobody had the time to report. The second kind
+ * only up to an hour, one without an end would excuse a dead job for ever. Pure.
+ *
+ * @param list<array{0: int, 1: int}> $standstills
+ * @return list<array{0: int, 1: int}>
+ */
+function bk_standstill_add(array $standstills, int $from, int $to): array {
+    while ($standstills !== []) {
+        [$last_from, $last_to] = $standstills[count($standstills) - 1];
+        if ($from > $last_to && ($from - $last_to > 60 || $to - $last_from > BK_STANDSTILL_JOINED_SECS)) {
+            break;
+        }
+        $from = min($from, array_pop($standstills)[0]);
+    }
+    $standstills[] = [$from, $to];
+    return $standstills;
+}
+
+/**
+ * Since when the web of the monitoring is out of reach while cron goes on, as
+ * in an outage of the proxy in front of it. Null when it is not, or nobody can
+ * tell. Pure.
+ *
+ * Its self-check fails, and no agent and no job got through since the last one
+ * that passed. The five minutes are for those who did before the web went.
+ *
+ * @param array<string, mixed> $check the stored state of bk_self_check_step()
+ * @param int $heard when an agent or a job was last heard
+ */
+function bk_web_deaf_since(array $check, int $heard): ?int {
+    $passed = ($check['state'] ?? null) === 'failed' ? (int)strtotime((string)($check['lastOkAt'] ?? '')) : 0;
+    return $passed > 0 && $heard <= $passed + 300 ? max($heard, $passed) : null;
+}
+
+/**
+ * The start of a run of cron: notes the time without one, before anybody is
+ * judged by a silence. cron.php moves `at` once more at the end of the run, so
+ * that a long run is not a gap.
+ *
+ * @return int seconds since the last run for which the monitoring stood still
+ */
+function bk_rhythm_mark(PDO $pdo, int $now): int {
+    $before = bk_rhythm();
+    $rhythm = bk_rhythm_step($before, $now, function (int $from, int $to) use ($pdo): array {
+        // Whoever got through found the web running: an agent, a regional probe, a job.
+        $stmt = $pdo->prepare("SELECT UNIX_TIMESTAMP(checked_at) FROM vps_metrics
+                                   WHERE checked_at > FROM_UNIXTIME(?) AND checked_at < FROM_UNIXTIME(?)
+                               UNION SELECT UNIX_TIMESTAMP(checked_at) FROM monitor_logs
+                                   WHERE checked_at > FROM_UNIXTIME(?) AND checked_at < FROM_UNIXTIME(?) AND source = 'probe'
+                               UNION SELECT UNIX_TIMESTAMP(last_heartbeat) FROM monitors
+                                   WHERE last_heartbeat > FROM_UNIXTIME(?) AND last_heartbeat < FROM_UNIXTIME(?)
+                               ORDER BY 1");
+        $stmt->execute([$from, $to, $from, $to, $from, $to]);
+        return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+    });
+    $check = json_decode((string)get_setting('self_check_state', ''), true);
+    if (is_array($check) && ($check['state'] ?? null) === 'failed') {
+        $heard = 0;
+        $stmt = $pdo->prepare("SELECT last_details, last_heartbeat FROM monitors WHERE archived_at IS NULL");
+        $stmt->execute();
+        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+            $heard = max($heard, bk_agent_alive_at(bk_monitor_details($row)), (int)strtotime((string)$row['last_heartbeat']));
+        }
+        $deaf = bk_web_deaf_since($check, $heard);
+        if ($deaf !== null) {
+            $rhythm['standstills'] = bk_standstill_add($rhythm['standstills'], $deaf, $now);
+        }
+    }
+    bk_setting_set($pdo, 'collection_rhythm', (string)json_encode($rhythm));
+    return $now - (int)$before['at'] - bk_listened_secs((int)$before['at'], $now);
+}
+
+/**
+ * Seconds since then in which the monitoring listened: without the standstills
+ * cron noted. What a silence is judged by.
+ */
+function bk_listened_secs(int $since, ?int $now = null): int {
+    $now ??= time();
+    $secs = $now - $since;
+    foreach (bk_rhythm()['standstills'] as [$from, $to]) {
+        $secs -= max(0, min($to, $now) - max($from, $since));
+    }
+    return $secs;
+}
+
 /**
  * How long an agent may stay quiet before it counts as silent, in seconds;
  * null when agent_offline_timeout = 0 switched the detection off.
@@ -19269,7 +20366,7 @@ function bk_agent_is_silent(array $details, ?int $now = null): ?bool {
     if ($offline_secs === null || $last_seen <= 0) {
         return null;
     }
-    return (($now ?? time()) - $last_seen) > $offline_secs;
+    return bk_listened_secs($last_seen, $now) > $offline_secs;
 }
 
 /**
@@ -19304,7 +20401,7 @@ function bk_agent_is_gone(array $details, ?int $now = null): ?bool {
     if ($offline_secs === null || (int)($details['agent_last_seen'] ?? 0) <= 0) {
         return null;
     }
-    return (($now ?? time()) - bk_agent_alive_at($details)) > $offline_secs;
+    return bk_listened_secs(bk_agent_silent_since($details), $now) > $offline_secs;
 }
 
 /**
@@ -19348,7 +20445,7 @@ function bk_get_collection_issues(array $monitor_row, array $details): array {
     //    Pause and maintenance are legitimate no-check states - not reported.
     if (!in_array($status, ['paused', 'maintenance'], true) && !empty($monitor_row['last_checked'])) {
         $last_checked_ts = strtotime($monitor_row['last_checked']);
-        if ($last_checked_ts && (time() - $last_checked_ts) > 15 * 60) {
+        if ($last_checked_ts && bk_listened_secs($last_checked_ts) > 15 * 60) {
             $issues[] = [
                 'type' => 'checks_stalled',
                 'message' => sprintf(t('collection_issue_checks_stalled'), round((time() - $last_checked_ts) / 60)),
@@ -19533,13 +20630,23 @@ function bk_enrich_monitor_details($pdo, $monitor, &$details, bool $system = fal
     }
     [$vis_sql, $vis_params] = bk_monitor_scope_sql($visible, 'id');
 
-    // 1. Try matching via asset_id (when set)
+    // 1. The monitor of the same device whose agent reported last. Every
+    // monitor has an agent_key, so the key does not say which one that is, and
+    // a website next to the agent used to be taken instead of it.
     if (!empty($asset_id)) {
         try {
-            $stmt = $pdo->prepare("SELECT last_details FROM monitors WHERE asset_id = ? AND id != ? AND last_details IS NOT NULL AND agent_key IS NOT NULL AND agent_key != '' AND archived_at IS NULL AND {$vis_sql} LIMIT 1");
+            $stmt = $pdo->prepare("SELECT last_details FROM monitors WHERE asset_id = ? AND id != ? AND last_details LIKE '%\"agent_last_seen\"%' AND archived_at IS NULL AND {$vis_sql}");
             $stmt->execute(array_merge([$asset_id, $mid], $vis_params));
-            $sib_details_raw = $stmt->fetchColumn();
-        } catch (Exception $e) {}
+            $sib_seen = 0;
+            foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $sib_raw) {
+                $sib_at = (int)(bk_monitor_details(['last_details' => $sib_raw])['agent_last_seen'] ?? 0);
+                if ($sib_at > $sib_seen) {
+                    [$sib_seen, $sib_details_raw] = [$sib_at, $sib_raw];
+                }
+            }
+        } catch (Exception $e) {
+            error_log('[bk_enrich_monitor_details] monitors of the device not read: ' . $e->getMessage());
+        }
     }
 
     // 2. When agent details were found, fill the gaps in $details
@@ -19553,7 +20660,8 @@ function bk_enrich_monitor_details($pdo, $monitor, &$details, bool $system = fal
                 'upgradable_packages', 'installed_packages', 'log_errors_24h', 'log_warnings_24h'
             ];
             foreach ($fields as $field) {
-                if (empty($details[$field]) && !empty($sib_det[$field])) {
+                // A measured 0 is no gap: a swap nobody uses, a log without an error.
+                if (in_array($details[$field] ?? null, [null, '', []], true) && !in_array($sib_det[$field] ?? null, [null, '', []], true)) {
                     $details[$field] = $sib_det[$field];
                 }
             }
@@ -19613,11 +20721,10 @@ function bk_viewer(): array {
 /**
  * Brings the signed-in account in line with the users table, once per request.
  *
- * The role was written into the session at login and never read again, so an
- * administrator demoted to a user, or deleted, kept every right until they
- * logged out. The role is re-read here and a deleted account is logged out.
- * When the session lock is already released the correction stays in memory,
- * which is enough: the next request corrects it again.
+ * Its role is read again, and a session that is signed in to no account any
+ * more is logged out (bk_session_role). When the session lock is already
+ * released the correction stays in memory, which is enough: the next request
+ * corrects it again.
  */
 function bk_sync_session_account($pdo): void {
     static $synced = false;
@@ -19625,25 +20732,20 @@ function bk_sync_session_account($pdo): void {
         return;
     }
     $synced = true;
-    $user_id = (int)($_SESSION['admin_id'] ?? 0);
-    $role = false;
-    if ($user_id > 0) {
-        try {
-            $stmt = $pdo->prepare("SELECT role FROM users WHERE id = ? LIMIT 1");
-            $stmt->execute([$user_id]);
-            $role = $stmt->fetchColumn();
-        } catch (PDOException $e) {
-            // Fail closed: the login stays, admin rights do not for this request.
-            error_log('[access] session account check failed: ' . $e->getMessage());
-            $_SESSION['admin_role'] = 'user';
-            return;
-        }
-    }
-    if ($role === false) {
-        unset($_SESSION['admin_logged_in'], $_SESSION['admin_role'], $_SESSION['admin_id'], $_SESSION['admin_username']);
+    try {
+        $role = bk_session_role($pdo);
+    } catch (PDOException $e) {
+        // Fail closed: the login stays, admin rights do not for this request.
+        error_log('[access] session account check failed: ' . $e->getMessage());
+        $_SESSION['admin_role'] = 'user';
         return;
     }
-    $_SESSION['admin_role'] = (string)$role;
+    if ($role === null) {
+        unset($_SESSION['admin_logged_in'], $_SESSION['admin_role'], $_SESSION['admin_id'], $_SESSION['admin_username'],
+            $_SESSION['admin_password_mark'], $_SESSION['reauth_at']);
+        return;
+    }
+    $_SESSION['admin_role'] = $role;
 }
 
 function bk_visible_monitor_ids(PDO $pdo): ?array {
@@ -19845,6 +20947,49 @@ function bk_clear_monitor_history(PDO $pdo, int $monitor_id): void {
     }
 }
 
+/**
+ * What the checks of the hosting keep in last_details, next to what an agent
+ * stores there: any check, a website, a TeamSpeak, a Minecraft and a Discord
+ * server, a heartbeat.
+ */
+const BK_CHECK_DETAIL_KEYS = [
+    'version', 'name', 'api_fallback', 'last_error', 'latency_alert_sent', 'cron_version',
+    'has_ipv4', 'has_ipv6', 'primary_ip', 'scheme', 'http_version', 'ssl_days_remaining', 'ssl_issuer', 'ssl_valid_to',
+    'last_ssl_warn', 'cert_state', 'cert_host', 'cert_since', 'cert_told', 'cpanel_stats', 'cpanel_stats_at', 'cpanel_stats_error',
+    'clients_online', 'clients_max', 'checked_ip', 'ip_version',
+    'players_online', 'players_max', 'players_list', 'motd', 'tps_1m', 'tps_5m', 'tps_15m', 'tps_error',
+    'presence_count', 'instant_invite', 'voice_channels', 'members', 'members_by_status', 'members_listed',
+    'heartbeat',
+];
+
+/**
+ * Starts a monitor again after a change of its type: what the old check found
+ * says nothing about the new one. Its status used to stay, so a website turned
+ * into a server without an agent went on as "up" and fell down ten minutes
+ * later, and a certificate nobody reads any more kept expiring for good.
+ *
+ * The history stays, and so do a maintenance window, a pause and an open
+ * incident, which the first good result of the new check closes. An agent that
+ * reports into the monitor goes on as well, with everything it stored. The new
+ * row of the log is for the pages: they read the stages of the last check.
+ */
+function bk_monitor_type_changed(PDO $pdo, int $monitor_id): void {
+    $stmt = $pdo->prepare('SELECT * FROM monitors WHERE id = ?');
+    $stmt->execute([$monitor_id]);
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    if ($row === false) {
+        return;
+    }
+    $details = bk_monitor_details($row);
+    $kept = (int)($details['agent_last_seen'] ?? 0) > 0 ? array_diff_key($details, array_flip(BK_CHECK_DETAIL_KEYS))
+        : array_intersect_key($details, ['unwatched' => true]);
+    $pdo->prepare('UPDATE monitors SET last_details = ?, last_checked = NULL WHERE id = ?')
+        ->execute([$kept === [] ? null : json_encode($kept, JSON_UNESCAPED_UNICODE), $monitor_id]);
+    if ($row['status'] !== 'paused' && !is_in_maintenance($row)) {
+        bk_apply_check_result($pdo, $row, 'unknown', null, 'Monitor má jiný typ a čeká na první výsledek.', 'cron', ['measured' => false]);
+    }
+}
+
 function bk_asset_drop_if_empty(PDO $pdo, ?int $asset_id): void {
     if ($asset_id === null || $asset_id <= 0) {
         return;
@@ -20003,9 +21148,10 @@ function bk_agent_report_heartbeat(PDO $pdo, int $monitor_id, array $details, ar
 /**
  * When the agent was last heard from: its last accepted report, or a later
  * heartbeat of the refusal streak still running (bk_agent_report_heartbeat).
- * 0 = never. Only the three questions "is the router gone?" read this - the
- * agent_offline alert and DOWN in cron.php, and agent_silent. Everything else
- * keeps agent_last_seen, the last report whose data the server holds.
+ * 0 = never. Only the three questions "is the router gone?" read this, through
+ * bk_agent_silent_since - the agent_offline alert and DOWN in cron.php, and
+ * agent_silent. Everything else keeps agent_last_seen, the last report whose
+ * data the server holds.
  */
 function bk_agent_alive_at(array $details): int {
     $last_seen = (int)($details['agent_last_seen'] ?? 0);
@@ -20017,6 +21163,17 @@ function bk_agent_alive_at(array $details): int {
         return $last_seen;
     }
     return max($last_seen, $heartbeat_at);
+}
+
+/**
+ * Since when an agent's silence counts: its last sign of life, or the return
+ * of its monitor from the archive, which refuses the reports. Without that a
+ * restored monitor fell in the next minute and everybody was told. 0 = no
+ * agent has ever been heard.
+ */
+function bk_agent_silent_since(array $details): int {
+    $alive_at = bk_agent_alive_at($details);
+    return $alive_at > 0 ? max($alive_at, (int)($details['restored_at'] ?? 0)) : 0;
 }
 
 /** "Agent routeru" or "Agent serveru" - an OpenWrt monitor is not a VPS. */
@@ -20086,6 +21243,32 @@ const BK_PRIVATE_BY_DEFAULT_TYPES = ['vps', 'openwrt', 'agent_service'];
 const BK_TYPES_WITHOUT_RESPONSE = ['vps', 'agent_service', 'heartbeat'];
 
 /**
+ * The response the monitor `m` has now, a subquery for a SELECT from monitors.
+ *
+ * The last one ever measured stood on the cards for days next to "checked a
+ * minute ago": of a voice server its agent keeps up, of a router with its line
+ * down, of a website that is now watched on its machine. So it has to be
+ *
+ * - no older than three runs of cron, fifteen minutes at least,
+ * - measured in the present state: an online node showed the latency it had
+ *   before its outage. The rows start 10 s before last_status_change, because
+ *   the check is logged before the change is stamped. Not the 120 s the
+ *   findings use: those rows are filtered by status, these are not, and checks
+ *   come a minute apart, so 120 s reached back past a short outage. A monitor
+ *   with no recorded change (NULL) is not bounded,
+ * - not of a regional probe: it measures from another place, and its failed
+ *   check sends the time it waited.
+ */
+function bk_current_response_sql(): string {
+    $max_age = max(900, 3 * (int)bk_rhythm()['step']);
+    return "(SELECT l.response_time FROM monitor_logs l
+             WHERE l.monitor_id = m.id AND l.response_time > 0 AND (l.source IS NULL OR l.source <> 'probe')
+               AND l.checked_at >= NOW() - INTERVAL {$max_age} SECOND
+               AND (m.last_status_change IS NULL OR l.checked_at >= m.last_status_change - INTERVAL 10 SECOND)
+             ORDER BY l.checked_at DESC, l.id DESC LIMIT 1)";
+}
+
+/**
  * Whether a monitor is on the public status page. Pure.
  *
  * @param mixed $is_public The monitors.is_public column: 1/0 is the owner's
@@ -20099,6 +21282,16 @@ function bk_monitor_is_public($is_public, string $type): bool {
         return (int)$is_public === 1;
     }
     return !in_array(strtolower($type), BK_PRIVATE_BY_DEFAULT_TYPES, true);
+}
+
+/**
+ * Keeps a monitor on the public page, or off it, over a change of its type.
+ * "Never chosen" follows the type, so a hidden server turned into a port went
+ * public by itself while the box in its dialog stayed empty.
+ */
+function bk_monitor_keep_public(PDO $pdo, int $monitor_id, string $old_type): void {
+    $pdo->prepare('UPDATE monitors SET is_public = ? WHERE id = ? AND is_public IS NULL')
+        ->execute([bk_monitor_is_public(null, $old_type) ? 1 : 0, $monitor_id]);
 }
 
 /**
@@ -20228,12 +21421,14 @@ function bk_portal_status(PDO $pdo, ?bool $collection_fresh = null): array {
  *
  * Order: down > degraded (warning, or a state nobody knows) > unknown (the
  * collector is not running, or nothing was ever measured) > maintenance >
- * healthy. A monitor that has never been checked ("čeká na první data") is
- * counted but does not degrade the verdict - it is new, not broken; only a set
- * made of nothing else is unknown.
+ * healthy. A monitor that has never been checked ("čeká na data") is counted
+ * but does not degrade the verdict: it is new, not broken. Neither does a job
+ * in an unknown state, whatever cron stamped on it, because it waits for its
+ * signal (bk_heartbeat_evaluate). Only a set made of nothing else is unknown.
+ * Maintenance planned for later is none yet, an outage before it counts.
  *
- * @param array<int, array<string, mixed>> $monitors Rows with status,
- *        maintenance and last_checked.
+ * @param array<int, array<string, mixed>> $monitors Rows with type, status,
+ *        last_checked, maintenance and its start and end.
  * @param bool $collection_fresh bk_collection_is_fresh()
  * @return array{verdict: string, counts: array<string, int>}
  */
@@ -20241,11 +21436,11 @@ function bk_overall_verdict(array $monitors, bool $collection_fresh): array {
     $counts = ['up' => 0, 'down' => 0, 'warning' => 0, 'maintenance' => 0, 'unknown' => 0, 'unmeasured' => 0];
     foreach ($monitors as $m) {
         $status = strtolower((string)($m['status'] ?? ''));
-        if ($status === 'maintenance' || !empty($m['maintenance'])) {
+        if ($status === 'maintenance' || is_in_maintenance($m)) {
             $counts['maintenance']++;
         } elseif (in_array($status, ['up', 'down', 'warning'], true)) {
             $counts[$status]++;
-        } elseif (empty($m['last_checked'])) {
+        } elseif (empty($m['last_checked']) || strtolower((string)($m['type'] ?? '')) === 'heartbeat') {
             $counts['unmeasured']++;
         } else {
             $counts['unknown']++;
@@ -20359,6 +21554,9 @@ function bk_public_reason(?string $message, string $monitor_type): ?string {
     }
     if (str_starts_with($message, 'Discord API neodpovídá')) {
         return 'Discord API neodpovídá nebo server neexistuje';
+    }
+    if (str_starts_with($message, 'Když se měla úloha ozvat, monitoring sám nebyl dostupný.')) {
+        return 'Když se měla úloha ozvat, monitoring sám nebyl dostupný';
     }
     static $fixed = [
         'Minecraft server je podle API vypnutý.',

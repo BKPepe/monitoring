@@ -19,7 +19,18 @@ const TABS: [string, AgentPlatform][] = [
   ['windows', 'windows'],
   ['docker', 'docker'],
 ];
-const target = genericInstallTarget('https://YOUR-DOMAIN', 'YOUR_AGENT_KEY');
+/** The scripts as they are in the agents' repository, the reader's server only in the settings. */
+const RAW = 'https://raw.githubusercontent.com/BKPepe/monitoring-agent/main/vps-agent';
+const target = {
+  ...genericInstallTarget('https://YOUR-DOMAIN', 'YOUR_AGENT_KEY'),
+  files: {
+    openwrt: `${RAW}/agent_openwrt.sh`,
+    shell: `${RAW}/agent.sh`,
+    python: `${RAW}/agent.py`,
+    windows: `${RAW}/agent.ps1`,
+    docker: `${RAW}/docker-compose.agent.yml`,
+  },
+};
 
 /** The app's t(), answering from the shared table in one language. */
 const translator = (lang: 'en' | 'cs') => (key: string) =>
@@ -100,11 +111,39 @@ describe('instalace agenta na webu', () => {
 
   // R137: the agent keeps .refused, .prev and loglines-off next to itself,
   // and the uninstall left them behind.
-  // R325: the badge is the newest published script's version, while the steps
-  // download from the visitor's own server, which may serve an older release.
-  it('verze u záložky je nejnovější vydaná, ne ta, kterou stáhne vlastní server', async () => {
-    expect(await render('cs')).toMatch(/<dt[^>]*>Nejnovější verze<\/dt>/);
-    expect(await render('en')).toMatch(/<dt[^>]*>Latest version<\/dt>/);
+  // The owner asked for it: the source of the script first, and no
+  // YOUR-DOMAIN before the settings, the one place it belongs to.
+  it('zdrojový kód je nad postupem a skript se stahuje právě z něj', async () => {
+    for (const lang of ['en', 'cs'] as const) {
+      const html = unescape(await render(lang));
+      for (const [tab] of TABS) {
+        const panel = html.slice(html.indexOf(`id="panel-${tab}"`));
+        const steps = panel.slice(panel.indexOf('<ol'), panel.indexOf('</ol>'));
+        const above = panel.slice(0, panel.indexOf('<ol'));
+        const files = [
+          ...above.matchAll(/href="https:\/\/github\.com\/BKPepe\/monitoring-agent\/blob\/main\/vps-agent\/([^"]+)"/g),
+        ].map((m) => m[1]);
+        expect(files.length, `${lang} ${tab}`).toBeGreaterThan(0);
+        for (const file of files) expect(steps, `${lang} ${tab}`).toContain(`${RAW}/${file}`);
+        const download = /data-step-id="download"[\s\S]*?<\/li>/.exec(steps)?.[0] ?? '';
+        expect(download, `${lang} ${tab}`).not.toBe('');
+        expect(download, `${lang} ${tab}`).not.toContain('YOUR-DOMAIN');
+        // The settings are where the reader's own address goes, and it is said there.
+        expect(/data-step-id="config"[\s\S]*?<\/li>/.exec(steps)?.[0], `${lang} ${tab}`).toMatch(
+          /<code>YOUR_AGENT_KEY<\/code>|<code[^>]*>YOUR_AGENT_KEY<\/code>/
+        );
+      }
+      expect(html.slice(0, html.indexOf('role="tabpanel"')), lang).not.toContain('YOUR-DOMAIN');
+    }
+  });
+
+  // R325: the version next to the source comes from the same files the steps
+  // download (the worker reads them from there), so it is what the reader gets.
+  it('verze se čte ze stejného místa, odkud se skript stahuje', async () => {
+    const worker = readFileSync(new URL('../../../worker/src/agent-versions.ts', import.meta.url), 'utf8');
+    expect(worker).toContain(`AGENT_SOURCE_BASE = '${RAW}/'`);
+    expect(await render('cs')).toMatch(/<dt[^>]*>Verze<\/dt>/);
+    expect(await render('en')).toMatch(/<dt[^>]*>Version<\/dt>/);
   });
 
   it('odinstalace na OpenWrt smaže i soubory, které si agent vede vedle sebe', async () => {
@@ -117,7 +156,7 @@ describe('instalace agenta na webu', () => {
     for (const lang of ['en', 'cs'] as const) {
       expect(await render(lang), lang).not.toMatch(/bloodkings\.eu\/status|journalctl|systemd/);
     }
-    // "Read the script" opens the source, not a copy on some instance.
+    // The link opens the source, not a copy on some instance.
     expect(await render('en')).toContain(
       'href="https://github.com/BKPepe/monitoring-agent/blob/main/vps-agent/agent_openwrt.sh"'
     );

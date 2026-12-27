@@ -98,7 +98,7 @@ export function ProfilePage() {
             onSaved={(passwordChanged) => {
               setNotice(
                 passwordChanged
-                  ? t('profile.saved_password', 'Profil uložen, heslo změněno.')
+                  ? t('profile.saved_password', 'Heslo je změněné. Ostatní přihlášení tohoto účtu tím skončila.')
                   : t('profile.saved', 'Profil uložen.')
               );
               setError(null);

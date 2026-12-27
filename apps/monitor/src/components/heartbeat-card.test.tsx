@@ -28,14 +28,14 @@ const info = (token: string) => ({
   ageSecs: null,
 });
 
-function stubFetch(answer: () => Promise<Response>) {
+function stubFetch(answer: () => Promise<Response>, first: object = info('stary')) {
   const calls: { url: string; method: string }[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       calls.push({ url, method: init?.method ?? 'GET' });
-      return url.includes('regenerate=1') ? answer() : Promise.resolve(json(info('stary')));
+      return url.includes('regenerate=1') ? answer() : Promise.resolve(json(first));
     })
   );
   return calls;
@@ -61,6 +61,23 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe('HeartbeatCard: stav unknown', () => {
+  it.each([
+    ['úloha se ještě neozvala', null, 'Zatím bez signálu'],
+    [
+      'její signál se ztratil, když monitoring sám nebyl dostupný',
+      '2026-12-27T03:00:00+01:00',
+      'Čeká na další hlášení',
+    ],
+  ])('%s', async (_name, lastSignalAt, label) => {
+    const waiting = { ...info('stary'), state: 'unknown', stateReason: 'Proč to tak je.', lastSignalAt };
+    stubFetch(() => Promise.reject(new Error('nikdo se neptá')), waiting);
+    await renderCard();
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.getByText('Proč to tak je.')).toBeTruthy();
+  });
 });
 
 describe('HeartbeatCard: nový token', () => {

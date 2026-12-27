@@ -5,6 +5,12 @@ describe('smartVerdictTone', () => {
   it('selhávající disk je červený', () => {
     expect(smartVerdictTone('WARNING (Disk /dev/sdb selhal v SMART)')).toBe('down');
   });
+  it('přehřátý disk selhávající není, ale vedle selhávajícího ho nezakryje', () => {
+    expect(smartVerdictTone('WARNING (Disk /dev/nvme0n1 hlásí teplotu mimo své meze)')).toBe('warning');
+    expect(smartVerdictTone('WARNING (Disk /dev/nvme0n1 hlásí teplotu mimo své meze, /dev/sda selhal v SMART)')).toBe(
+      'down'
+    );
+  });
   it('zdravé disky jsou zelené', () => {
     expect(smartVerdictTone('OK (2 disky v pořádku)')).toBe('up');
   });

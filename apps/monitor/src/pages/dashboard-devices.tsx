@@ -1,7 +1,7 @@
-import * as React from 'react';
 import { Link } from 'react-router';
 import { Clock, Cpu, HardDrive, MemoryStick, Router as RouterIcon, Server, Thermometer, Users } from 'lucide-react';
 import type { ApiMonitor } from '@/api/app-api';
+import { useTraces } from '@/api/use-traces';
 import { HealthRing } from '@/components/health-ring';
 import { Sparkline } from '@/components/sparkline';
 import { breachTone, StatBlock } from '@/components/stat-block';
@@ -11,20 +11,12 @@ import { Pill, type PillTone } from '@/components/ui/pill';
 import { Skeleton } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
 import { metricSeverity, thresholdFor } from '@/lib/attention';
-import { windowFor } from '@/lib/chart-window';
 import type { ScoredHealth } from '@/lib/health';
 import { formatDuration, formatNumber } from '@/lib/metric-format';
 import { monitorStatusKey, statusLabel, statusMeta } from '@/lib/status';
-import { monitorTypeLabel, normalizeMonitorType } from '@/lib/monitor-type';
+import { monitorTypeLabel, normalizeMonitorType, reportIsOld } from '@/lib/monitor-type';
 import { socTemperatureC } from '@/lib/router-overview';
 import type { SparkSample } from '@/lib/sparkline-segments';
-
-/** The kinds that are a machine with an agent: they get a card with their own readings. */
-const DEVICE_TYPES = ['openwrt', 'vps'];
-
-export function isDeviceMonitor(m: ApiMonitor): boolean {
-  return DEVICE_TYPES.includes(normalizeMonitorType(m.type));
-}
 
 /** The card's edge follows the state the pill names; a healthy card has none. */
 const EDGE = { down: 'down', warning: 'warning', info: 'info' } as const;
@@ -59,14 +51,18 @@ export function DeviceCards({
   devices,
   health,
   healthLoading = false,
+  refreshKey = 0,
 }: {
   devices: ApiMonitor[];
   /** action=health assets by monitor id; null while loading or after a failure. */
   health: ReadonlyMap<number, ScoredHealth> | null;
   /** The first action=health answer has not arrived yet. */
   healthLoading?: boolean;
+  /** Changes when the traces are worth asking for again. */
+  refreshKey?: number;
 }) {
-  const traces = useCpuTraces(devices);
+  const ids = devices.map((m) => m.id);
+  const traces = useTraces(ids, 'cpu', '24h', refreshKey);
   return (
     <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label={undefined}>
       {devices.map((m) => (
@@ -103,11 +99,14 @@ function DeviceCard({
   const key = monitorStatusKey(m);
   const meta = statusMeta(key);
   const edge = meta.tone in EDGE ? EDGE[meta.tone as keyof typeof EDGE] : null;
-  const temp = socTemperatureC(d);
+  // The server takes an old CPU, RAM and disk out of the list. The rest of a
+  // dead router's last report stood right beside the dashes for days.
+  const old = reportIsOld(m);
+  const temp = old ? null : socTemperatureC(d);
   // The Wi-Fi clients the router counts - a count, no identities. No fallback
   // to the DHCP leases: a lease count is a different fact under this label.
-  const clients = countOf(d.wifi_clients_count);
-  const uptime = typeof d.uptime === 'number' && d.uptime > 0 ? d.uptime : null;
+  const clients = old ? null : countOf(d.wifi_clients_count);
+  const uptime = !old && typeof d.uptime === 'number' && d.uptime > 0 ? d.uptime : null;
   const model = typeof d.model === 'string' && d.model.trim() !== '' ? d.model.trim() : monitorTypeLabel(m.type, t);
   const pct = (v: number | null) => (v == null ? null : formatNumber(v, lang, 0));
 
@@ -217,51 +216,4 @@ function DeviceCard({
       </div>
     </Panel>
   );
-}
-
-/**
- * 24-hour CPU traces for the cards, one light request per device. Keyed on
- * the id list, not on the array: the dashboard's minute refresh builds a new
- * array every time and must not re-fire eight requests for a day-long trace.
- */
-function useCpuTraces(devices: ApiMonitor[]) {
-  const [traces, setTraces] = React.useState<{
-    points: Record<number, SparkSample[]>;
-    window: { from: number; to: number } | null;
-  }>({ points: {}, window: null });
-  const key = devices.map((m) => m.id).join(',');
-  React.useEffect(() => {
-    if (key === '') return;
-    let active = true;
-    const ids = key.split(',').map(Number);
-    Promise.all(
-      ids.map((id) =>
-        fetch(`/status/api.php?action=metric_series&monitor_id=${id}&metric=cpu&period=24h`, { credentials: 'include' })
-          .then((r) => (r.ok ? r.json() : null))
-          .then(
-            (data) =>
-              [
-                id,
-                // Nulls kept: an hour the agent was silent is a gap in the trace.
-                Array.isArray(data?.points)
-                  ? (data.points as [number, number | null][]).map((p) => ({
-                      t: p[0] * 1000,
-                      v: typeof p[1] === 'number' ? p[1] : null,
-                    }))
-                  : [],
-              ] as const
-          )
-          .catch(() => [id, [] as SparkSample[]] as const)
-      )
-    ).then((entries) => {
-      if (!active) return;
-      const points: Record<number, SparkSample[]> = {};
-      for (const [id, vals] of entries) points[id] = vals;
-      setTraces({ points, window: windowFor('24h', Date.now()) });
-    });
-    return () => {
-      active = false;
-    };
-  }, [key]);
-  return traces;
 }

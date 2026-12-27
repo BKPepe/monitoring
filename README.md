@@ -5,8 +5,8 @@ landing page (monitoring.bloodkings.eu) and its backend API, plus a reference
 self-hosted deployment of the monitoring dashboard itself — the same thing you'd
 run on your own server.
 
-The core idea: you own your infrastructure, your agents, and your data. This is
-not another hosted uptime-checker SaaS.
+The core idea: you own your infrastructure, your agents, and your data. All of it
+runs on hosting of your own.
 
 ## Project structure
 
@@ -26,6 +26,8 @@ deploy on your own hosting:
 ├── .github/
 │   └── workflows/                 # deploy.yml (site+worker), deploy-hosting.yml (FTP:
 │                                  # status, app, root in one queue), release.yml, codeql.yml
+├── scripts/                       # checks, and what fills apps/status before a deploy:
+│                                  # the agents and PHPMailer (its version: php-lib/)
 └── package.json                   # NPM workspaces config (site, worker, monitor)
 ```
 
@@ -66,6 +68,16 @@ From the project root:
 ```bash
 npm install
 ```
+
+The status server sends e-mail with PHPMailer, which is not in the repository.
+This puts it into `apps/status/lib/` in the version
+`scripts/php-lib/composer.lock` pins and needs [Composer](https://getcomposer.org):
+```bash
+bash scripts/assemble-php-lib.sh apps/status
+```
+Run it again after a pull that raises the version, the unit tests say when.
+Dependabot raises it every month and at once for a security fix. The released
+package has the library in it, so a hosting needs no Composer.
 
 ### Run the dev servers
 Run both projects at once, or separately:
@@ -159,7 +171,9 @@ After the history squash (2026-08) both the app and the agents restarted at
   `bloodkings-monitoring.zip` + `SHA256SUMS` (plus the agent scripts) as the
   latest release - never as a pre-release, because `releases/latest` (and so
   the site's download button and "latest release" line) skips those. Tags are
-  pushed by hand; no workflow creates one.
+  pushed by hand and no workflow creates one. A copy installed from the ZIP
+  asks GitHub once a day whether a newer release is out and tells its
+  administrators (`update_notice.php`), a copy uploaded by the deploy does not.
 
 ## 🔍 Static analysis
 
@@ -181,7 +195,7 @@ seeing. The `phpstatic` job in the Quality Gate covers that blind spot:
   Psalm cannot read. **The baseline is a list of reviewed non-issues, not a list
   of accepted bugs**; anything new is unbaselined and fails the build.
 
-Run them locally (tools are not vendored — this app ships without Composer):
+Run them locally (the tools are not in the repository, PHPMailer has to be in `apps/status/lib/`):
 
 ```bash
 phpstan analyse --memory-limit=2G     # 1G runs out, as in CI; or: php phpstan.phar analyse …
@@ -197,6 +211,5 @@ psalm --taint-analysis --no-cache
 
 MIT, see [LICENSE](LICENSE). The agents in the `agents/` submodule
 (BKPepe/monitoring-agent) carry the same license in their own LICENSE file.
-Third-party code kept in the repository under its own license (PHPMailer,
-LGPL-2.1, in `apps/status/lib/`) is listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Third-party code under its own license (PHPMailer, LGPL-2.1, in `status/lib/`
+of the package) is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

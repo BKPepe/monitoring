@@ -219,6 +219,74 @@ describe('Editor monitoru: úprava', () => {
   });
 });
 
+describe('Editor monitoru: na kterém serveru běží', () => {
+  const web01 = { id: 1, name: 'web01', type: 'vps', state: 'up' as const, since: null, heardAt: null };
+  const machine = monitor({ id: 1, name: 'web01', type: 'vps', assetId: 5, isServer: true });
+  // An agent may report into a TeamSpeak's monitor. Then that one is the server.
+  const donald = monitor({ id: 2, name: 'Donald', assetId: 6, isServer: true });
+  const voice = monitor({ assetId: 42 });
+  const site = monitor({ id: 3, name: 'Web', type: 'web', assetId: 7 });
+  const field = () => screen.queryByLabelText('Na kterém serveru běží') as HTMLSelectElement | null;
+  const pick = (value: string) => fireEvent.change(field()!, { target: { value } });
+  const saved = async (mon: ApiMonitor, choose: () => void) => {
+    const saves = stubApi();
+    renderDialog({ monitor: mon, monitors: [machine, donald, site, mon] });
+    choose();
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    cleanup();
+    return [saves[0].asset_id, saves[0].new_asset_name];
+  };
+
+  it('nabídne servery a monitor se zařadí pod vybraný', async () => {
+    expect(
+      await saved(voice, () => {
+        expect(field()!.value).toBe('');
+        expect([...field()!.options].map((o) => o.text)).toEqual(['Na žádném z nich', 'Donald', 'web01']);
+        pick('5');
+      })
+    ).toEqual([5, undefined]);
+  });
+
+  it('kdo si to rozmyslí, nechá monitor na jeho zařízení', async () => {
+    expect(
+      await saved(voice, () => {
+        pick('5');
+        pick('');
+      })
+    ).toEqual([42, undefined]);
+  });
+
+  it('ukáže server, na kterém už je, a dá se z něj odejít na vlastní zařízení', async () => {
+    const on = { ...voice, assetId: 5, server: web01 };
+    expect(await saved(on, () => expect(field()!.value).toBe('5'))).toEqual([5, undefined]);
+    expect(await saved(on, () => pick(''))).toEqual([null, 'TS']);
+  });
+
+  it('službu, kterou hlídá agent, nejde dát mimo server', () => {
+    stubApi();
+    const broker = monitor({ id: 9, name: 'Broker', type: 'agent_service', assetId: 5, server: web01 });
+    renderDialog({ monitor: broker, monitors: [machine, donald, broker] });
+    expect([...field()!.options].map((o) => o.disabled)).toEqual([true, false, false]);
+    expect(screen.getByText('Službu hlídá agent na tom serveru.')).toBeTruthy();
+  });
+
+  it('server sám výběr nemá, Discord taky ne a bez serverů není z čeho vybírat', () => {
+    stubApi();
+    const shown = (mon: ApiMonitor, monitors: ApiMonitor[]) => {
+      renderDialog({ monitor: mon, monitors });
+      const there = field() !== null;
+      cleanup();
+      return there;
+    };
+    expect(shown(machine, [machine, donald])).toBe(false);
+    expect(shown(donald, [machine, donald])).toBe(false);
+    expect(shown(monitor({ type: 'discord' }), [machine, donald])).toBe(false);
+    expect(shown(voice, [voice])).toBe(false);
+    expect(shown(voice, [machine, voice])).toBe(true);
+  });
+});
+
 describe('Editor monitoru: nový monitor', () => {
   it('začne prázdným formulářem a uloží výchozí hodnoty', async () => {
     const saves = stubApi();
@@ -298,11 +366,70 @@ describe('Editor monitoru: nový monitor', () => {
     expect(saves).toHaveLength(0);
   });
 
+  it('druhé stisknutí Uložit nezaloží druhý monitor', async () => {
+    const saves: string[] = [];
+    let answer: (res: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+        saves.push(String(init?.body));
+        return new Promise<Response>((resolve) => (answer = resolve));
+      })
+    );
+    renderDialog({ monitor: null });
+    fireEvent.change(screen.getByPlaceholderText(/^Např\./), { target: { value: 'E-shop' } });
+    fireEvent.change(screen.getByPlaceholderText('https://bloodkings.eu'), {
+      target: { value: 'https://example.test' },
+    });
+    const form = document.getElementById('monitor-settings-form') as HTMLFormElement;
+
+    // Two in one frame, before the button could be drawn as disabled.
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    const button = (await screen.findByRole('button', { name: 'Ukládám…' })) as HTMLButtonElement;
+    expect([saves.length, button.disabled]).toEqual([1, true]);
+
+    // A refused save lets the button go again.
+    answer(json({ error: 'Databáze teď neodpovídá.' }, 500));
+    fireEvent.click(
+      within(await screen.findByRole('alertdialog', { name: 'Databáze teď neodpovídá.' })).getByRole('button')
+    );
+    await waitFor(() => save());
+    await waitFor(() => expect(saves).toHaveLength(2));
+  });
+
   it('Zrušit zavře dialog bez uložení', () => {
     const saves = stubApi();
     const calls = renderDialog({ monitor: null });
     fireEvent.click(screen.getByRole('button', { name: 'Zrušit' }));
     expect(calls.close).toHaveBeenCalledTimes(1);
+    expect(saves).toHaveLength(0);
+  });
+});
+
+describe('Editor monitoru: služba, kterou hlídá agent', () => {
+  // WireGuard taken over from a router: the agent sends its port and no process.
+  const wireguard = { type: 'agent_service', name: 'WireGuard', target: '', port: 51820 };
+
+  it('hlídaná jen podle portu se dá uložit a pole se jmenuje podle toho, co v něm je', async () => {
+    const saves = stubApi();
+    renderDialog({ monitor: monitor(wireguard) });
+    const process = screen.getByLabelText('Název procesu') as HTMLInputElement;
+    expect([process.value, process.required]).toEqual(['', false]);
+    expect(screen.getByText(/Stačí vyplnit jedno z toho/)).toBeTruthy();
+
+    fireEvent.change(screen.getByDisplayValue('WireGuard'), { target: { value: 'WireGuard doma' } });
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    expect(saves[0]).toMatchObject({ name: 'WireGuard doma', type: 'agent_service', target: '', port: 51820 });
+  });
+
+  it('bez procesu i portu neuloží a řekne, co chybí', async () => {
+    const saves = stubApi();
+    renderDialog({ monitor: monitor({ ...wireguard, port: null }) });
+    expect((screen.getByLabelText('Název procesu *') as HTMLInputElement).required).toBe(true);
+    fireEvent.submit(document.getElementById('monitor-settings-form') as HTMLFormElement);
+    await screen.findByRole('alertdialog', { name: /název procesu, nebo port služby/ }, SAVE_WAIT);
     expect(saves).toHaveLength(0);
   });
 });
@@ -405,7 +532,7 @@ const askedFor = (action: string) =>
     .filter((url) => url.includes(action));
 
 describe('Editor monitoru: služby na serveru', () => {
-  const heading = () => screen.queryByRole('heading', { name: 'Služby na serveru' });
+  const heading = () => screen.queryByRole('heading', { name: 'Restart služeb' });
 
   it.each([
     ['server', { type: 'vps' }, true],

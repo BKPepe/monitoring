@@ -38,6 +38,23 @@ export interface SessionInfo {
   privacy?: boolean;
 }
 
+/**
+ * The server a service runs on (monitor_server.php). `state` is the machine's
+ * and not that of its monitor, which is also down when a process it watches is
+ * missing.
+ */
+export interface MonitorServer {
+  id: number;
+  name: string;
+  type: string;
+  /** agent_silent = something on it answers, only its agent does not. quiet = not heard from for a while. */
+  state: 'up' | 'agent_silent' | 'quiet' | 'down' | 'maintenance' | 'paused' | 'new';
+  /** Since when it has been down, null otherwise. */
+  since: string | null;
+  /** When it was last heard, null = never. */
+  heardAt: string | null;
+}
+
 export interface ApiMonitor {
   id: number;
   name: string;
@@ -70,6 +87,27 @@ export interface ApiMonitor {
   agentLastSeen: number | null;
   /** true = the agent has reported before and is now silent past agent_offline_timeout; null = never reported. */
   agentSilent?: boolean | null;
+  /** true = the last report is too old to speak of the machine as it is; null = never reported. Absent on an older server. */
+  reportOld?: boolean | null;
+  /** The one of its device the agent reports into, so others can be put under it. Absent on an older server. */
+  isServer?: boolean;
+  /**
+   * The server it runs on. Null when it runs on none or the user may not see
+   * that one. Absent on an older server, like the two fields below.
+   */
+  server?: MonitorServer | null;
+  /** This outage is its server's: the monitor's own checks did not find it. */
+  downWithServer?: boolean;
+  /**
+   * What an outage is about, from what is known of the server: it is down too
+   * (`out`), it runs and the service does not (`runs`), only something else on
+   * it answers (`likely`, or `agent` when its agent is silent), or nobody knows
+   * yet (`unheard`). Of a server itself: it misses a process (`process`), only
+   * its agent went silent (`agent`), or nothing is heard from it (`silent`).
+   * The sentence for it comes with action=monitor_insights, in the language of
+   * the page.
+   */
+  advice?: 'out' | 'runs' | 'likely' | 'process' | 'agent' | 'silent' | 'unheard' | null;
   /** The signed-in user may switch the rented server it runs on on (getServerPower). Left out when not. */
   canStartServer?: boolean;
   hostname: string | null;
@@ -123,9 +161,11 @@ export interface ApiMonitor {
   enabledMetrics?: string[];
   /** A newer agent version available on the server (admin-only; absent = current/unknown). */
   agentUpdateAvailable?: string;
+  /** The agent tried to install that version and could not. Why is in the findings (`agent_update`). */
+  agentUpdateFailed?: boolean;
   /** The agent script version deployed on the server (admin-only). */
   agentLatestVersion?: string;
-  /** The monitor's target is unreachable from the hosting (private network) - admin-only. */
+  /** The hosting cannot reach the target (a private network or a machine's bare name) and another monitor of the device has an agent - admin-only. */
   unreachableTarget?: boolean;
   remoteActionsEnabled?: boolean;
   /** The router's masked log lines are collected and stored (W1-C3); admin view only, absent on an older server. */
@@ -265,8 +305,13 @@ function mutate<T>(action: string, body: unknown): Promise<T> {
 }
 
 /** action=monitors, shared by getMonitors and getMonitorList. */
-function fetchMonitorList(): Promise<{ monitors: ApiMonitor[]; sslAlertDays: number | null }> {
-  return request<{ monitors: ApiMonitor[]; sslAlertDays?: number }>('monitors').then((r) => {
+function fetchMonitorList(): Promise<{
+  monitors: ApiMonitor[];
+  sslAlertDays: number | null;
+  collectionStopped: boolean;
+}> {
+  type Answer = { monitors: ApiMonitor[]; sslAlertDays?: number; collectionFresh?: boolean };
+  return request<Answer>('monitors').then((r) => {
     // The public view strips every target to null; a signed-in view never
     // does. A whole list without one means the server no longer sees this
     // session, so the app asks who is signed in instead of showing the
@@ -278,6 +323,8 @@ function fetchMonitorList(): Promise<{ monitors: ApiMonitor[]; sslAlertDays: num
     return {
       monitors: r.monitors,
       sslAlertDays: typeof days === 'number' && Number.isFinite(days) && days > 0 ? days : null,
+      // Only when the server says so: one that does not send it proves nothing.
+      collectionStopped: r.collectionFresh === false,
     };
   });
 }
@@ -367,6 +414,7 @@ export const appApi = {
    * The list with the settings that judge it. `sslAlertDays` is the server's
    * ssl_alert_days (app view only; null from an older server or the public
    * view), so the dashboard warns on the same certificates as the bell (CR-5).
+   * `collectionStopped`: cron does not run, so every state is the last known one.
    */
   getMonitorList: () => fetchMonitorList(),
 

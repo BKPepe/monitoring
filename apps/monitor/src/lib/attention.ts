@@ -28,7 +28,8 @@ export function isStateItem(item: Pick<AttentionItem, 'key'>): boolean {
 
 /** Message translation - the dashboard passes t(), tests a simple stand-in. */
 export interface AttentionLabels {
-  down: string;
+  /** Of one that is down with its server the server is what to look at, and a server is no service. */
+  down: (m: ApiMonitor) => string;
   warning: string;
   /** An agent that reported and went quiet (unknown_stale, decision 5.10). */
   silent: string;
@@ -126,7 +127,7 @@ export function buildNeedsAttention(
         monitorId: m.id,
         name: m.name,
         severity: 'down',
-        text: labels.down,
+        text: labels.down(m),
       });
     } else if (m.status === 'warning') {
       items.push({
@@ -179,13 +180,14 @@ export function buildNeedsAttention(
         key: `ssl-${m.id}`,
         monitorId: m.id,
         name: m.name,
-        severity: sslDays <= 0 ? 'down' : 'warning',
-        text: sslDays <= 0 ? labels.sslExpired : labels.sslExpiring(sslDays),
+        // 0 are the last 24 hours of a certificate that still holds.
+        severity: sslDays < 0 ? 'down' : 'warning',
+        text: sslDays < 0 ? labels.sslExpired : labels.sslExpiring(sslDays),
       });
     }
     // The expired one is said just above (bk_attention_reasons).
     const certState = m.details?.cert_state;
-    const certExpired = certState === 'expired' && typeof sslDays === 'number' && sslDays <= 0;
+    const certExpired = certState === 'expired' && typeof sslDays === 'number' && sslDays < 0;
     if (!certExpired && certificateProblem(certState, null, (_key, words) => words) !== null) {
       items.push({
         key: `cert-${m.id}`,
@@ -228,8 +230,10 @@ export function buildNeedsAttention(
     }
   }
 
-  // Outages first, then warnings, then information; within a severity, by name.
-  return items.sort((a, b) =>
-    a.severity === b.severity ? a.name.localeCompare(b.name) : SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]
-  );
+  // Outages first, then warnings, then information. Within a severity by name,
+  // and what went down with its server follows the servers.
+  const withServer = new Set(monitors.filter((m) => m.advice === 'out').map((m) => m.id));
+  const rank = (item: AttentionItem) =>
+    SEVERITY_RANK[item.severity] + (item.severity === 'down' && withServer.has(item.monitorId) ? 0.5 : 0);
+  return items.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }

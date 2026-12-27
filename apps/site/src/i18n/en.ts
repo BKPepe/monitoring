@@ -8,6 +8,7 @@
  * apps/worker). What is not built yet stands only under changelog.plan.
  */
 import { ANALYTICS_TOKEN } from '../lib/site-facts.js';
+import { UPGRADE_STEPS } from '../../../monitor/src/lib/upgrade-steps';
 
 // What the site may say about third parties depends on the visit counter.
 const COUNTER = ANALYTICS_TOKEN !== '';
@@ -83,7 +84,7 @@ export const en = {
           icon: 'headset',
           name: 'TeamSpeak, Minecraft, Discord',
           learn: 'Whether they are up and how many people are online.',
-          need: 'Just the address, for Discord the server ID',
+          need: 'The address, for TeamSpeak an open ServerQuery port too. For Discord the server ID and its widget turned on.',
         },
         {
           icon: 'heart',
@@ -184,7 +185,7 @@ export const en = {
           },
           {
             name: 'Services',
-            text: 'It finds what runs on the server and offers to watch it. With systemd it also says what has failed.',
+            text: 'It finds what runs on the server and offers to watch it. In an outage you see whether the whole server is down or only that service. With systemd it also says what has failed.',
           },
           {
             name: 'No open port',
@@ -205,7 +206,7 @@ export const en = {
           },
           {
             name: 'Privacy',
-            text: 'The MAC addresses of your devices never leave the router. Their names and IP addresses do so only when you turn on the list of devices.',
+            text: 'The router does not send the names, MAC addresses or IP addresses of the devices in your network. Only for WireGuard it sends the address a device connected from.',
           },
         ],
       },
@@ -336,14 +337,14 @@ export const en = {
       },
       cron: {
         title: 'Add the cron job',
-        text: 'The installer shows a line to run every minute, you add it in your hosting panel. After the first check it turns green and the server is running.',
+        text: 'The installer shows a command and an address. In your hosting panel set one of them to every minute, whichever your hosting takes. After the first check the installer turns green and the server is running.',
       },
       req: {
         title: 'What exactly the hosting must offer',
         items: [
           'PHP 8.2 or newer with the PDO MySQL, cURL, mbstring and OpenSSL extensions',
           'A MySQL or MariaDB database',
-          'A cron job every minute (Cron Jobs in cPanel is enough)',
+          'A cron job every minute that runs a command or calls an address',
           'Apache with `.htaccess` and `mod_rewrite`, as on most shared hosting',
           'One domain or subdomain whose root holds both `/status` and `/app`',
           'HTTPS on that domain, because passwords and agent keys go through it',
@@ -362,10 +363,11 @@ export const en = {
         keys: 'Add `CRON_KEY` to the same file, any long random text. While it is empty, anyone who knows the address of `cron.php` can start the checks. You create the first account at `/app/setup`.',
       },
       cronLine: {
-        title: 'The command for cron',
-        cpanel:
-          'In cPanel it goes into the Command field of Cron Jobs, with Once Per Minute chosen. `USER` is your account at the hosting:',
-        crontab: 'On your own server add it to the crontab, with the stars:',
+        title: 'The command or the address for cron',
+        panel:
+          'In your hosting panel enter this command and let it run every minute. `USER` is your account at the hosting:',
+        url: 'Some hosting companies do not run a command, they call an address instead. The installer shows all of it with the key, and later the app does under Settings → General:',
+        crontab: 'On your own server add the command to the crontab, with the stars:',
       },
       source: {
         title: 'Build it from the source',
@@ -381,13 +383,14 @@ export const en = {
       },
       update: {
         title: 'Update to a new version',
-        text: 'Back up the database, download the new ZIP and upload the folders `status/` and `app/` over the old ones. Your settings in `config.php` are not in the ZIP, so they stay. The server updates the database by itself the next time it runs.',
+        text: UPGRADE_STEPS.en,
+        news: 'The app itself tells the administrators about a new version and sends them one e-\u2060mail. The server asks GitHub about it once a day and GitHub learns only its address. You can switch it off in Settings.',
+        link: 'The project on GitHub',
       },
     },
     agents: {
       title: 'What it should watch',
-      intro:
-        'You add websites, domains and game servers in the app, by their address. A server or a router gets a small script.',
+      intro: 'You add websites, domains and game servers in the app. A server or a router gets a small script.',
     },
     licence: {
       title: 'Licence',
@@ -408,19 +411,23 @@ export const en = {
       lead: 'Nowhere from your server, except for this:',
       items: [
         'Alerts go to the channels you set.',
-        'The registry of a domain is asked when its registration ends. It gets only the name.',
+        'The registry of a domain is asked when its registration ends. It gets only the name. The list of registries comes from IANA.',
+        'GitHub is asked once a day whether a new version is out. It learns only the address of the server. You can switch it off in Settings.',
         'The server asks ip-api.com where it stands on the map, and ipapi.co about your probes. The two services learn those IP addresses.',
         'And what you turn on yourself: sign-in through GitHub, Google, Discord or GitLab, and the SolusVM panel.',
       ],
       router:
-        'The MAC addresses of your devices never leave the router. Their names and IP addresses do so only when you turn on the list of devices.',
+        'The router does not send the names, MAC addresses or IP addresses of the devices in your network. Only for WireGuard it sends the address a device connected from. From its log it sends the five newest error lines, and first hides the addresses and the device names it recognises. You turn that off in the app when you edit the router.',
       site: COUNTER
         ? 'This website loads one script from elsewhere, the visit counter of Cloudflare.'
         : 'This website loads nothing from third parties.',
     },
     faqTitle: 'Questions',
     faq: [
-      { q: 'Is it free?', a: 'Yes. The licence is MIT, there is no paid version and no account with us.' },
+      {
+        q: 'Is it free?',
+        a: 'Yes. You install it on your own hosting for free, the licence is MIT and you need no account with us.',
+      },
       {
         q: 'Do I have to open a port on the router or the server?',
         a: 'No. The script only sends reports to your server over HTTPS. Remote actions, when you turn them on, come in the answer to such a report.',
@@ -433,7 +440,10 @@ export const en = {
         q: 'Why do some values show a dash?',
         a: 'Nobody measured them. A sensor or a package is missing, the first measurement is still to come, or the data is old. A zero would be a measurement.',
       },
-      { q: 'Does it work on Turris OS?', a: 'Yes, the router script is developed on a Turris Omnia.' },
+      {
+        q: 'Does it work on Turris OS?',
+        a: 'Yes. It is verified on the Turris 1.1 and the Turris Omnia. The Turris MOX and the Turris Omnia NG run the same system, so it should work on them too, but nobody has tried it there yet.',
+      },
       {
         q: 'Is it any use without routers?',
         a: 'Yes. Websites, ports and backups need no script at all, and there is one for Linux, Windows and Docker.',

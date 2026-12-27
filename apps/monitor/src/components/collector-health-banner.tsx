@@ -26,15 +26,28 @@ interface Health {
  * read when it matters. Not silent when its own check fails: that is no
  * proof cron died, but quiet it read exactly like a collector that runs, so
  * it says the check failed, in amber, like the other health banners.
+ *
+ * Only an administrator may ask for the details. Everybody else hears that the
+ * collection stands (`stopped`, from the counts the shell polls), without them.
  */
 function isHealth(data: unknown): data is Health {
   return typeof data === 'object' && data !== null && typeof (data as Health).stale === 'boolean';
 }
 
-export function CollectorHealthBanner() {
+export function CollectorHealthBanner({ isAdmin, stopped }: { isAdmin: boolean; stopped: boolean }) {
   const { t, lang } = useLanguage();
-  const probe = useAdminProbe('/status/api.php?action=collection_health', true, isHealth, 60_000);
+  const probe = useAdminProbe('/status/api.php?action=collection_health', isAdmin, isHealth, 60_000);
 
+  if (!isAdmin) {
+    return stopped ? (
+      <AlertStrip
+        tone="down"
+        icon={<AlertOctagon />}
+        title={t('collector.heading', 'Sběr dat neběží')}
+        summary={t('collector.last_known', 'Stavy a hodnoty jsou jen poslední známé.')}
+      />
+    ) : null;
+  }
   if (!probe) return null;
   if (probe.state === 'failed') {
     return (

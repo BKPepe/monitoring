@@ -44,6 +44,8 @@ export interface WatchdogDeps {
   fetch: (input: string, init?: RequestInit) => Promise<Response>;
   /** null where the runtime has no Cache API (local development): nothing is kept between runs. */
   cache: WatchdogCache | null;
+  /** Waits before a server is asked again. A timer when left out, the tests do not wait. */
+  wait?: (ms: number) => Promise<void>;
 }
 
 export const WATCHDOG_DEFAULT_TARGET = 'https://bloodkings.eu/status/api.php?action=collection_health';
@@ -53,6 +55,8 @@ const WATCHDOG_ALERT_TTL_SECONDS = 3600;
 
 export interface WatchdogResult {
   healthy: boolean;
+  /** The server said how the collection is. false = no answer, an error, or something else. */
+  answered: boolean;
   /** Why it is wrong; null when it is fine. */
   reason: string | null;
   /** The server's response time measured from here - the second place of measurement. */
@@ -78,6 +82,7 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
     // either, not just the collection.
     return {
       healthy: false,
+      answered: false,
       reason: `Status server neodpovídá: ${err?.message ?? 'neznámá chyba'}`,
       latencyMs: null,
       lastRunAt: null,
@@ -91,6 +96,7 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
   if (!response.ok) {
     return {
       healthy: false,
+      answered: false,
       reason: `Status server vrátil HTTP ${response.status}`,
       latencyMs,
       lastRunAt: null,
@@ -105,6 +111,7 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
   } catch {
     return {
       healthy: false,
+      answered: false,
       reason: 'Odpověď status serveru nejde přečíst jako JSON',
       latencyMs,
       lastRunAt: null,
@@ -123,6 +130,7 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
   if (typeof payload?.stale !== 'boolean') {
     return {
       healthy: false,
+      answered: false,
       reason: 'Odpověď status serveru neobsahuje stav sběru (chybí pole stale)',
       latencyMs,
       lastRunAt,
@@ -140,6 +148,7 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
         : `poslední běh před ${Math.round(ageSecs / 60)} min (limit ${Math.round((payload?.maxAgeSecs ?? 0) / 60)} min)`;
     return {
       healthy: false,
+      answered: true,
       reason: `Sběr dat stojí - ${detail}`,
       latencyMs,
       lastRunAt,
@@ -148,7 +157,27 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
     };
   }
 
-  return { healthy: true, reason: null, latencyMs, lastRunAt, ageSecs, checkedAt };
+  return { healthy: true, answered: true, reason: null, latencyMs, lastRunAt, ageSecs, checkedAt };
+}
+
+/** How long to wait before a server that did not answer is asked again, in one tick. */
+export const WATCHDOG_RETRY_PAUSES_MS = [10_000, 20_000];
+
+/**
+ * The verdict a tick acts on. One lost answer is no outage: while a deploy
+ * replaces the files a request can end in an error and the next one is served.
+ * So a server that did not say how the collection is gets asked twice more.
+ * "The collection stands still" is an answer and needs no second question.
+ */
+async function confirmedWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResult> {
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let result = await runWatchdogCheck(deps);
+  for (const pause of WATCHDOG_RETRY_PAUSES_MS) {
+    if (result.answered) break;
+    await wait(pause);
+    result = await runWatchdogCheck(deps);
+  }
+  return result;
 }
 
 /** What one tick sends. */
@@ -162,6 +191,20 @@ export function watchdogAlertToSend(healthy: boolean, alreadyAlerted: boolean): 
   if (!healthy && !alreadyAlerted) return 'outage';
   if (healthy && alreadyAlerted) return 'recovery';
   return null;
+}
+
+/**
+ * What the alert says. A server that does not answer has its own heading and
+ * advice: nobody knows whether the collection runs, and a person sent to the
+ * cron job would look in the wrong place.
+ */
+export function watchdogAlertText(alert: WatchdogAlert, result: WatchdogResult): string {
+  if (alert === 'recovery') {
+    return '🟢 **Monitoring zase běží** - server odpovídá a cron se ozval v očekávaném intervalu.';
+  }
+  return result.answered
+    ? `🔴 **Monitoring nesbírá data**\n${result.reason}\n\nAplikace přitom dál zobrazuje poslední známé stavy, takže na první pohled vypadá v pořádku. Zkontrolujte na hostingu úlohu cronu.`
+    : `🔴 **Server monitoringu neodpovídá, jak má**\n${result.reason}\n\nHlídač se zeptal ${WATCHDOG_RETRY_PAUSES_MS.length + 1}× a ani jednou se nedozvěděl, jestli se data sbírají. Zkontrolujte, jestli běží hosting a jde otevřít web.`;
 }
 
 /**
@@ -391,16 +434,11 @@ export async function pingHealthcheck(deps: WatchdogDeps, signal: HealthcheckSig
 export async function watchdogTick(
   deps: WatchdogDeps
 ): Promise<WatchdogResult & { alertSent: boolean; externalPing: boolean | null }> {
-  const result = await runWatchdogCheck(deps);
+  const result = await confirmedWatchdogCheck(deps);
   const alert = watchdogAlertToSend(result.healthy, await wasAlreadyAlerted(deps.cache));
   let alertSent = false;
   if (alert !== null) {
-    const sent = await sendWatchdogAlert(
-      deps,
-      alert === 'outage'
-        ? `🔴 **Monitoring nesbírá data**\n${result.reason}\n\nAplikace přitom dál zobrazuje poslední známé stavy, takže na první pohled vypadá v pořádku. Zkontrolujte cron úlohu na cPanelu.`
-        : '🟢 **Sběr dat zase běží** - cron se ozval v očekávaném intervalu.'
-    );
+    const sent = await sendWatchdogAlert(deps, watchdogAlertText(alert, result));
     const memory = watchdogMemoryAfter(alert, sent.ok);
     if (memory !== null) {
       await rememberAlerted(deps.cache, memory);

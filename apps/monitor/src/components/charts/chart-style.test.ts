@@ -74,6 +74,14 @@ describe('a missing measurement stays missing', () => {
     expect(values.filter((v) => v !== null)).toEqual([0, 1, 2, 3, 4, 64, 65, 66]);
   });
 
+  // A point added to one share of a total would move the rest of it onto the
+  // other's values from another time. onOneTimeline() has marked the holes.
+  it('a stacked series is drawn with the points it was given', () => {
+    const points = [0, 1, 2, 3, 4, 64, 65, 66].map((i) => ({ t: at(i), v: i }));
+    const s = lineSeries(theme, { name: 'LTE', color: theme.series.cpu, points, stack: 'total' });
+    expect(s.data).toEqual(points.map((p) => [p.t, p.v]));
+  });
+
   it('smoothing is monotone, so a curve never overshoots the samples it joins', () => {
     const s = lineSeries(theme, { name: 'CPU', color: theme.series.cpu, points: [{ t: at(0), v: 1 }] });
     expect(s.smoothMonotone).toBe('x');

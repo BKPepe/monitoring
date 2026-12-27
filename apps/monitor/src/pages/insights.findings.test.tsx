@@ -142,6 +142,16 @@ describe('Zjištění: jeden seznam ze serveru, po zařízeních (W2-8)', () => 
     expect(screen.getByText('Ostatní zařízení bez nálezů (12)')).toBeTruthy();
   });
 
+  it('když sběr dat stojí, prázdný seznam neznamená, že je všechno v pořádku', async () => {
+    const none = { critical: 0, warning: 0, info: 0 };
+    stubApi({ ...FEED, findings: [], devices: [], total: 0, counts: none, collectionFresh: false });
+    renderPage();
+
+    expect(await screen.findByText('Sběr dat neběží, stav služeb nelze ověřit.')).toBeTruthy();
+    expect(screen.getAllByText('Stav služeb nelze ověřit')).toHaveLength(3);
+    expect(screen.queryByText(/Nic k řešení|nic takového teď není|bez nálezů/)).toBeNull();
+  });
+
   it('v angličtině jde jazyk do dotazu a nadpis je anglicky', async () => {
     // The language provider reads the stored choice once, when it mounts.
     vi.stubGlobal('localStorage', {

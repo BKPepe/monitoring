@@ -32,15 +32,29 @@ describe('statusCounts (W2-1)', () => {
 
 describe('verdictSentence (W2-1, V-18)', () => {
   it('jmenuje jen problémy, nejhorší první a se správným tvarem', () => {
-    expect(verdictSentence({ down: 1, warning: 2, up: 12 }, 'cs', t)).toBe('1 výpadek, 2 varování');
-    expect(verdictSentence({ down: 3 }, 'cs', t)).toBe('3 výpadky');
-    expect(verdictSentence({ down: 5, unknown_stale: 2, maintenance: 1 }, 'cs', t)).toBe(
+    expect(verdictSentence({ down: 1, warning: 2, up: 12 }, 'cs', t, 3)).toBe('1 výpadek, 2 varování');
+    expect(verdictSentence({ down: 3 }, 'cs', t, null)).toBe('3 výpadky');
+    expect(verdictSentence({ down: 5, unknown_stale: 2, maintenance: 1 }, 'cs', t, 0)).toBe(
       '5 výpadků, 2 agenti mlčí, 1 v údržbě'
     );
   });
 
   it('bez problému neslibuje víc, než ví - pozastavený a nový monitor nejsou „vše v provozu“', () => {
-    expect(verdictSentence({ up: 4, paused: 1, unknown_new: 1 }, 'cs', t)).toBe('Žádný výpadek ani varování');
+    expect(verdictSentence({ up: 4, paused: 1, unknown_new: 1 }, 'cs', t, 0)).toBe('Žádný výpadek ani varování');
+  });
+
+  // The main line was down behind the LTE backup and the bell said 1, while
+  // every monitor was up and the first screen denied any warning.
+  it('varování popře, jen když ho nemá ani zvonek, a co neví, to neříká', () => {
+    expect(verdictSentence({ up: 2 }, 'cs', t, 1)).toBe('Žádný výpadek. Upozornění k řešení: 1');
+    expect(verdictSentence({ up: 2 }, 'cs', t, null)).toBe('Žádný výpadek');
+  });
+
+  // With cron stopped the server's own verdict is unknown as well.
+  it('když neběží sběr dat, poslední známý problém řekne, ale „žádný výpadek“ ne', () => {
+    expect(verdictSentence({ up: 2 }, 'cs', t, 0, true)).toBe('Stav služeb nelze ověřit');
+    expect(verdictSentence({ up: 2 }, 'cs', t, null, true)).toBe('Stav služeb nelze ověřit');
+    expect(verdictSentence({ up: 2, down: 1 }, 'cs', t, 1, true)).toBe('1 výpadek');
   });
 
   it('ikona a barva věty patří nejhoršímu jmenovanému stavu', () => {

@@ -75,6 +75,24 @@ describe('FindingsList (C-12)', () => {
     expect(screen.getByRole('link', { name: 'Všechna upozornění (4) →' }).getAttribute('href')).toBe('/insights');
   });
 
+  it('nový klíč se zeptá znovu a starý seznam zůstane, dokud nepřijde nový', async () => {
+    serve(answer({ total: 1, findings: [finding('a', 1, 'insight')] }));
+    const at = (refreshKey: number) => (
+      <LanguageProvider>
+        <MemoryRouter>
+          <FindingsList density="top" refreshKey={refreshKey} />
+        </MemoryRouter>
+      </LanguageProvider>
+    );
+    const { rerender } = render(at(0));
+    await screen.findByText('Nález a');
+    serve(answer({ total: 1, findings: [finding('b', 1, 'insight')] }));
+    rerender(at(1));
+    expect(screen.getByText('Nález a')).toBeTruthy();
+    expect(await screen.findByText('Nález b')).toBeTruthy();
+    expect(screen.queryByText('Nález a')).toBeNull();
+  });
+
   it('„top“ bez nálezu nezabírá místo', async () => {
     serve(answer({}));
     const { container } = renderList(<FindingsList density="top" />);
@@ -87,6 +105,13 @@ describe('FindingsList (C-12)', () => {
     renderList(<FindingsList density="all" />);
     expect(await screen.findByText(/Zjištění se nepodařilo načíst/)).toBeTruthy();
     expect(screen.queryByText(/Nic k řešení/)).toBeNull();
+  });
+
+  it('když sběr dat stojí, neříká „nic k řešení“ ani kolik zařízení je bez nálezu', async () => {
+    serve(answer({ monitorsChecked: 5, collectionFresh: false }));
+    renderList(<FindingsList density="all" />);
+    expect(await screen.findByText('Sběr dat neběží, stav služeb nelze ověřit.')).toBeTruthy();
+    expect(screen.queryByText(/Nic k řešení|bez nálezů/)).toBeNull();
   });
 
   it('selhaný zdroj pojmenuje, i když seznam jinak přišel', async () => {
@@ -115,6 +140,32 @@ describe('FindingsList (C-12)', () => {
     renderList(<FindingsList density="device" monitorId={7} />);
     expect(await screen.findByText(/Seznam není úplný/)).toBeTruthy();
     expect(screen.queryByText(/Nic k řešení/)).toBeNull();
+  });
+
+  it('co stránka vynechá, protože to říká jinde, není „nic k řešení“', async () => {
+    serve(answer({ total: 1, findings: [finding('dole', 7, 'status', { severity: 'critical' })] }));
+    const { container } = renderList(<FindingsList density="device" monitorId={7} sources={['metric', 'insight']} />);
+    await waitFor(() => expect(container.textContent).toBe(''));
+    expect(vi.mocked(fetch)).toHaveBeenCalled();
+  });
+
+  it('i vedle vynechaného nálezu řekne, že seznam není úplný', async () => {
+    serve(
+      answer({
+        total: 1,
+        findings: [finding('dole', 7, 'status', { severity: 'critical' })],
+        sourceErrors: [{ source: 'insight', monitorId: 7, error: 'insights_unavailable' }],
+      })
+    );
+    renderList(<FindingsList density="device" monitorId={7} sources={['metric', 'insight']} />);
+    expect(await screen.findByText(/Seznam není úplný: trendy a odchylky/)).toBeTruthy();
+    expect(screen.queryByText(/Nic k řešení/)).toBeNull();
+  });
+
+  it('zařízení bez jediného nálezu řekne, že není co řešit', async () => {
+    serve(answer({}));
+    renderList(<FindingsList density="device" monitorId={7} sources={['metric', 'insight']} />);
+    expect(await screen.findByText('Nic k řešení - žádné zjištění.')).toBeTruthy();
   });
 
   it('„all“ seskupí podle zařízení, ztlumit jde jen doporučení routeru a zbytek zařízení shrne jednou větou', async () => {

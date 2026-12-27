@@ -34,7 +34,7 @@ if (count(get_included_files()) === 1) {
  * fails every request that is due to migrate on the redeclaration.
  */
 function bk_schema_migrations_version(): string {
-    return '20261227r202';
+    return '20261227r301';
 }
 
 /**
@@ -855,6 +855,10 @@ function bk_schema_migrations(): array {
         // What an administrator tells everybody on the status page. It ends by
         // itself at ends_at, so it is no incident (20261227r202).
         "CREATE TABLE IF NOT EXISTS `announcements` (`id` INT AUTO_INCREMENT PRIMARY KEY, `message` TEXT NOT NULL, `message_en` TEXT DEFAULT NULL, `kind` VARCHAR(10) NOT NULL DEFAULT 'info', `ends_at` DATETIME NOT NULL, `created_by` VARCHAR(64) DEFAULT NULL, `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, INDEX `idx_ends_at` (`ends_at`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        // A sign-in code passes once: the 30-second step of the last one that
+        // did (20261227r301). NULL = none yet.
+        "ALTER TABLE users ADD COLUMN totp_last_step INT UNSIGNED DEFAULT NULL",
 
         // A fresh install got monitor_logs.checked_at indexed twice and the
         // foreign key on monitors.asset_id twice (20261111r215): schema.sql

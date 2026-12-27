@@ -78,6 +78,32 @@ describe('diskVerdict', () => {
     expect(diskVerdict(withSmart({ state: 'stuck', passed: false })).tone).toBe('down');
   });
 
+  // Such a disk still says PASSED: a prefail attribute is at its threshold (bit 4),
+  // or the drive has gone read-only (NVMe). The server has it as failing.
+  it('keeps a disk down that failed by an attribute and then stopped answering', () => {
+    const attribute = { passed: true, exit_bits: 0x10 };
+    expect(diskVerdict(withSmart({ state: 'error', ...attribute })).key).toBe('storage.smart_failing');
+    expect(diskVerdict(withSmart({ state: 'stuck', ...attribute })).key).toBe('storage.smart_failing');
+    expect(diskVerdict(withSmart({ state: 'standby', passed: null, critical_warning: 0x08 })).key).toBe(
+      'storage.smart_failing'
+    );
+    // Records in the error log (bit 6) or a warm NVMe are no failure.
+    expect(diskVerdict(withSmart({ state: 'standby', exit_bits: 0x40, critical_warning: 0x02 })).key).toBe(
+      'storage.smart_standby'
+    );
+  });
+
+  // smartctl calls the test of an NVMe drive failed for every warning it has.
+  it('does not send a hot NVMe drive to be replaced', () => {
+    const nvme = (warning: number) =>
+      withSmart({ state: 'failing', passed: false, exit_bits: 0x08, critical_warning: warning, temperature_c: 72 });
+    expect(diskVerdict(nvme(0x02))).toEqual({ tone: 'warning', key: 'storage.smart_hot' });
+    expect(tempTone(nvme(0x02))).toBe('down');
+    for (const other of [0x01, 0x04, 0x08, 0x10, 0x20, 0x40]) {
+      expect(diskVerdict(nvme(0x02 | other)).key).toBe('storage.smart_failing');
+    }
+  });
+
   it('is muted, not green, for a disk without any SMART object or with a state it does not know', () => {
     expect(diskVerdict({ name: 'sdb' })).toEqual({ tone: 'muted', key: 'storage.not_measured' });
     expect(diskVerdict({ name: 'sdb', smart: null }).tone).toBe('muted');

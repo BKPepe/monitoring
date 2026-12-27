@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
   Plus,
@@ -31,6 +31,7 @@ import { apiBody, appApi } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { runningAnnouncements, type Announcement } from '@/lib/announcements';
+import { everyWhileVisible } from '@/lib/every-while-visible';
 import { updateStatusLabel, updateText, type IncidentUpdate, type ReadySentence } from '@/lib/incident-updates';
 import { formatDuration } from '@/lib/metric-format';
 import { LoadingState, ErrorState, EmptyState } from '@/components/ui/states';
@@ -50,6 +51,9 @@ export function IncidentsPage() {
   // user sees the incidents of their own monitors and changes nothing.
   const isAdmin = session?.user?.role === 'admin';
   const [targetMonitors, setTargetMonitors] = useState<any[]>([]);
+  // Whether that list is an answer about now. A failed one read as "no state
+  // unknown", and the green sentence stood under it.
+  const [monitorsState, setMonitorsState] = useState<'loading' | 'ok' | 'stopped' | 'failed'>('loading');
   const [showNewIncidentModal, setShowNewIncidentModal] = useState(false);
   const [incidentTitle, setIncidentTitle] = useState('');
   const [incidentWords, setIncidentWords] = useState<IncidentWords>(NO_WORDS);
@@ -110,11 +114,15 @@ export function IncidentsPage() {
   const [regionsCachedAt, setRegionsCachedAt] = useState<string | null>(null);
   const [regionsError, setRegionsError] = useState(false);
   const [regionsAttempt, setRegionsAttempt] = useState(0);
-  // "Now" for the "N min ago" labels, taken when the answer arrives: reading
-  // the clock during render is impure.
-  const [regionsAt, setRegionsAt] = useState(0);
+  // The whole page is read again together, by the header's button and by the clock.
+  const [tick, setTick] = useState(0);
+  const refresh = useCallback(() => setTick((n) => n + 1), []);
 
+  // The last question wins: an answer asked for before an action, and slower
+  // than the one after it, put the incident back as it was.
+  const asked = useRef(0);
   const loadIncidents = () => {
+    const mine = ++asked.current;
     fetch('/status/api.php?action=incidents', { credentials: 'include' })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((data) => {
@@ -128,6 +136,7 @@ export function IncidentsPage() {
         ) {
           throw new Error(typeof data?.error === 'string' && data.error ? data.error : 'invalid response');
         }
+        if (mine !== asked.current) return;
         setDbIncidents(data.incidents);
         setManualIncidents(data.manualIncidents);
         setSentences(Array.isArray(data.sentences) ? data.sentences : []);
@@ -135,7 +144,7 @@ export function IncidentsPage() {
         setIncidentsError(null);
       })
       .catch((e: unknown) => {
-        setIncidentsError(e instanceof Error ? e.message : String(e));
+        if (mine === asked.current) setIncidentsError(e instanceof Error ? e.message : String(e));
       });
   };
 
@@ -144,24 +153,29 @@ export function IncidentsPage() {
 
     loadIncidents();
 
-    // The monitors feed only the "affected service" picker of the new-incident form.
+    // The monitors fill the "affected service" picker of the new-incident form
+    // and decide whether the page may say that all is well.
     appApi
-      .getMonitors()
-      .then((rows) => {
-        if (!active || !Array.isArray(rows)) return;
+      .getMonitorList()
+      .then(({ monitors: rows, collectionStopped }) => {
+        if (!active) return;
+        if (!Array.isArray(rows)) throw new Error('invalid response');
         setTargetMonitors(
           rows.filter((m: any) => {
             const type = (m.type || '').toLowerCase();
             return type !== 'node' && type !== 'probe';
           })
         );
+        setMonitorsState(collectionStopped ? 'stopped' : 'ok');
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setMonitorsState('failed');
+      });
 
     return () => {
       active = false;
     };
-  }, []);
+  }, [tick]);
 
   useEffect(() => {
     let active = true;
@@ -169,30 +183,28 @@ export function IncidentsPage() {
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((data) => {
         if (!active) return;
-        if (!data || !Array.isArray(data.regions)) {
-          setRegionsError(true);
-          return;
-        }
+        if (!data || !Array.isArray(data.regions)) throw new Error('invalid response');
         setRegions(data.regions);
         setRegionsError(false);
         setRegionsCachedAt(typeof data.cachedAt === 'string' ? data.cachedAt : null);
-        setRegionsAt(Date.now());
       })
       .catch(() => {
-        if (active) setRegionsError(true);
+        // Not the old list either: it would go on saying which places measure.
+        if (!active) return;
+        setRegions(null);
+        setRegionsError(true);
       });
     return () => {
       active = false;
     };
-  }, [regionsAttempt]);
+  }, [regionsAttempt, tick]);
 
-  // The header's refresh reloads both lists in place.
-  usePageChrome({
-    onRefresh: () => {
-      loadIncidents();
-      setRegionsAttempt((n) => n + 1);
-    },
-  });
+  usePageChrome({ onRefresh: refresh });
+  // The menu counts outages every minute, and the page beside it kept its
+  // all-clear from when it was opened. An outage that ends takes its card away,
+  // so while somebody writes a message on one the page waits for them.
+  const writing = words.text !== '' || words.sentence !== null;
+  useEffect(() => (writing ? undefined : everyWhileVisible(refresh, 60_000)), [writing, refresh]);
 
   // A resolved incident does not belong under "Ongoing outages".
   //
@@ -223,6 +235,43 @@ export function IncidentsPage() {
   // No outage is not "all OK" while some monitors' state is unknown - a
   // router's service the agent stopped reporting hangs in 'unknown'.
   const unknownCount = targetMonitors.filter((m) => m.status === 'unknown').length;
+  // What stands there when nothing is broken. Green only when the monitors
+  // answered too, cron runs and every state is known.
+  const calm =
+    monitorsState === 'failed'
+      ? {
+          up: false,
+          pill: t('dashboard.kpi_unknown', 'Stav nelze zjistit'),
+          text: t(
+            'incidents.monitors_failed',
+            'Žádný výpadek ani otevřený incident. Seznam monitorů se ale nepodařilo načíst, takže jejich stav není známý.'
+          ),
+        }
+      : monitorsState === 'stopped'
+        ? {
+            up: false,
+            pill: t('public.unverified', 'Stav služeb nelze ověřit'),
+            text: t('collector.unverified', 'Sběr dat neběží, stav služeb nelze ověřit.'),
+          }
+        : unknownCount > 0
+          ? {
+              up: false,
+              pill: t('incidents.some_unknown', { n: unknownCount }, `Stav neznámý: ${unknownCount}`),
+              text: t(
+                'incidents.no_outage_some_unknown',
+                { n: unknownCount },
+                `Žádný výpadek ani otevřený incident. Stav některých monitorů ale není známý: ${unknownCount}.`
+              ),
+            }
+          : {
+              up: true,
+              pill: t('status.healthy', 'Všechny služby OK'),
+              text: t(
+                'incidents.all_ok',
+                'Všechny sledované cílové monitory a servery (weby, Minecraft, TeamSpeak, routery) běží v pořádku bez výpadků.'
+              ),
+            };
+  const calmKnown = !incidentsError && monitorsState !== 'loading';
   const activeBadge = {
     one: t('incidents.active_badge_one', { count: ongoingCount }, `${ongoingCount} probíhající`),
     few: t('incidents.active_badge_few', { count: ongoingCount }, `${ongoingCount} probíhající`),
@@ -433,6 +482,10 @@ export function IncidentsPage() {
   };
 
   const announced = runningAnnouncements(announcements, now);
+  // An incident that closes meanwhile moves the list. The open row stays, a
+  // postmortem may be half written in it.
+  const shownHistory = resolvedIncidents.filter((inc, i) => i < historyLimit || inc.id === expandedId);
+  const olderCount = resolvedIncidents.length - shownHistory.length;
 
   const takeOver = (id: number) => (
     <Button
@@ -633,45 +686,26 @@ export function IncidentsPage() {
                   {activeBadge}
                 </Pill>
               ) : (
-                !incidentsError &&
-                (unknownCount > 0 ? (
-                  <Pill tone="neutral" dot>
-                    {t('incidents.some_unknown', { n: unknownCount }, `Stav neznámý: ${unknownCount}`)}
+                calmKnown && (
+                  <Pill tone={calm.up ? 'up' : 'neutral'} dot>
+                    {calm.pill}
                   </Pill>
-                ) : (
-                  <Pill tone="up" dot>
-                    {t('status.healthy', 'Všechny služby OK')}
-                  </Pill>
-                ))
+                )
               )}
             </div>
 
             {ongoingCount === 0 ? (
-              // The all-clear comes only from a fresh, successful answer, and
-              // not while some states are unknown.
-              !incidentsError &&
-              (unknownCount > 0 ? (
-                <div className="bg-card flex items-center gap-3 rounded-lg border-l-2 border-l-border px-3 py-3">
-                  <IconTile icon={HelpCircle} tone="neutral" />
-                  <p className="text-sm">
-                    {t(
-                      'incidents.no_outage_some_unknown',
-                      { n: unknownCount },
-                      `Žádný výpadek ani otevřený incident. Stav některých monitorů ale není známý: ${unknownCount}.`
-                    )}
-                  </p>
+              calmKnown && (
+                <div
+                  className={cn(
+                    'bg-card flex items-center gap-3 rounded-lg border-l-2 px-3 py-3',
+                    calm.up ? 'border-l-up' : 'border-l-border'
+                  )}
+                >
+                  <IconTile icon={calm.up ? CheckCircle2 : HelpCircle} tone={calm.up ? 'up' : 'neutral'} />
+                  <p className="text-sm">{calm.text}</p>
                 </div>
-              ) : (
-                <div className="bg-card flex items-center gap-3 rounded-lg border-l-2 border-l-up px-3 py-3">
-                  <IconTile icon={CheckCircle2} tone="up" />
-                  <p className="text-sm">
-                    {t(
-                      'incidents.all_ok',
-                      'Všechny sledované cílové monitory a servery (weby, Minecraft, TeamSpeak, routery) běží v pořádku bez výpadků.'
-                    )}
-                  </p>
-                </div>
-              ))
+              )
             ) : (
               <ul>
                 {liveOutages.map((inc, i) => {
@@ -872,7 +906,7 @@ export function IncidentsPage() {
               </div>
 
               <ul>
-                {resolvedIncidents.slice(0, historyLimit).map((inc, i, shown) => {
+                {shownHistory.map((inc, i, shown) => {
                   const stillDown = inc.monitorId != null && downMonitorIds.has(inc.monitorId);
                   const expanded = expandedId === inc.id;
                   return (
@@ -937,13 +971,9 @@ export function IncidentsPage() {
                 })}
               </ul>
 
-              {resolvedIncidents.length > historyLimit && (
+              {olderCount > 0 && (
                 <Button variant="ghost" size="sm" onClick={() => setHistoryLimit((n) => n + 10)}>
-                  {t(
-                    'incidents.history_more',
-                    { count: resolvedIncidents.length - historyLimit },
-                    `Zobrazit dalších ${resolvedIncidents.length - historyLimit}`
-                  )}
+                  {t('incidents.history_more', { count: olderCount }, `Zobrazit dalších ${olderCount}`)}
                 </Button>
               )}
             </section>
@@ -988,7 +1018,7 @@ export function IncidentsPage() {
         ) : (
           <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {regions.map((r) => {
-              const fresh = locationFreshness(r, regionsCachedAt, regionsAt);
+              const fresh = locationFreshness(r, regionsCachedAt, now);
               return (
                 <li key={r.location ?? '—'} className="bg-inset space-y-2 rounded-lg border border-border p-3.5">
                   <div className="flex items-start justify-between gap-2">

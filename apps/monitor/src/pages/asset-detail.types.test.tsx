@@ -66,7 +66,9 @@ const parent = {
   },
 };
 
-const service = { ...base, name: 'mariadb', type: 'agent_service', target: 'mariadbd' };
+/** What the API says of a service on that server. */
+const onParent = { server: { id: 4, name: 'vps-prague-01', type: 'vps', state: 'up', since: null, heardAt: null } };
+const service = { ...base, ...onParent, name: 'mariadb', type: 'agent_service', target: 'mariadbd' };
 const web = { ...base, id: 9, name: 'E-shop', type: 'web', target: 'https://shop.example.test', responseMs: 316 };
 const heartbeat = { ...base, id: 9, name: 'Noční záloha DB', type: 'heartbeat', target: 'backup-nightly' };
 
@@ -131,6 +133,18 @@ describe('asset detail per monitor type', () => {
       vi.fn((input: RequestInfo | URL) => Promise.resolve(api(String(input), monitors)))
     );
 
+  it.each([
+    ['up', '12 / 32 uživatelů'],
+    ['down', '—'],
+    ['maintenance', '—'],
+  ])('TeamSpeak ve stavu %s: počet lidí jen dokud server odpovídá', async (status, expected) => {
+    const teamspeak = { ...base, name: 'TeamSpeak', type: 'teamspeak', target: 'ts.example.test', status };
+    stubFetch([{ ...teamspeak, details: { clients_online: 12, clients_max: 32 } }]);
+    renderDetail();
+    const label = await screen.findByText('Připojení klienti TS3');
+    expect(label.closest('[data-slot="stat-block"]')?.textContent).toContain(expected);
+  });
+
   it('leaves out the tiles an agent_service can never fill', async () => {
     stubFetch([service, parent]);
     renderDetail();
@@ -161,6 +175,39 @@ describe('asset detail per monitor type', () => {
     expect(link.getAttribute('href')).toBe('/infrastructure/4');
   });
 
+  it('shows the processes of the agent on the machine of a game server, with the time of its report', async () => {
+    // The hosting checked the server a minute ago, the agent has been silent
+    // for two days: "a minute ago" stood over its processes.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 8, 23, 12, 0));
+    const ago = (mins: number) => new Date(Date.now() - mins * 60_000).toISOString();
+    const voice = {
+      ...parent,
+      id: 9,
+      name: 'Hlasový server',
+      type: 'teamspeak',
+      lastCheck: ago(1),
+      agentLastSeen: Math.floor(Date.parse(ago(2 * 1440)) / 1000),
+    };
+    stubFetch([voice]);
+    renderDetail();
+    expect((await screen.findByText(/^Data z posledního hlášení/)).textContent).toContain('Před 2 dny');
+    expect((await screen.findAllByText('mariadbd')).length).toBeGreaterThan(0);
+    cleanup();
+    stubFetch([{ ...voice, agentLastSeen: null, details: {} }]);
+    renderDetail();
+    expect((await screen.findByText(/^Data z posledního hlášení/)).textContent).toContain('Před 1 min');
+    expect(screen.queryByText('Nejvytíženější procesy')).toBeNull();
+  });
+
+  it('finds the parent of a watched process among the monitors of a game server', async () => {
+    const voice = { ...parent, type: 'teamspeak', agentLastSeen: 1_790_000_000 };
+    stubFetch([service, { ...web, id: 3 }, voice]);
+    renderDetail();
+    expect((await screen.findByText('Otevřít vps-prague-01')).getAttribute('href')).toBe('/infrastructure/4');
+    expect(screen.getByText('18,4 %')).toBeTruthy();
+  });
+
   it('says the type keeps no history instead of announcing an empty database', async () => {
     stubFetch([service, parent]);
     renderDetail();
@@ -171,11 +218,13 @@ describe('asset detail per monitor type', () => {
   });
 
   it.each([
-    ['ok', 'Platný (vyprší za 60 dní)', 'text-up'],
-    ['name', 'Je vystavený na jiné jméno (www.shop.example.test)', 'text-warning'],
-    ['off', 'Neověřuje se', 'text-foreground'],
-  ])('a website whose certificate is "%s" reads „%s“', async (state, words, colour) => {
-    const details = { ssl_days_remaining: 60, cert_state: state, cert_host: 'www.shop.example.test' };
+    ['ok', 60, 'Platný (vyprší za 60 dní)', 'text-up'],
+    ['name', 60, 'Je vystavený na jiné jméno (www.shop.example.test)', 'text-warning'],
+    ['off', 60, 'Neověřuje se', 'text-foreground'],
+    ['ok', 0, 'Vyprší do 24 hodin', 'text-warning'],
+    ['expired', -1, 'SSL certifikát vypršel!', 'text-down'],
+  ])('a website whose certificate is "%s" with %i days left reads „%s“', async (state, days, words, colour) => {
+    const details = { ssl_days_remaining: days, cert_state: state, cert_host: 'www.shop.example.test' };
     stubFetch([{ ...web, details }]);
     renderDetail();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: /Služby/ }));

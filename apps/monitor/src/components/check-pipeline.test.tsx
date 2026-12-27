@@ -22,6 +22,26 @@ function renderStages(tls: Record<string, unknown>) {
   );
 }
 
+it('čas kontroly je v pásmu návštěvníka, ne se serverovým posunem', async () => {
+  const at = new Date(2026, 11, 27, 9, 12, 3);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ stages: { tcp: { ok: true, time_ms: 9 } }, checkedAt: at.toISOString() }),
+      } as Response)
+    )
+  );
+  render(
+    <LanguageProvider>
+      <CheckPipeline monitorId={4} />
+    </LanguageProvider>
+  );
+  expect(await screen.findByText('2026-12-27 09:12')).toBeTruthy();
+});
+
 describe('Rozpad kontroly: certifikát', () => {
   it('u TLS řekne, co je na certifikátu špatně a na kterém serveru', async () => {
     renderStages({ state: 'name', host: 'www.example.cz' });

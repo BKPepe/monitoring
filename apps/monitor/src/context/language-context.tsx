@@ -120,6 +120,10 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'SMART hlásí selhání – zálohujte a vyměňte disk',
     en: 'SMART reports a failure – back up and replace the disk',
   },
+  'storage.smart_hot': {
+    cs: 'Disk hlásí teplotu mimo své meze. Jiné varování nemá.',
+    en: 'The disk reports a temperature outside its limits. It has no other warning.',
+  },
   'storage.smart_standby': {
     cs: 'Disk spí – SMART se nečetl, aby se neroztočil. Hodnoty jsou z měření {ago}.',
     en: 'Disk asleep – SMART was not read so it stays asleep. Values are from a reading {ago}.',
@@ -271,10 +275,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'rec.was_muted': { cs: 'Bylo ztlumené, ale závažnost vzrostla.', en: 'It was muted, but its severity rose.' },
   'rec.mute_failed': { cs: 'Ztlumení se nepodařilo uložit.', en: 'The mute could not be saved.' },
   'rec.all': { cs: 'Všechna doporučení', en: 'All recommendations' },
-  'rec.none': {
-    cs: 'Žádné doporučení – vše, co se měří, je v pořádku.',
-    en: 'No recommendations – everything measured looks fine.',
-  },
+  'rec.none': { cs: 'Teď není co doporučit.', en: 'Nothing to recommend right now.' },
   'rec.few_days': {
     cs: 'Týdenní doporučení potřebují aspoň 4 dny měření – zatím jsou {days}.',
     en: 'Weekly recommendations need at least 4 days of measurements – {days} so far.',
@@ -637,9 +638,17 @@ const translations: Record<string, { cs: string; en: string }> = {
   'metric.hist_aria': { cs: 'Histogram naměřených hodnot', en: 'Histogram of measured values' },
   // Correlations between the metrics of one device.
   'corr.title': { cs: 'Co se hýbalo spolu s touto metrikou', en: 'What moved together with this metric' },
+  'corr.from_period': {
+    cs: 'Spočítáno z {samples} měření, která agent poslal za zvolené období.',
+    en: 'Computed from {samples} measurements the agent sent over the selected period.',
+  },
+  'corr.from_days': {
+    cs: 'Spočítáno z {samples} měření, která agent poslal za posledních {days} dní. Starší se ukládají jen jako denní průměry, a ty se porovnat nedají.',
+    en: 'Computed from {samples} measurements the agent sent over the last {days} days. Older ones are kept only as daily averages, and those cannot be compared.',
+  },
   'corr.note': {
-    cs: 'Spočítáno z {samples} měření, která agent poslal za zvolené období. Číslo je míra souběhu od -1 do +1: kladné znamená, že metriky rostly společně, záporné, že šly proti sobě. Souběh ale neříká nic o příčině - obojí může mít společného původce, nebo jít o náhodu.',
-    en: 'Computed from {samples} measurements the agent sent over the selected period. The number rates how closely the two moved, from -1 to +1: positive means they rose together, negative that they went opposite ways. Moving together says nothing about cause - both may share a third cause, or it may be coincidence.',
+    cs: 'Číslo je míra souběhu od -1 do +1: kladné znamená, že metriky rostly společně, záporné, že šly proti sobě. Souběh ale neříká nic o příčině - obojí může mít společného původce, nebo jít o náhodu.',
+    en: 'The number rates how closely the two moved, from -1 to +1: positive means they rose together, negative that they went opposite ways. Moving together says nothing about cause - both may share a third cause, or it may be coincidence.',
   },
   'corr.truncated': {
     cs: 'Zobrazeno {shown} nejsilnějších z {total} porovnávaných metrik.',
@@ -649,13 +658,17 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Za zvolené období nejsou od agenta žádná měření, ze kterých by šlo počítat.',
     en: 'The agent sent no measurements for the selected period, so there is nothing to compute from.',
   },
+  'corr.no_samples_days': {
+    cs: 'Za posledních {days} dní tu nejsou žádná měření, ze kterých by šlo počítat. Starší se ukládají jen jako denní průměry.',
+    en: 'There are no measurements from the last {days} days to compute from. Older ones are kept only as daily averages.',
+  },
   'corr.no_others': {
     cs: 'Toto zařízení nehlásí žádnou další metriku, se kterou by šlo porovnávat.',
     en: 'This device reports no other metric to compare against.',
   },
   'corr.reason_constant': {
-    cs: 'hodnota se za celé období nezměnila, vztah nelze spočítat',
-    en: 'the value never changed over the period, so no relationship can be computed',
+    cs: 'hodnota se za tu dobu nezměnila, vztah nelze spočítat',
+    en: 'the value did not change in that time, so no relationship can be computed',
   },
   'corr.reason_few': {
     cs: 'měření se překrývají jen v {pairs} bodech, na výpočet je to málo',
@@ -895,7 +908,10 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Account settings are available to signed-in users only.',
   },
   'profile.saved': { cs: 'Profil uložen.', en: 'Profile saved.' },
-  'profile.saved_password': { cs: 'Profil uložen, heslo změněno.', en: 'Profile saved, password changed.' },
+  'profile.saved_password': {
+    cs: 'Heslo je změněné. Ostatní přihlášení tohoto účtu tím skončila.',
+    en: 'The password is changed. Every other sign-in of this account has ended.',
+  },
   'profile.save_failed': { cs: 'Uložení se nezdařilo.', en: 'Saving failed.' },
   'profile.contact_title': { cs: 'Kontaktní údaje a notifikace', en: 'Contact details and notifications' },
   'profile.username_label': { cs: 'Uživatelské jméno', en: 'Username' },
@@ -1119,6 +1135,10 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'No active alerts — all monitored services are online.',
   },
   'incidents.some_unknown': { cs: 'Stav neznámý: {n}', en: 'State unknown: {n}' },
+  'incidents.monitors_failed': {
+    cs: 'Žádný výpadek ani otevřený incident. Seznam monitorů se ale nepodařilo načíst, takže jejich stav není známý.',
+    en: 'No outage and no open incident. The list of monitors did not load though, so their state is unknown.',
+  },
   'incidents.reason_unknown': { cs: 'Důvod se nezaznamenal.', en: 'No reason was recorded.' },
   'incidents.no_outage_some_unknown': {
     cs: 'Žádný výpadek ani otevřený incident. Stav některých monitorů ale není známý: {n}.',
@@ -1170,6 +1190,10 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'infra.add_agent': { cs: 'Přidat nový monitor', en: 'Add New Monitor' },
   'infra.load_error': { cs: 'Seznam zařízení se nepodařilo načíst.', en: 'Failed to load the device list.' },
+  'infra.settings_not_read': {
+    cs: 'Server teď neposlal nastavení tohoto monitoru, takže ho nejde upravit. Zkuste to za chvíli znovu.',
+    en: 'The server did not send the settings of this monitor, so it cannot be edited now. Try again in a moment.',
+  },
   'infra.admin_required': {
     cs: 'Pro přidávání a úpravu monitorů musíte mít roli administrátora.',
     en: 'You must have the administrator role to add or edit monitors.',
@@ -1177,6 +1201,10 @@ const translations: Record<string, { cs: string; en: string }> = {
   'infra.name_target_required': {
     cs: 'Zadejte název a cílovou adresu monitoru.',
     en: 'Enter the monitor name and target address.',
+  },
+  'infra.name_process_required': {
+    cs: 'Zadejte název monitoru a název procesu, nebo port služby.',
+    en: 'Enter the monitor name and the name of the process, or the port of the service.',
   },
   'infra.save_failed_http': { cs: 'Uložení selhalo (HTTP {status}).', en: 'Save failed (HTTP {status}).' },
   'infra.save_failed_network': {
@@ -1240,6 +1268,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'hb.state_up': { cs: 'Hlásí se včas', en: 'Reporting on time' },
   'hb.state_down': { cs: 'Neozvala se', en: 'Missed its deadline' },
   'hb.state_unknown': { cs: 'Zatím bez signálu', en: 'No signal yet' },
+  'hb.state_waiting': { cs: 'Čeká na další hlášení', en: 'Waiting for the next report' },
   'hb.url_label': { cs: 'Adresa, na kterou se úloha hlásí', en: 'URL the job reports to' },
   'hb.cron_label': {
     cs: 'Na konec úlohy (cron, skript zálohy)',
@@ -1275,6 +1304,11 @@ const translations: Record<string, { cs: string; en: string }> = {
   'infra.new_category_placeholder': { cs: 'Zadejte název nové kategorie...', en: 'Enter the new category name...' },
   'infra.target_label': { cs: 'Cíl (URL / Hostname / IP / Guild ID)', en: 'Target (URL / Hostname / IP / Guild ID)' },
   'infra.port_label': { cs: 'Port', en: 'Port' },
+  'infra.process_label': { cs: 'Název procesu', en: 'Process name' },
+  'infra.process_hint': {
+    cs: 'Agent na zařízení hledá běžící proces nebo otevřený port. Stačí vyplnit jedno z toho.',
+    en: 'The agent on the device looks for the running process or the open port. One of the two is enough.',
+  },
   'infra.metric_response_breakdown': {
     cs: 'Rozpad doby odezvy (DNS lookup, Connect, TLS handshake, TTFB)',
     en: 'Latency breakdown (DNS lookup, Connect, TLS handshake, TTFB)',
@@ -1525,8 +1559,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Users can switch the server on at most three times in 24 hours. The next command can be sent on {time}, an administrator can do it sooner.',
   },
   'power.answers': {
-    cs: 'Ze serveru se před chvílí ještě něco ozvalo. Jestli se opravdu vypnul, bude tu do tří minut tlačítko.',
-    en: 'Something on the server was still heard a moment ago. If it has really gone off, there will be a button here within three minutes.',
+    cs: 'Ze serveru se před chvílí ještě něco ozvalo. Jestli se opravdu vypnul, bude tu do sedmi minut tlačítko.',
+    en: 'Something on the server was still heard a moment ago. If it has really gone off, there will be a button here within seven minutes.',
   },
   'power.back': {
     cs: 'Server se po zapnutí ozval, některá služba na něm ale ještě neběží.',
@@ -1553,6 +1587,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'restart.reloading': { cs: 'běží, načítá si nastavení', en: 'running, reloading its settings' },
   'restart.activating': { cs: 'právě startuje', en: 'starting right now' },
   'restart.deactivating': { cs: 'právě se zastavuje', en: 'stopping right now' },
+  'restart.exited': { cs: 'systemd u ní nevidí žádný běžící proces', en: 'systemd sees no running process of it' },
   'restart.inactive': { cs: 'neběží', en: 'not running' },
   'restart.crashed': { cs: 'spadla', en: 'crashed' },
   'restart.masked': { cs: 'je na serveru zakázaná, nejde spustit', en: 'masked on the server, cannot be started' },
@@ -1580,7 +1615,12 @@ const translations: Record<string, { cs: string; en: string }> = {
   'restart.last': { cs: 'Poslední restarty', en: 'Last restarts' },
   'restart.by_itself': { cs: 'monitoring', en: 'the monitoring' },
   'restart.by_admin': { cs: 'správce', en: 'an administrator' },
-  'restart.title': { cs: 'Služby na serveru', en: 'Services on the server' },
+  'restart.title': { cs: 'Restart služeb', en: 'Restarting services' },
+  'restart.not_allowed': {
+    cs: 'Na linuxovém serveru ji umí restartovat i monitoring, když mu to server povolí.',
+    en: 'On a Linux server the monitoring can restart it too, once the server allows it.',
+  },
+  'restart.how_to_allow': { cs: 'Jak to povolit', en: 'How to allow it' },
   'restart.intro': {
     cs: 'Na linuxovém serveru umí monitoring restartovat služby, které mu server sám povolí.',
     en: 'On a Linux server the monitoring can restart the services that the server itself allows.',
@@ -1642,7 +1682,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'infra.search_placeholder': { cs: 'Hledat podle názvu nebo adresy…', en: 'Search by name or address…' },
   'infra.loading_devices': { cs: 'Načítám zařízení…', en: 'Loading devices…' },
   // Filtering by status, arrived at from the health ring on the dashboard.
-  'infra.filtered_count': { cs: '{count} zařízení', en: '{count} devices' },
+  'infra.filtered_count': { cs: 'Monitorů: {count}', en: 'Monitors: {count}' },
   'infra.clear_filter': { cs: 'Zrušit filtr', en: 'Clear filter' },
   'infra.active_since': { cs: 'Aktivní', en: 'Active' },
   'infra.os': { cs: 'Operační systém', en: 'Operating System' },
@@ -1659,6 +1699,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'A device with ID {id} was not found in the monitoring database.',
   },
   'asset.event_outage': { cs: 'Výpadek služby', en: 'Service Outage' },
+  'asset.event_server_outage': { cs: 'Má výpadek {name}', en: '{name} is down' },
+  'asset.event_its_server_outage': { cs: 'Má výpadek server, na kterém běží', en: 'The server it runs on is down' },
   'asset.event_degraded': { cs: 'Zhoršená odezva', en: 'Degraded Response' },
   'asset.event_probe_down': { cs: 'Selhala kontrola vzdálené sondy', en: 'Remote probe check failed' },
   'asset.event_ok': { cs: 'Kontrola proběhla v pořádku', en: 'Check completed successfully' },
@@ -1774,6 +1816,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Last known data, from {when} at the latest.',
   },
   'last_known.plain': { cs: 'Poslední známé údaje, teď se neměří.', en: 'Last known data, not being measured now.' },
+  'last_known.value': { cs: 'Naposledy: {value}', en: 'Last known: {value}' },
+  'last_known.report': { cs: 'Z posledního hlášení, není to živý stav', en: 'From the last report, this is not live' },
   'discord.subtitle_stale': { cs: 'Stav ze serverového widgetu.', en: 'State from the server widget.' },
   'ts3.load_failed': { cs: 'Detail serveru se nepodařilo načíst.', en: 'The server detail could not be loaded.' },
   'metric.no_fresh_value': { cs: 'bez čerstvého měření', en: 'no recent measurement' },
@@ -1808,6 +1852,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'asset.process': { cs: 'Proces', en: 'Process' },
   'asset.detected_services': { cs: 'Nalezené služby a porty', en: 'Discovered Services / Ports' },
+  'asset.same_device': { cs: 'Na stejném zařízení', en: 'On the same device' },
   'asset.no_related_services': { cs: 'Žádné navázané podslužby.', en: 'No related sub-services.' },
   'asset.charts_load_error': { cs: 'Grafy se nepodařilo načíst', en: 'Failed to load charts' },
   'asset.load_failed': {
@@ -2148,6 +2193,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'reports.no_outage': { cs: 'Bez výpadku', en: 'No outage' },
   'reports.mttr_ongoing': { cs: 'Výpadek probíhá', en: 'Outage ongoing' },
   'websites.cpanel_empty': { cs: 'Bez hodnot', en: 'No figures' },
+  'websites.cpanel_last_known': { cs: 'Poslední známé hodnoty', en: 'Last known figures' },
   'websites.cpanel_server_wide': { cs: 'Část hodnot za celý server', en: 'Some figures are server-wide' },
   'reports.not_measured_period': {
     cs: 'Za posledních {days} dní nic neměřilo.',
@@ -2363,16 +2409,22 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Agent se má aktualizovat sám. Když tu stará verze zůstane do druhého dne, stáhněte novou ručně.',
     en: 'The agent should update itself. If the old version is still here the next day, download the new one by hand.',
   },
+  'api_agents.outdated_failed': {
+    cs: 'Agent se zkusil aktualizovat sám, ale nepovedlo se to.',
+    en: 'The agent tried to update itself and could not.',
+  },
+  'api_agents.outdated_failed_why': { cs: 'Důvod je na stránce zařízení', en: "The device's page says why" },
   'api_agents.outdated_download': {
     cs: 'Novou verzi stáhněte ručně.',
     en: 'Download the new version by hand.',
   },
   'api_agents.privacy_title': { cs: 'Soukromí a žádná telemetrie', en: 'Privacy and no telemetry' },
   'api_agents.privacy_chip': { cs: 'Bez telemetrie', en: 'No telemetry' },
-  // Alerts do leave the server (e-mail, SMS gateways), so the text says which (V-20).
+  // Alerts and a few questions do leave the server. The website's documentation
+  // names them all, and its claims.test.ts compares that list with the code.
   'api_agents.privacy_desc': {
-    cs: 'Naměřená data se ukládají do databáze na vašem serveru, pod vaší kontrolou. Aplikace neposílá žádnou telemetrii; třetí strana dostane jen upozornění, která sami nastavíte.',
-    en: 'Measured data is stored in the database on your server, under your control. The app sends no telemetry; a third party only receives the alerts you set up yourself.',
+    cs: 'Naměřená data se ukládají do databáze na vašem serveru, pod vaší kontrolou, a aplikace neposílá žádnou telemetrii. Ven jdou upozornění, která si nastavíte, a pár dotazů, třeba registru, kdy končí vaše doména. Celý seznam je v dokumentaci.',
+    en: 'Measured data is stored in the database on your server, under your control, and the app sends no telemetry. What leaves it are the alerts you set up and a few questions, such as when your domain ends. The documentation has the whole list.',
   },
   'api_agents.auth_title': {
     cs: 'Autentizace agentů a upozornění na verzi',
@@ -2398,6 +2450,26 @@ const translations: Record<string, { cs: string; en: string }> = {
   'setup.login_failed': {
     cs: 'Přihlášení selhalo. Zkontrolujte své přihlašovací údaje.',
     en: 'Login failed. Check your login credentials.',
+  },
+  'setup.refused_credentials': {
+    cs: 'Nesprávné uživatelské jméno nebo heslo.',
+    en: 'Invalid username or password.',
+  },
+  'setup.refused_code': {
+    cs: 'Kód nesedí. Zadejte ten, který aplikace ukazuje právě teď, nebo záložní kód, který jste ještě nepoužili.',
+    en: 'The code does not match. Enter the one the app shows right now, or a recovery code you have not used yet.',
+  },
+  'setup.refused_used': {
+    cs: 'Tenhle kód už jednou přihlásil a podruhé neplatí. Počkejte na další, aplikace ho ukáže do půl minuty.',
+    en: 'This code has signed in once already and does not work again. Wait for the next one, the app shows it within half a minute.',
+  },
+  'setup.refused_locked': {
+    cs: 'Příliš mnoho neúspěšných pokusů. Zkuste to znovu za {n} min.',
+    en: 'Too many failed attempts. Try again in {n} min.',
+  },
+  'setup.refused_no_pending': {
+    cs: 'Přihlášení už na kód nečeká. Začněte prosím znovu jménem a heslem.',
+    en: 'The sign-in is no longer waiting for a code. Please start again with your name and password.',
   },
   'setup.install_failed': { cs: 'Instalace selhala.', en: 'Installation failed.' },
   'setup.forgot_processed': {
@@ -2532,17 +2604,24 @@ const translations: Record<string, { cs: string; en: string }> = {
   'install.password_min': { cs: 'Aspoň 8 znaků.', en: 'At least 8 characters.' },
   'install.create_account': { cs: 'Vytvořit účet a pokračovat', en: 'Create the account and continue' },
   'install.cron_intro': {
-    cs: 'Monitoring měří jen tehdy, když ho cron spouští každou minutu. Přidejte tuto úlohu v administraci hostingu.',
-    en: 'Monitoring measures only while cron runs it every minute. Add this job in your hosting panel.',
+    cs: 'Monitoring měří jen tehdy, když ho cron spouští každou minutu. V administraci hostingu k tomu zadejte příkaz, nebo adresu, podle toho, co hosting umí.',
+    en: 'Monitoring measures only while cron runs it every minute. Give your hosting panel a command or an address for that, whichever it takes.',
   },
   'install.cron_loading': { cs: 'Připravuji řádek pro cron…', en: 'Preparing the cron line…' },
+  'install.cron_tab_command': { cs: 'Příkaz', en: 'Command' },
+  'install.cron_tab_url': { cs: 'Adresa', en: 'Address' },
   'install.cron_tab_cli': { cs: 'crontab -e', en: 'crontab -e' },
   'install.cron_schedule': { cs: 'Nastavení', en: 'Common setting' },
-  'install.cron_every_minute': { cs: 'Jednou za minutu (Once Per Minute)', en: 'Once Per Minute' },
+  'install.cron_every_minute': { cs: 'Jednou za minutu', en: 'Once a minute' },
   'install.cron_command': { cs: 'Příkaz', en: 'Command' },
+  'install.cron_url': { cs: 'Adresa', en: 'Address' },
+  'install.cron_url_key': {
+    cs: 'Je v ní klíč, který kontroly spouští, takže ji nikde nezveřejňujte. Najdete ji i v nastavení aplikace.',
+    en: 'It holds the key that starts the checks, so do not publish it. You find it in the settings of the app as well.',
+  },
   'install.cron_php_path': {
-    cs: 'Pokud cron hlásí „php: command not found“, nahraďte php plnou cestou z výběru verze PHP v cPanelu.',
-    en: 'If cron reports "php: command not found", replace php with the full path from the PHP version selector in cPanel.',
+    cs: 'Pokud cron hlásí „php: command not found“, nahraďte php plnou cestou k PHP 8.2 nebo novějšímu. Říká ji nápověda hostingu.',
+    en: 'If cron reports "php: command not found", replace php with the full path to PHP 8.2 or newer. The help of your hosting says what it is.',
   },
   'install.cron_waiting': { cs: 'Čekám na první běh cronu…', en: 'Waiting for the first cron run…' },
   'install.cron_ok': {
@@ -2826,6 +2905,14 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The site address (site_url) is missing in the settings.',
   },
   'collector.heading': { cs: 'Sběr dat neběží', en: 'Data collection is not running' },
+  'collector.last_known': {
+    cs: 'Stavy a hodnoty jsou jen poslední známé.',
+    en: 'States and values are only the last known ones.',
+  },
+  'collector.unverified': {
+    cs: 'Sběr dat neběží, stav služeb nelze ověřit.',
+    en: 'Data collection is not running, service status cannot be verified.',
+  },
   'collector.probe_failed': { cs: 'Kontrola sběru dat se nepovedla', en: 'The data collection check failed' },
   'avail.title': { cs: 'Dostupnost', en: 'Availability' },
   'avail.load_failed': { cs: 'Dostupnost se nepodařilo načíst.', en: 'Could not load the availability.' },
@@ -3041,7 +3128,7 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The monitoring no longer restarts the WAN',
   },
   'asset.tl_service_restart': { cs: 'Monitoring restartoval službu', en: 'The monitoring restarted a service' },
-  'asset.tl_service_restart_failed': { cs: 'Restart služby nepomohl', en: 'Restarting a service did not help' },
+  'asset.tl_service_restart_failed': { cs: 'Restart služby se nepovedl', en: 'The restart of a service failed' },
   'asset.tl_service_restart_gave_up': {
     cs: 'Monitoring už službu nerestartuje',
     en: 'The monitoring no longer restarts the service',
@@ -4057,6 +4144,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'dashboard.outages': { cs: 'Výpadky', en: 'Outages' },
   'asset.down_for': { cs: 'Výpadek trvá', en: 'Down for' },
   'asset.data_as_of': { cs: 'Data z posledního hlášení', en: 'Data as of the last report' },
+  'asset.data_old': { cs: 'Poslední hlášení, není to živý stav', en: 'Last report, this is not live' },
   'infra.agent_silent': { cs: 'Agent mlčí, naposledy', en: 'Agent silent, last seen' },
   'infra.agent_silent_badge': { cs: 'Agent nehlásí ⚠️', en: 'Agent not reporting ⚠️' },
   'net.link_traffic_title': { cs: 'Provoz podle linky', en: 'Traffic by link' },
@@ -4294,6 +4382,18 @@ const translations: Record<string, { cs: string; en: string }> = {
   'mc.tps_1m': { cs: '1 min', en: '1 min' },
   'mc.tps_5m': { cs: '5 min', en: '5 min' },
   'mc.tps_15m': { cs: '15 min', en: '15 min' },
+  'mc.tps_error_connect': {
+    cs: 'K RCON portu se monitoring nepřipojí. Zkontrolujte port v nastavení monitoru a jestli ho firewall pouští.',
+    en: 'The monitoring cannot connect to the RCON port. Check the port in the monitor settings and whether the firewall lets it through.',
+  },
+  'mc.tps_error_password': {
+    cs: 'Server heslo k RCON odmítl. Zadejte ho znovu v nastavení monitoru.',
+    en: 'The server refused the RCON password. Enter it again in the monitor settings.',
+  },
+  'mc.tps_error_answer': {
+    cs: 'Přes RCON server TPS nevrátil. Příkaz tps umí jen Paper, Spigot a servery z nich odvozené.',
+    en: 'The server returned no TPS over RCON. Only Paper, Spigot and servers based on them know the tps command.',
+  },
   'mc.tps_needs_rcon': {
     cs: 'TPS umí vrátit jen RCON. Doplňte RCON port a heslo v nastavení monitoru a hodnoty se začnou sbírat.',
     en: 'Only RCON can report TPS. Add the RCON port and password in the monitor settings and the values will start arriving.',
@@ -4381,6 +4481,22 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'State unknown — the monitor list failed to load.',
   },
   'attention.down': { cs: 'Služba je nedostupná', en: 'Service is down' },
+  'attention.server_silent': { cs: 'Server se neozývá', en: 'The server is not reporting' },
+  'attention.router_silent': { cs: 'Router se neozývá', en: 'The router is not reporting' },
+  'attention.no_process': {
+    cs: 'Běží, ale chybí mu hlídaný proces',
+    en: 'Running, but a watched process is missing',
+  },
+  'attention.down_alone': { cs: 'Nedostupná, i když {name} běží', en: 'Down, though {name} is running' },
+  'attention.down_alone_server': {
+    cs: 'Nedostupná, i když její server běží',
+    en: 'Down, though its server is running',
+  },
+  'attention.down_with': { cs: 'Nedostupná, protože {name} má výpadek', en: 'Down because {name} is down' },
+  'attention.down_with_server': {
+    cs: 'Nedostupná, protože její server má výpadek',
+    en: 'Down because its server is down',
+  },
   'attention.warning': { cs: 'Monitor hlásí varování', en: 'Monitor reports a warning' },
   'attention.unreachable': {
     cs: 'Cíl je trvale nedosažitelný — zvažte kontrolu agentem',
@@ -4398,6 +4514,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'cert.issuer': { cs: 'Nepodařilo se ověřit vydavatele', en: 'Its issuer could not be verified' },
   'cert.other': { cs: 'Neprošel ověřením', en: 'Did not pass the check' },
+  'cert.last_day': { cs: 'Vyprší do 24 hodin', en: 'Expires within 24 hours' },
+  'attention.ssl_last_day': { cs: 'SSL certifikát vyprší do 24 hodin', en: 'SSL certificate expires within 24 hours' },
   'attention.ssl_expiring': {
     cs: 'SSL certifikát vyprší za {days} {days:den|dny|dní}',
     en: 'SSL certificate expires in {days} {days:day|days}',
@@ -4722,8 +4840,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'This target is not reachable from the hosting',
   },
   'infra.unreachable_desc': {
-    cs: 'Cíl leží v privátní síti, takže aktivní kontrola z hostingu bude vždy selhávat a hlásit falešné výpadky. Převeďte monitor na kontrolu agentem — ověří běžící proces přímo na stroji.',
-    en: 'The target is on a private network, so an active check from the hosting will always fail and report false outages. Convert the monitor to an agent-side check — the agent verifies the running process on the machine itself.',
+    cs: 'Cíl je v privátní síti nebo je to jen jméno stroje, takže kontrola z hostingu vždy selže a hlásí výpadek, který není. Převeďte monitor na kontrolu agentem, ten ověří běžící proces přímo na stroji.',
+    en: 'The target is on a private network or is only the name of a machine, so the check from the hosting always fails and reports an outage that is not there. Convert the monitor to an agent-side check, the agent verifies the running process on the machine itself.',
   },
   'infra.unreachable_prompt': {
     cs: 'Název procesu, který má agent kontrolovat (např. kresd, openvpn, mosquitto):',
@@ -4738,8 +4856,16 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'discovery.import_agent_btn': { cs: 'Sledovat přes agenta', en: 'Monitor via agent' },
   'discovery.agent_mode_hint': {
-    cs: 'Služba je na privátní síti - kontrolu (proces + port) provede lokálně agent a server jen přijímá výsledky.',
-    en: 'The service is on a private network - the agent checks it locally (process + port) and the server just receives the results.',
+    cs: 'Z hostingu se tahle služba zkontrolovat nedá. Podle procesu nebo portu ji hlídá agent přímo na stroji.',
+    en: 'This service cannot be checked from the hosting. The agent watches its process or port on the machine itself.',
+  },
+  'discovery.agent_took_over': {
+    cs: '{name}: z hostingu se na službu nejde připojit, takže ji hlídá agent přímo na stroji.',
+    en: '{name}: the hosting cannot connect to the service, so the agent watches it on the machine itself.',
+  },
+  'discovery.process_hint': {
+    cs: 'Proces, který bude agent na stroji hlídat',
+    en: 'Process the agent will watch on the machine',
   },
   'discovery.group_count': {
     cs: '{count} {count:zatím nesledovaná služba|zatím nesledované služby|zatím nesledovaných služeb}',
@@ -5067,8 +5193,35 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Které monitory uvidíte, nastaví správce.',
     en: 'An administrator sets which monitors you can see.',
   },
-  'infra.filter_empty': { cs: 'Filtru neodpovídá žádné zařízení.', en: 'No device matches the filter.' },
+  'infra.filter_empty': { cs: 'Filtru neodpovídá žádný monitor.', en: 'No monitor matches the filter.' },
   'infra.in_state': { cs: 've stavu {time}', en: 'in this state for {time}' },
+  'infra.more_services': { cs: 'a další ({n})', en: 'and more ({n})' },
+  'infra.server_label': { cs: 'Na kterém serveru běží', en: 'Which server it runs on' },
+  'infra.server_none': { cs: 'Na žádném z nich', en: 'None of these' },
+  'infra.server_hint': {
+    cs: 'Monitor se zařadí pod něj a uvidíte u něj i výpadek toho serveru.',
+    en: 'The monitor is listed under it, and an outage of that server is shown with it too.',
+  },
+  'infra.server_agent_hint': {
+    cs: 'Službu hlídá agent na tom serveru.',
+    en: 'The agent on that server looks after the service.',
+  },
+  'server.on_server': { cs: 'Na serveru', en: 'On server' },
+  'server.on_router': { cs: 'Na routeru', en: 'On router' },
+  'server.at_server': { cs: 'na serveru {name}', en: 'on server {name}' },
+  'server.at_router': { cs: 'na routeru {name}', en: 'on router {name}' },
+  'server.services_server': { cs: 'Služby na tomto serveru', en: 'Services on this server' },
+  'server.services_router': { cs: 'Služby na tomto routeru', en: 'Services on this router' },
+  'server.heard': { cs: 'ozval se {time}', en: 'last heard {time}' },
+  'server.agent_silent': {
+    cs: 'něco na něm odpovídá, ale jeho agent mlčí',
+    en: 'something on it answers, but its agent is silent',
+  },
+  'server.quiet': { cs: 'neozval se už {time}', en: 'not heard for {time}' },
+  'server.down': { cs: 'má výpadek už {time}', en: 'down for {time}' },
+  'server.maintenance': { cs: 'má údržbu', en: 'under maintenance' },
+  'server.paused': { cs: 'jeho sledování je pozastavené', en: 'its monitoring is paused' },
+  'server.new': { cs: 'zatím se neohlásil', en: 'has not reported yet' },
   'dashboard.monitors_load_error': {
     cs: 'Seznam monitorů se nepodařilo načíst.',
     en: 'Failed to load the monitor list.',
@@ -5466,7 +5619,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'stat.delta_pp': { cs: 'p. b.', en: 'pp' },
   'status.bar_empty': { cs: 'Žádný monitor', en: 'No monitors' },
   'status.key_down': { cs: 'Výpadek', en: 'Down' },
-  'status.key_unknown_new': { cs: 'Čeká na první data', en: 'Waiting for first data' },
+  'status.key_unknown_new': { cs: 'Čeká na data', en: 'Waiting for data' },
   'status.key_unknown_stale': { cs: 'Agent mlčí', en: 'Agent is silent' },
   'timeline.changes': { cs: 'Změny', en: 'Changes' },
   'timeline.no_changes': {
@@ -5556,6 +5709,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'dashboard.verdict_warning_other': { cs: '{n} varování', en: '{n} warnings' },
   'dashboard.verdict_maintenance': { cs: '{n} v údržbě', en: '{n} in maintenance' },
   'dashboard.verdict_clear': { cs: 'Žádný výpadek ani varování', en: 'No outages or warnings' },
+  'dashboard.verdict_no_outage': { cs: 'Žádný výpadek', en: 'No outages' },
   'overview.view': { cs: 'Zobrazení', en: 'View' },
   'overview.view_summary': { cs: 'Souhrn', en: 'Summary' },
   'overview.view_metrics': { cs: 'Metriky', en: 'Metrics' },
@@ -5607,6 +5761,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'dashboard.latency_title': { cs: 'Odezva', en: 'Latency' },
   'dashboard.traffic_failed': { cs: 'Průběh se nepodařilo načíst.', en: 'The trace could not be loaded.' },
   'dashboard.no_fresh_sample': { cs: 'bez čerstvého měření', en: 'no fresh sample' },
+  'dashboard.sample_at': { cs: 'naměřeno v {time}', en: 'measured at {time}' },
   'dashboard.devices_title': { cs: 'Routery a servery', en: 'Routers and servers' },
   'dashboard.device_health': { cs: 'Zdraví: {name}', en: 'Health: {name}' },
   'dashboard.device_clients': { cs: 'Wi-Fi klienti', en: 'Wi-Fi clients' },
@@ -5659,7 +5814,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'infra.filter_status': { cs: 'Stav', en: 'State' },
   'infra.filter_type': { cs: 'Typ zařízení', en: 'Device type' },
   'infra.filter_all': { cs: 'Vše', en: 'All' },
-  'infra.summary_devices': { cs: 'Zařízení', en: 'Devices' },
+  'infra.summary_monitors': { cs: 'Monitorů', en: 'Monitors' },
   'infra.health_failed': {
     cs: 'Skóre zdraví se nepodařilo načíst - karty jsou bez něj.',
     en: 'The health scores could not be loaded - the cards show none.',
@@ -5695,6 +5850,50 @@ const translations: Record<string, { cs: string; en: string }> = {
   'settings.tabs_label': { cs: 'Části nastavení', en: 'Settings sections' },
   'users.totp_sr': { cs: 'Dvoufázové ověření zapnuto', en: 'Two-factor authentication on' },
   'outgoing.log_title': { cs: 'Protokol', en: 'Log' },
+  'update.title': { cs: 'Verze monitoringu', en: 'Version of the monitoring' },
+  'update.out': { cs: 'Vyšla verze {version}', en: 'Version {version} is out' },
+  'update.running': { cs: 'Na serveru běží {version}.', en: 'The server runs {version}.' },
+  'update.none': { cs: 'Novější vydání není.', en: 'There is no newer release.' },
+  'update.notes': { cs: 'Co je v ní nového', en: 'What is new in it' },
+  'update.zip': { cs: 'Stáhnout ZIP', en: 'Download the ZIP' },
+  'update.steps': {
+    cs: 'Zazálohujte databázi, stáhněte nový ZIP a složky `status/` a `app/` nahrajte přes ty staré. Vaše nastavení v `config.php` v ZIPu není, takže zůstane. Databázi si server při dalším spuštění upraví sám.',
+    en: 'Back up the database, download the new ZIP and upload the folders `status/` and `app/` over the old ones. Your settings in `config.php` are not in the ZIP, so they stay. The server updates the database by itself the next time it runs.',
+  },
+  'update.answered': { cs: 'GitHub naposledy odpověděl {when}.', en: 'GitHub last answered on {when}.' },
+  'update.waiting': {
+    cs: 'Na nová vydání se server zeptá při příštím běhu cronu.',
+    en: 'The server asks about new releases the next time cron runs.',
+  },
+  'update.refused': {
+    cs: 'Poslední dotaz ({when}) GitHub odmítl, nejspíš jich z adresy hostingu dostal moc. Server to po šesti hodinách zkusí znovu.',
+    en: 'GitHub refused the last question ({when}), it probably got too many from the address of the hosting. The server tries again after six hours.',
+  },
+  'update.no_package': {
+    cs: 'U nejnovějšího vydání zatím nebyl ZIP ({when}). Server se po šesti hodinách zeptá znovu.',
+    en: 'The newest release had no ZIP yet ({when}). The server asks again after six hours.',
+  },
+  'update.no_answer': {
+    cs: 'Na poslední dotaz ({when}) GitHub neodpověděl. Server to po šesti hodinách zkusí znovu.',
+    en: 'GitHub did not answer the last question ({when}). The server tries again after six hours.',
+  },
+  'update.off': { cs: 'Na nová vydání se server neptá.', en: 'The server does not ask about new releases.' },
+  'update.source': {
+    cs: 'Na serveru běží kopie nahraná ze zdrojového kódu, na nová vydání se neptá.',
+    en: 'The server runs a copy uploaded from the source code, which does not ask about new releases.',
+  },
+  'update.failed': {
+    cs: 'Verzi serveru se nepodařilo načíst.',
+    en: 'The version of the server could not be loaded.',
+  },
+  'update.switch': {
+    cs: 'Jednou denně se zeptat GitHubu, jestli nevyšla nová verze',
+    en: 'Ask GitHub once a day whether a new version is out',
+  },
+  'update.switch_hint': {
+    cs: 'GitHub se při tom dozví jen adresu serveru. Nová verze se pak ukáže správcům v aplikaci a přijde jim o ní jeden e-mail.',
+    en: 'GitHub learns only the address of the server from it. The app then shows a new version to the administrators and sends them one e-mail about it.',
+  },
   'sitehealth.probe_failed': { cs: 'Kontrola serveru se nepovedla', en: 'The server check failed' },
   'sitehealth.config_title': {
     cs: 'config.php vypisuje {bytes} B ({where}): opravte soubor',

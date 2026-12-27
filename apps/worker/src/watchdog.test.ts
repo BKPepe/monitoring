@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   WATCHDOG_DEFAULT_TARGET,
+  WATCHDOG_RETRY_PAUSES_MS,
   healthcheckSignal,
   pingHealthcheck,
   probeWebhook,
@@ -56,7 +57,12 @@ function fakeFetch(
 
 function deps(
   fetch: WatchdogDeps['fetch'],
-  options: { webhook?: string | null; cache?: WatchdogCache | null; healthcheck?: string } = {}
+  options: {
+    webhook?: string | null;
+    cache?: WatchdogCache | null;
+    healthcheck?: string;
+    wait?: WatchdogDeps['wait'];
+  } = {}
 ) {
   const webhook = options.webhook === undefined ? WEBHOOK : options.webhook;
   return {
@@ -66,6 +72,7 @@ function deps(
     },
     fetch,
     cache: options.cache === undefined ? new FakeCache() : options.cache,
+    wait: options.wait ?? (async () => {}),
   } satisfies WatchdogDeps;
 }
 
@@ -74,6 +81,10 @@ const healthcheckPings = (fetch: ReturnType<typeof fakeFetch>) =>
   fetch.mock.calls
     .filter(([url]) => url.startsWith(HEALTHCHECK))
     .map(([url, init]) => ({ url, body: String(init?.body ?? '') }));
+
+/** How many times the status API was asked. */
+const statusCalls = (fetch: ReturnType<typeof fakeFetch>) =>
+  fetch.mock.calls.filter(([url]) => url === WATCHDOG_DEFAULT_TARGET).length;
 
 const discordPosts = (fetch: ReturnType<typeof fakeFetch>) =>
   fetch.mock.calls
@@ -179,7 +190,54 @@ describe('běh hlídače', () => {
     const posts = discordPosts(fetch);
     expect(posts).toHaveLength(2);
     expect(posts[0]).toContain('**Monitoring nesbírá data**\nSběr dat stojí - poslední běh před 30 min (limit 15 min)');
-    expect(posts[1]).toBe('🟢 **Sběr dat zase běží** - cron se ozval v očekávaném intervalu.');
+    expect(posts[1]).toBe('🟢 **Monitoring zase běží** - server odpovídá a cron se ozval v očekávaném intervalu.');
+    // A collection that stands still is an answer, nobody is asked twice.
+    expect(statusCalls(fetch)).toBe(4);
+  });
+
+  // While a deploy replaces the files, one request can end in an error. That
+  // used to be an outage of the collection, and its end five minutes later.
+  it('ztracená odpověď není výpadek: hlídač se v tomtéž běhu zeptá znovu', async () => {
+    const bad: (Response | Error)[][] = [
+      [new Error('The operation was aborted due to timeout')],
+      [new Response('error', { status: 520 }), new Response('<html>')],
+    ];
+    for (const lost of bad) {
+      const answers = [...lost];
+      const fetch = fakeFetch(() => {
+        const next = answers.shift();
+        if (next instanceof Error) throw next;
+        return next ?? Response.json(STATUS_OK);
+      });
+      const wait = vi.fn(async (_ms: number) => {});
+      expect(await watchdogTick(deps(fetch, { wait }))).toMatchObject({ healthy: true, alertSent: false });
+      expect(discordPosts(fetch)).toEqual([]);
+      expect(wait.mock.calls.map(([ms]) => ms)).toEqual(WATCHDOG_RETRY_PAUSES_MS.slice(0, lost.length));
+    }
+  });
+
+  it('server, který neodpoví ani napotřetí, má vlastní nadpis a radu, ne cron', async () => {
+    const fetch = fakeFetch(new Response('error', { status: 503 }));
+    expect((await watchdogTick(deps(fetch))).alertSent).toBe(true);
+    expect(statusCalls(fetch)).toBe(3);
+    const [post] = discordPosts(fetch);
+    expect(post).toContain('**Server monitoringu neodpovídá, jak má**\nStatus server vrátil HTTP 503');
+    expect(post).toContain('Hlídač se zeptal 3×');
+    expect(post).not.toMatch(/cron|nesbírá data/);
+  });
+
+  it('když server mezi dotazy odpoví, že sběr stojí, platí to', async () => {
+    let first = true;
+    const fetch = fakeFetch(() => {
+      if (first) {
+        first = false;
+        throw new Error('timeout');
+      }
+      return Response.json({ ...STATUS_OK, stale: true, ageSecs: 1800 });
+    });
+    await watchdogTick(deps(fetch));
+    expect(statusCalls(fetch)).toBe(2);
+    expect(discordPosts(fetch)[0]).toContain('**Monitoring nesbírá data**');
   });
 
   it('výpadek, který Discord nepřevzal, se další běh pošle znovu (R184)', async () => {

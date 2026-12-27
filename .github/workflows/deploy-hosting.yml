@@ -32,9 +32,12 @@ on:
       - 'apps/status/**'
       # A new agent version = the submodule pointer moved.
       - 'agents'
-      # The script that copies and checks the agents for deploy-status.yml;
-      # the `decide status` regex below names it too.
+      # What else goes up with deploy-status.yml: the scripts that put the
+      # agents and PHPMailer into apps/status and the version of the library.
+      # The `decide status` regex below names them too.
       - 'scripts/assemble-agents.sh'
+      - 'scripts/assemble-php-lib.sh'
+      - 'scripts/php-lib/**'
       - 'apps/monitor/**'
       # The app's dependencies live in the root workspace files: a commit
       # that only bumps them (a security fix) must still rebuild /app.
@@ -133,7 +136,7 @@ jobs:
             echo "$1=$on" >> "$GITHUB_OUTPUT"
             echo "$1: $on"
           }
-          decide status '^(apps/status/|agents$|scripts/assemble-agents\.sh$|\.github/workflows/deploy-status\.yml$)'
+          decide status '^(apps/status/|agents$|scripts/assemble-(agents|php-lib)\.sh$|scripts/php-lib/|\.github/workflows/deploy-status\.yml$)'
           decide app '^(apps/monitor/|package(-lock)?\.json$|\.github/workflows/deploy-app\.yml$)'
           decide root '^(root/|\.github/workflows/deploy-root\.yml$)'
 

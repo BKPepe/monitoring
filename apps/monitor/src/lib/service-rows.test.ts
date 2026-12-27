@@ -17,7 +17,7 @@ const monitor = (id: number, name: string, over: Partial<ApiMonitor> = {}) =>
   }) as ApiMonitor;
 
 const labels = {
-  down: 'down',
+  down: () => 'down',
   warning: 'warning',
   silent: 'silent',
   unreachable: 'unreachable',
@@ -39,7 +39,7 @@ describe('serviceRows', () => {
   });
 
   it('turns red for a certificate that ran out, although the service answers', () => {
-    const [row] = rowsOf([monitor(1, 'Shop', { hdd: 92, details: { ssl_days_remaining: 0 } })]);
+    const [row] = rowsOf([monitor(1, 'Shop', { hdd: 92, details: { ssl_days_remaining: -1 } })]);
     expect(row.tone).toBe('down');
     expect(row.findings.map((f) => f.text)).toEqual(['expired', 'Disk 92']);
   });
@@ -56,7 +56,7 @@ describe('serviceRows', () => {
   });
 
   it('names a finding that is worse than the state', () => {
-    const [row] = rowsOf([monitor(1, 'Shop', { status: 'warning', details: { ssl_days_remaining: 0 } })]);
+    const [row] = rowsOf([monitor(1, 'Shop', { status: 'warning', details: { ssl_days_remaining: -1 } })]);
     expect(row).toMatchObject({ key: 'warning', tone: 'warning', problem: { text: 'expired', severity: 'down' } });
   });
 
@@ -80,7 +80,7 @@ describe('serviceRows', () => {
 describe('serviceRows: quiet on purpose', () => {
   const now = Date.parse('2026-12-25T02:00:00+01:00');
   const rowOf = (over: Partial<ApiMonitor>) => {
-    const monitors = [monitor(1, 'Donald', { hdd: 92, details: { ssl_days_remaining: 0 }, ...over })];
+    const monitors = [monitor(1, 'Donald', { hdd: 92, details: { ssl_days_remaining: -1 }, ...over })];
     return serviceRows(monitors, buildNeedsAttention(monitors, labels, { now }), now)[0];
   };
 
@@ -126,7 +126,7 @@ describe('sortServices', () => {
     const rows = rowsOf([
       monitor(1, 'Slow', { status: 'warning', sinceStatusChangeSeconds: 90_000 }),
       monitor(2, 'Silent', { status: 'unknown', agentLastSeen: 1 }),
-      monitor(3, 'Expired', { details: { ssl_days_remaining: 0 } }),
+      monitor(3, 'Expired', { details: { ssl_days_remaining: -1 } }),
       monitor(4, 'Down', { status: 'down' }),
     ]);
     const sorted = sortServices(rows, 'state', nothing);

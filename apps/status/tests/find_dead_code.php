@@ -25,7 +25,10 @@ $file_tokens = [];
 foreach ($php_files as $f) {
     $src = (string)file_get_contents($f);
     $all_src .= "\n" . $src;
-    $file_tokens[$f] = @token_get_all($src);
+    // Kept without spaces and comments. With them the tokens of all the files
+    // together outgrew the 128 MB of a default PHP.
+    $file_tokens[$f] = array_values(array_filter(@token_get_all($src),
+        fn ($t) => !is_array($t) || !in_array($t[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)));
 }
 
 // --- 1. Functions defined but never called ---------------------------------

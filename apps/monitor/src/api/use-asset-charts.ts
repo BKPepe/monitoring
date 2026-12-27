@@ -5,35 +5,50 @@ import { httpMetricsSource } from './http-source';
 import { uiText } from './ui-text';
 import type { ChartData, PublicStatus, TimeRange, PublicStatusScope } from './types';
 
-/** Inputs for the device charts. */
-export function useAssetCharts(monitorId: number, range: TimeRange) {
+/**
+ * Inputs for the device charts.
+ *
+ * @param refreshKey Asks for the same charts again when it changes. The ones on
+ *   screen stay until the new ones are here, also when those do not come.
+ */
+export function useAssetCharts(monitorId: number, range: TimeRange, refreshKey: string | number = 0) {
   // The chart titles come from the server in the page's language (?lang=).
   const { lang } = useLanguage();
   const [data, setData] = React.useState<ChartData[] | null>(null);
   const [error, setError] = React.useState<Error | null>(null);
   // Bumped by reload(), so the error state's retry refetches without a range change.
   const [attempt, setAttempt] = React.useState(0);
+  // Which charts are on screen.
+  const shown = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     // A response to an old request must not overwrite a newer one — with fast
     // range switching the slower one would otherwise stay on screen.
     let active = true;
-    setData(null);
-    setError(null);
+    const asked = [monitorId, range, attempt, lang].join();
+    if (shown.current !== asked) {
+      shown.current = null;
+      setData(null);
+      setError(null);
+    }
 
     httpMetricsSource
       .getAssetCharts(monitorId, range)
       .then((result) => {
-        if (active) setData(result);
+        if (!active) return;
+        shown.current = asked;
+        setData(result);
+        setError(null);
       })
       .catch((err: unknown) => {
-        if (active) setError(err instanceof Error ? err : new Error(uiText('Načtení selhalo', 'Loading failed')));
+        if (!active || shown.current === asked) return;
+        setError(err instanceof Error ? err : new Error(uiText('Načtení selhalo', 'Loading failed')));
       });
 
     return () => {
       active = false;
     };
-  }, [monitorId, range, attempt, lang]);
+  }, [monitorId, range, attempt, lang, refreshKey]);
 
   const reload = React.useCallback(() => setAttempt((n) => n + 1), []);
   return { data, error, loading: data === null && error === null, reload };

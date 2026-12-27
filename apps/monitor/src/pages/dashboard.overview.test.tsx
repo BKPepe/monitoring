@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router';
+import { MemoryRouter, Outlet, Route, Routes, useLocation } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { DashboardPage } from './dashboard';
 
@@ -129,11 +129,16 @@ function Address() {
   return <output data-testid="address">{pathname + search}</output>;
 }
 
-function renderPage(entry = '/') {
+/** @param alerts What the shell's bell counts, null = not known. */
+function renderPage(entry = '/', alerts: number | null = 0) {
   return render(
     <LanguageProvider>
       <MemoryRouter initialEntries={[entry]}>
-        <DashboardPage />
+        <Routes>
+          <Route element={<Outlet context={alerts} />}>
+            <Route path="*" element={<DashboardPage />} />
+          </Route>
+        </Routes>
         <Address />
       </MemoryRouter>
     </LanguageProvider>
@@ -221,7 +226,7 @@ describe('Souhrn: běžný den', () => {
   it('prošlý certifikát je horší než zpomalení: pruh jmenuje jeho a seznam jím začíná', async () => {
     const monitors = [
       { ...MONITORS[0], id: 5, name: 'Pomalý web', status: 'warning', sinceStatusChangeSeconds: 9000 },
-      { ...MONITORS[0], id: 6, name: 'Obchod', details: { ssl_days_remaining: 0 } },
+      { ...MONITORS[0], id: 6, name: 'Obchod', details: { ssl_days_remaining: -1 } },
     ];
     vi.stubGlobal('fetch', api({ monitors: () => Promise.resolve(json({ monitors })) }));
     renderPage();
@@ -230,6 +235,79 @@ describe('Souhrn: běžný den', () => {
     expect(problem()?.textContent).toMatch(/^Obchod · SSL certifikát/);
     // Nobody measured when it ran out, so no "since" is made up.
     expect(problem()?.textContent).not.toMatch(/Od \d/);
+  });
+
+  describe('server a co na něm běží', () => {
+    const web01 = { id: 4, name: 'web01', type: 'vps', state: 'down', since: null, heardAt: null };
+    const fallen = [
+      // Checked from outside, so it fell first. The server is down once its agent has been silent long enough.
+      { ...MONITORS[1], id: 5, name: 'Hlas', type: 'teamspeak', sinceStatusChangeSeconds: 3480, server: web01 },
+      { ...MONITORS[1], id: 6, name: 'Broker', type: 'agent_service', sinceStatusChangeSeconds: 600, server: web01 },
+    ].map((m) => ({ ...m, advice: 'out' }));
+    const machine = { ...MONITORS[1], id: 4, name: 'web01', type: 'vps', sinceStatusChangeSeconds: 600 };
+    const show = (monitors: unknown[]) => {
+      vi.stubGlobal('fetch', api({ monitors: () => Promise.resolve(json({ monitors })) }));
+      renderPage();
+    };
+
+    it('první je server, ne služba, která spadla s ním, a u té stojí, kde běží', async () => {
+      show([...fallen, machine]);
+      await waitFor(() => expect(services().map((el) => el.dataset.service)).toEqual(['4', '5', '6']));
+      expect(problem()?.textContent).toMatch(/^web01 · Server se neozývá/);
+      expect(within(service('Hlas')).getByText('na serveru web01 · TeamSpeak server')).toBeTruthy();
+      // The search finds the services by their server too.
+      fireEvent.change(screen.getByLabelText('Hledat službu…'), { target: { value: 'web01' } });
+      expect(services()).toHaveLength(3);
+    });
+
+    it('u serveru a routeru řekne, co s nimi je, službou nejsou', async () => {
+      const says = async (over: object) => {
+        show([{ ...machine, ...over }]);
+        await waitFor(() => expect(problem()).toBeTruthy());
+        const text = problem()?.textContent;
+        cleanup();
+        return text;
+      };
+      expect(await says({ type: 'openwrt', name: 'Omnia' })).toMatch(/^Omnia · Router se neozývá/);
+      // The agent reports, only one of the watched processes is gone.
+      expect(await says({ advice: 'process' })).toMatch(/^web01 · Běží, ale chybí mu hlídaný proces/);
+      // Something on it answers, so it is not the server that is silent.
+      expect(await says({ advice: 'agent' })).toMatch(/^web01 · Agent přestal hlásit data/);
+    });
+
+    it('na telefonu je server pod názvem služby', async () => {
+      wide = false;
+      show([...fallen, machine]);
+      expect(within(await findService('Broker')).getByText('na serveru web01')).toBeTruthy();
+      expect(within(services()[0]).queryByText(/^na serveru/)).toBeNull();
+    });
+
+    it('spadla jen služba: v pruhu stojí, že její server běží, a když se to neví, tak ne', async () => {
+      const says = async (over: object) => {
+        show([{ ...fallen[1], ...over }]);
+        await waitFor(() => expect(problem()).toBeTruthy());
+        const text = problem()?.textContent;
+        cleanup();
+        return text;
+      };
+      expect(await says({ advice: 'runs' })).toMatch(/^Broker · Nedostupná, i když web01 běží/);
+      // The one the agent reports into has no server to name, and some may not see its name.
+      expect(await says({ advice: 'runs', server: null })).toMatch(/^Broker · Nedostupná, i když její server běží/);
+      // By something else that answers nobody knows it, and that is not about its agent either.
+      for (const advice of ['unheard', 'likely', 'agent']) {
+        expect(await says({ advice })).toMatch(/^Broker · Služba je nedostupná/);
+      }
+    });
+
+    it('kdo vidí jen službu, má u ní důvod', async () => {
+      show([fallen[1]]);
+      await waitFor(() => expect(problem()?.textContent).toMatch(/^Broker · Nedostupná, protože web01 má výpadek/));
+      cleanup();
+      show([{ ...fallen[1], server: null }]);
+      await waitFor(() =>
+        expect(problem()?.textContent).toMatch(/^Broker · Nedostupná, protože její server má výpadek/)
+      );
+    });
   });
 
   it('služba v údržbě není nejhorší problém, i když její kontrola selhává', async () => {
@@ -254,6 +332,17 @@ describe('Souhrn: běžný den', () => {
     await waitFor(() => expect(services()).toHaveLength(1));
     expect(within(tile('Služby online')).getByText('Žádný výpadek ani varování')).toBeTruthy();
     expect(problem()).toBeNull();
+  });
+
+  // Every monitor is up, and the server knows of a failing disk.
+  it.each([
+    [2, 'Žádný výpadek. Upozornění k řešení: 2'],
+    [null, 'Žádný výpadek'],
+  ])('zvonek má %s: věta varování nepopírá', async (alerts, sentence) => {
+    vi.stubGlobal('fetch', api({ monitors: () => Promise.resolve(json({ monitors: [MONITORS[0]] })) }));
+    renderPage('/', alerts);
+    await waitFor(() => expect(services()).toHaveLength(1));
+    expect(within(tile('Služby online')).getByText(sentence)).toBeTruthy();
   });
 });
 
@@ -347,7 +436,7 @@ describe('Souhrn: co neví, to neříká', () => {
     vi.stubGlobal('fetch', api({ monitors: () => Promise.resolve(json({ monitors })) }));
     renderPage();
     const row = await findService('Nová');
-    expect(within(row).getByText('Čeká na první data').closest('[data-slot="pill"]')?.getAttribute('data-tone')).toBe(
+    expect(within(row).getByText('Čeká na data').closest('[data-slot="pill"]')?.getAttribute('data-tone')).toBe(
       'neutral'
     );
     expect(problem()).toBeNull();
@@ -424,7 +513,8 @@ describe('Přepínání pohledů', () => {
     await waitFor(() => expect(services()).toHaveLength(3));
     expect(screen.getByTestId('address').textContent).toBe('/');
     expect(stored.get('bk_dashboard_view')).toBe('summary');
-  });
+    // Four views one after another, over five seconds on a busy machine.
+  }, 20_000);
 
   it('odkaz s pohledem ho otevře, ale nikomu nezmění, co se mu otvírá příště', async () => {
     vi.stubGlobal('fetch', api());

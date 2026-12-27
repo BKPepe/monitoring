@@ -373,6 +373,9 @@ $setup_jar = tempnam(sys_get_temp_dir(), 'bk_setup0');
 ], $setup_jar, '');
 check('průvodce instalací založí prvního admina', $code, 200);
 check('a je to účet 1', $fresh_setup['id'] ?? null, 1);
+// These tables did not come from the installer, whose import ends with it.
+check('s prvním účtem vznikne i klíč cronu, když ještě není', strlen((string)$pdo->query("SELECT key_value FROM settings WHERE key_name = 'cron_key'")->fetchColumn()), 32);
+$pdo->exec("DELETE FROM settings WHERE key_name = 'cron_key'");
 // The wizard signs the new admin in; that session must be able to write. It
 // had no CSRF token, so the first save in the app ended on 403.
 [, $setup_session] = api_get_auth($base, 'action=session', $setup_jar);
@@ -485,6 +488,7 @@ $dn_expected = !empty($dn_row['lastStatusChange']) ? time() - strtotime((string)
 check_true('výpadek: sinceStatusChangeSeconds je celé číslo', is_int($dn_since) && $dn_since > 0);
 check_true('výpadek: sinceStatusChangeSeconds sedí na lastStatusChange', $dn_expected !== null && $dn_since !== null && abs($dn_since - $dn_expected) <= 5);
 check_true('bez agenta je agentSilent null (nikdy nehlásil)', array_key_exists('agentSilent', $dn_row) && $dn_row['agentSilent'] === null);
+check_true('a o stáří hlášení není co říct', array_key_exists('reportOld', $dn_row) && $dn_row['reportOld'] === null);
 
 // agent_offline_timeout = 0 means "detection off" (cron honours it), so there
 // is no verdict to hand out - an agent that reported a second ago must not be
@@ -503,13 +507,16 @@ $ag_set->execute(['50']);
 foreach (($ag_data['monitors'] ?? []) as $m) {
     if ((int)$m['id'] === 2) $ag_row = $m;
 }
-check('čerstvý agent mlčící není', $ag_row['agentSilent'] ?? 'chybí', false);
+check('čerstvý agent mlčící není a jeho hlášení platí', [$ag_row['agentSilent'] ?? 'chybí', $ag_row['reportOld'] ?? 'chybí'], [false, false]);
 $pdo->exec("UPDATE monitors SET last_details = '" . json_encode(['agent_last_seen' => time() - 7200]) . "' WHERE id = 2");
 [, $ag_data] = api_get_auth($base, 'action=monitors', $cookie_jar);
 foreach (($ag_data['monitors'] ?? []) as $m) {
     if ((int)$m['id'] === 2) $ag_row = $m;
 }
-check('agent po dvou hodinách mlčí', $ag_row['agentSilent'] ?? 'chybí', true);
+check('agent po dvou hodinách mlčí a jeho hlášení je staré', [$ag_row['agentSilent'] ?? 'chybí', $ag_row['reportOld'] ?? 'chybí'], [true, true]);
+[, $ag_public] = api_get($base, 'action=monitors');
+check('veřejný pohled o stáří hlášení nemluví',
+    array_values(array_unique(array_map(fn ($m) => array_key_exists('reportOld', $m) ? $m['reportOld'] : 'chybí', $ag_public['monitors'] ?? []), SORT_REGULAR)), [null]);
 check_true('a výpadek sběru ho jmenuje', in_array('agent_silent', array_column($ag_row['collectionIssues'] ?? [], 'type'), true));
 // The collection banner (and the daily reminder) used to read 0 as "every
 // agent is silent", while agentSilent in the same row said "no verdict".
@@ -522,6 +529,7 @@ check('vypnutá detekce: dvě hodiny ticha nejsou mlčení ani výpadek sběru',
     [array_key_exists('agentSilent', $ag_row ?? []) ? $ag_row['agentSilent'] : 'chybí',
         in_array('agent_silent', array_column($ag_row['collectionIssues'] ?? [], 'type'), true)],
     [null, false]);
+check('ale hodnoty v něm nejsou ze současnosti ani tak', $ag_row['reportOld'] ?? 'chybí', true);
 $ag_set->execute(['50']);
 $pdo->exec("UPDATE monitors SET last_details = NULL WHERE id = 2");
 
@@ -1008,6 +1016,7 @@ $ag_reads = [
     'get_settings' => 'action=get_settings',
     'notification_log' => 'action=notification_log',
     'site_health' => 'action=site_health',
+    'update_status' => 'action=update_status',
     'notification_health' => 'action=notification_health',
     'export_config' => 'action=export_config',
     'user_audit_log' => 'action=user_audit_log',
@@ -1082,6 +1091,15 @@ $ma_users_of = function () use ($base, $cookie_jar, $su_new_id): ?array {
     return null;
 };
 check('uloží se jen existující monitor', $ma_users_of(), [1]);
+// The editor of access starts from this list. Without the assignments it
+// would show nobody any monitor, and saving it would take them away.
+$pdo->exec('RENAME TABLE monitor_users TO monitor_users_away');
+try {
+    [$ma_away_code, $ma_away] = api_get_auth($base, 'action=users', $cookie_jar);
+} finally {
+    $pdo->exec('RENAME TABLE monitor_users_away TO monitor_users');
+}
+check('když se přiřazení nedají přečíst, je to chyba, a ne uživatelé bez monitorů', [$ma_away_code, isset($ma_away['users'])], [500, false]);
 
 [, $ma_admin] = api_get_auth($base, 'action=monitors', $cookie_jar);
 $ma_all_ids = array_map(fn($m) => (int)$m['id'], $ma_admin['monitors'] ?? []);
@@ -1282,8 +1300,9 @@ foreach (['watching', 'solved'] as $oi_say) {
         check("nad výpadkem nejde říct, že služba běží: {$oi_say} přes {$oi_op}", $oi_lie_code, 409);
     }
 }
-check('a incident zůstane otevřený a beze slova', $pdo->query("SELECT CONCAT(i.status, ' ', COUNT(u.id)) FROM incidents i
-    LEFT JOIN incident_updates u ON u.incident_id = i.id WHERE i.id = " . (int)($oi_new['id'] ?? 0) . ' GROUP BY i.id')->fetchColumn(), 'investigating 0');
+check('incident zůstane otevřený a je v něm jen věta aplikace, že monitor je dole', $pdo->query("SELECT CONCAT(i.status, ' ', GROUP_CONCAT(u.automatic, ' ', u.message)) FROM incidents i
+    LEFT JOIN incident_updates u ON u.incident_id = i.id WHERE i.id = " . (int)($oi_new['id'] ?? 0) . ' GROUP BY i.id')->fetchColumn(),
+    'investigating 1 Monitor je v tuto chvíli nedostupný.');
 
 // What the buttons write by themselves is the app's, a note is somebody's,
 // also one that begins with the app's own sentence.
@@ -1300,10 +1319,12 @@ foreach ([
 [, $oi_said] = api_get_auth($base, 'action=incidents', $cookie_jar);
 $oi_updates = (array_column($oi_said['manualIncidents'] ?? [], null, 'id')[(int)($oi_new['id'] ?? 0)] ?? [])['updates'] ?? [];
 check('co napsala tlačítka, je zpráva aplikace, poznámka je zpráva člověka',
-    array_column($oi_updates, 'automatic'), [true, true, false, true, true]);
+    array_column($oi_updates, 'automatic'), [true, true, true, false, true, true]);
 check('zpráva aplikace je v obou jazycích, slova člověka tak, jak je napsal',
-    array_column($oi_updates, 'messageEn'), ['Taken over by admin', '[admin] Postmortem added.', null, '[admin] Postmortem removed.',
-        '[admin] Incident closed by hand. The monitor was still down at that moment.']);
+    array_column($oi_updates, 'messageEn'), ['The monitor is down at this moment.', 'Taken over by admin', '[admin] Postmortem added.', null,
+        '[admin] Postmortem removed.', '[admin] Incident closed by hand. The monitor was still down at that moment.']);
+[$oi_late_code] = api_post($base, 'action=incident_action', ['id' => (int)($oi_new['id'] ?? 0), 'op' => 'ack'], $cookie_jar);
+check('uzavřený incident už nejde převzít', $oi_late_code, 409);
 check_false('router na stavové stránce není a odpověď to správci řekne',
     (array_column($oi_said['manualIncidents'] ?? [], null, 'id')[(int)($oi_new['id'] ?? 0)] ?? [])['onStatusPage'] ?? true);
 // Only who can send them gets the ready sentences.
@@ -1694,6 +1715,19 @@ if ($logged_in) {
     }
     check('limit odezvy se uloží jen tam, kde ji někdo měří', $lat_kept,
         ['openwrt' => [200, 750], 'port' => [200, 750], 'vps' => [200, null], 'agent_service' => [200, null], 'heartbeat' => [200, null]]);
+    // WireGuard taken over from a router has a port and no process. Nothing
+    // about such a monitor could be saved, not even its name.
+    $as_save = function (array $with) use ($base, $cookie_jar, $new_monitor_id): array {
+        [$code, $res] = api_post($base, 'action=save_monitor', $with + ['id' => $new_monitor_id, 'name' => 'WireGuard doma',
+            'type' => 'agent_service', 'target' => '', 'category' => 'Testy'], $cookie_jar);
+        return [$code, $res['error'] ?? null];
+    };
+    check('služba hlídaná jen podle portu jde uložit', [$as_save(['port' => 51820]),
+        $pdo->query("SELECT name, target, port FROM monitors WHERE id = {$new_monitor_id}")->fetch(PDO::FETCH_ASSOC)],
+        [[200, null], ['name' => 'WireGuard doma', 'target' => '', 'port' => 51820]]);
+    check('jen podle procesu taky', $as_save(['target' => 'sshd'])[0], 200);
+    check('bez obojího ne, a řekne se proč', $as_save([]), [400, 'Zadejte název procesu, nebo port služby.']);
+    check('webu cíl nechybí nikdy', $as_save(['type' => 'web', 'port' => 443]), [400, 'Název a cíl jsou povinné údaje.']);
     api_post($base, 'action=save_monitor', ['id' => $new_monitor_id, 'name' => 'Zápisový test (upraveno)', 'type' => 'web',
         'target' => 'https://example.com', 'category' => 'Testy'], $cookie_jar);
 
@@ -2400,6 +2434,46 @@ $pdo->exec("UPDATE incidents SET resolved_at = '2026-07-10 09:00:00' WHERE id = 
 check('uzavřený incident nejde uzavřít znovu ani mu vrátit stav, konec zůstane',
     [$say_code, $say_code2, $pdo->query("SELECT CONCAT(status, ' ', resolved_at) FROM incidents WHERE id = {$say_id}")->fetchColumn()], [409, 409, 'resolved 2026-07-10 09:00:00']);
 
+// Whose incident it is. One opened while the service runs is about something
+// else than an outage: a restart in the middle of it closed it with "reachable
+// again", and the outage itself left no record.
+$pdo->exec("INSERT INTO monitors (id, name, type, target, status, category) VALUES (96, 'Čí je incident', 'port', '10.0.0.96', 'up', 'Test')");
+$ow_story = fn (int $id): array => [$pdo->query("SELECT status FROM incidents WHERE id = {$id}")->fetchColumn(),
+    $pdo->query("SELECT message FROM incident_updates WHERE incident_id = {$id} ORDER BY id")->fetchAll(PDO::FETCH_COLUMN)];
+$ow_turn = function (string ...$states) use ($pdo): bool {
+    foreach ($states as $state) {
+        bk_incident_lifecycle($pdo, ['id' => 96, 'name' => 'Čí je incident'], $state, $state === 'down' ? 'Ping bez odpovědi' : '');
+    }
+    return bk_has_open_incident($pdo, 96);
+};
+$ow_fell = 'Automaticky detekován výpadek. Důvod: Ping bez odpovědi';
+[$ow_code, $ow_new] = api_post($base, 'action=create_incident', ['monitorId' => 96, 'title' => 'Pomalé odpovědi', 'message' => 'Hledáme proč.'], $cookie_jar);
+$ow_id = (int)($ow_new['id'] ?? 0);
+check('incident nad běžícím monitorem není výpadek a jeho návrat z údržby se kvůli němu nehlásí', [$ow_code, bk_has_open_incident($pdo, 96)], [200, false]);
+check('výpadek uprostřed se do něj zapíše jednou a trvá', [$ow_turn('down', 'down'), $ow_story($ow_id)],
+    [true, ['investigating', ['[admin] Hledáme proč.', $ow_fell]]]);
+check('návrat také, a incident zůstane otevřený tomu, kdo ho otevřel', [$ow_turn('up', 'up'), $ow_story($ow_id)],
+    [false, ['investigating', ['[admin] Hledáme proč.', $ow_fell, 'Monitor je opět dostupný.']]]);
+check('další výpadek se zapíše znovu a druhý incident nevznikne',
+    [$ow_turn('down'), count($ow_story($ow_id)[1]), (int)$pdo->query("SELECT COUNT(*) FROM incidents WHERE monitor_id = 96 AND status != 'resolved'")->fetchColumn()], [true, 4, 1]);
+$ow_turn('up');
+api_post($base, 'action=incident_action', ['id' => $ow_id, 'op' => 'resolve'], $cookie_jar);
+// The app's own one closes by itself, also after somebody has written into it.
+$ow_turn('down');
+$ow_id = (int)$pdo->query("SELECT MAX(id) FROM incidents WHERE monitor_id = 96")->fetchColumn();
+api_post($base, 'action=incident_action', ['id' => $ow_id, 'op' => 'note', 'message' => 'Vyměňujeme kabel.'], $cookie_jar);
+check('incident výpadku skončí s výpadkem, i když do něj někdo psal', [$ow_turn('up'), $ow_story($ow_id)],
+    [false, ['resolved', [$ow_fell, '[admin] Vyměňujeme kabel.', 'Monitor je opět dostupný - incident uzavřen automaticky.']]]);
+// One written by hand about an outage that lasts is about that outage.
+$pdo->exec("UPDATE monitors SET status = 'down' WHERE id = 96");
+[, $ow_new] = api_post($base, 'action=create_incident', ['monitorId' => 96, 'title' => 'Bez proudu', 'message' => 'Čekáme na elektriku.'], $cookie_jar);
+$ow_id = (int)($ow_new['id'] ?? 0);
+check('incident nad trvajícím výpadkem skončí s ním', [bk_has_open_incident($pdo, 96), $ow_turn('up'), $ow_story($ow_id)],
+    [true, false, ['resolved', ['Monitor je v tuto chvíli nedostupný.', '[admin] Čekáme na elektriku.', 'Monitor je opět dostupný - incident uzavřen automaticky.']]]);
+$pdo->exec("DELETE FROM incident_updates WHERE incident_id IN (SELECT id FROM incidents WHERE monitor_id = 96)");
+$pdo->exec('DELETE FROM incidents WHERE monitor_id = 96');
+$pdo->exec('DELETE FROM monitors WHERE id = 96');
+
 // Who writes to the visitors works on it: the escalation has nobody to wake.
 $pdo->exec("INSERT INTO incidents (title, impact, status, created_at) VALUES ('Nikdo ho nepřevzal', 'minor', 'investigating', DATE_SUB(NOW(), INTERVAL 40 MINUTE))");
 $say_id2 = (int)$pdo->lastInsertId();
@@ -2424,7 +2498,7 @@ $pdo->exec("INSERT INTO assets (name) VALUES ('Sdílený stroj')");
 $ma_asset = (int)$pdo->lastInsertId();
 $pdo->prepare("UPDATE monitors SET asset_id = ? WHERE id IN (1, 2)")->execute([$ma_asset]);
 $pdo->prepare("UPDATE monitors SET agent_key = 'test-sibling-key', last_details = ? WHERE id = 2")
-    ->execute([json_encode(['top_cpu_processes' => [['name' => 'tajny-proces', 'cpu' => 91.0, 'ram_mb' => 12]]])]);
+    ->execute([json_encode(['agent_last_seen' => time(), 'top_cpu_processes' => [['name' => 'tajny-proces', 'cpu' => 91.0, 'ram_mb' => 12]]])]);
 $pdo->exec("INSERT INTO users (username, email, password_hash, role) VALUES ('enrich_tester', 'enrich@example.com', 'x', 'user')");
 $ma_uid = (int)$pdo->lastInsertId();
 $pdo->exec("INSERT INTO monitor_users (monitor_id, user_id) VALUES (1, {$ma_uid})");
@@ -2523,6 +2597,9 @@ check_true(
 );
 [, $cf_detail] = api_get_auth($base, 'action=metric_detail&monitor_id=2&metric=response_time', $cookie_jar);
 check('u odezvy se lokalita vrátí', $cf_detail['monitor']['checkedFrom'] ?? null, 'Praha, CZ');
+$pdo->exec("INSERT INTO monitor_logs (monitor_id, status, response_time, checked_from, source, checked_at) VALUES (2, 'up', 90, 'Tokio, JP', 'probe', NOW())");
+[, $cf_probe] = api_get_auth($base, 'action=metric_detail&monitor_id=2&metric=response_time', $cookie_jar);
+check('a novější řádek regionální sondy ji nepřepíše', $cf_probe['monitor']['checkedFrom'] ?? null, 'Praha, CZ');
 $pdo->exec("DELETE FROM monitor_logs WHERE monitor_id = 2");
 $pdo->exec("UPDATE monitors SET preset_id = NULL, cpu_threshold = 90, ram_threshold = 95 WHERE id = 2");
 $pdo->exec("DELETE FROM metric_presets WHERE id = 77");
@@ -2819,6 +2896,33 @@ foreach (['0', '', '-5', '1.5', 'hodina'] as $ea_bad) {
     check("save_settings odmítne lhůtu '{$ea_bad}'", [$ea_code, $ea_res['invalidKeys'] ?? null, $pdo->query("SELECT key_value FROM settings WHERE key_name = 'escalation_after_mins'")->fetchColumn()],
         [400, ['escalation_after_mins'], '15']);
 }
+// A comma ended the goal at 99, and a word instead of a number was a 0.
+$nm_save = function (string $key, string $value) use ($base, $cookie_jar, $pdo): array {
+    [$code, $res] = api_post($base, 'action=save_settings', ['settings' => [$key => $value]], $cookie_jar);
+    return [$code, $res['invalidKeys'] ?? null, $pdo->query('SELECT key_value FROM settings WHERE key_name = ' . $pdo->quote($key))->fetchColumn()];
+};
+/** Puts the row back as it was, also when there was none. */
+$nm_back = function (string $key, string|false $value) use ($pdo, $set_setting): void {
+    $value !== false ? $set_setting($key, $value) : $pdo->prepare('DELETE FROM settings WHERE key_name = ?')->execute([$key]);
+};
+[$nm_goal, $nm_days] = array_map(fn (string $key): string|false => $pdo->query("SELECT key_value FROM settings WHERE key_name = '{$key}'")->fetchColumn(), ['sla_goal_pct', 'process_history_days']);
+check('cíl dostupnosti s čárkou se uloží celý', $nm_save('sla_goal_pct', ' 99,95 '), [200, null, '99.95']);
+check('a co číslo není nebo není procento, se odmítne', array_map(fn (string $v): array => $nm_save('sla_goal_pct', $v), ['devadesát', '99,95 %', '0', '101', '99,']),
+    array_fill(0, 5, [400, ['sla_goal_pct'], '99.95']));
+check('prázdný je výchozí', $nm_save('sla_goal_pct', ''), [200, null, '']);
+// One stored before the save knew the comma counts too: the report allowed
+// more than seven hours of outage where the goal allows twenty minutes.
+check('uložený s čárkou platí celý, co není procento, je výchozí', array_map(function (string $stored) use ($set_setting, $base, $cookie_jar): array {
+    $set_setting('sla_goal_pct', $stored);
+    [, $res] = api_get_auth($base, 'action=sla_report', $cookie_jar);
+    return [$res['slaGoal'] ?? null, bk_sla_goal()];
+}, ['99,5', '99.5', 'devadesát', '0']), [[99.5, 99.5], [99.5, 99.5], [99.95, 99.95], [99.95, 99.95]]);
+$nm_back('sla_goal_pct', $nm_goal);
+$set_setting('process_history_days', '30');
+check('historii procesů nesmaže slovo ani číslo s jednotkou', array_map(fn (string $v): array => $nm_save('process_history_days', $v), ['třicet', '30 dní', '30,5', '-1', '9999999']),
+    array_fill(0, 5, [400, ['process_history_days'], '30']));
+check('nula ji vypne, to se smí', $nm_save('process_history_days', '0'), [200, null, '0']);
+$nm_back('process_history_days', $nm_days);
 check('bez kanálu se nic neodešle', $res['escalated'], 0);
 check_true('bez kanálu incident zůstává neorazítkovaný', $esc_state(910) === null);
 
@@ -3027,7 +3131,8 @@ foreach (['login', 'update_profile', 'oauth_link_start', 'oauth_unlink', 'set_pa
 }
 check('GET na akce, které si metodu hlídaly samy, odmítne už společná stráž', $m4_get, []);
 [$code, , $raw] = bk_raw_request($base . '/api.php?action=login', ['Content-Type: application/json'], '{"username":"nikdo_takovy","password":"x"}');
-check('špatné heslo přes HTTP: bajty stejné jako dřív', [$code, $raw], [401, '{"success":false,"message":"Invalid username or password."}']);
+check('špatné heslo přes HTTP: věta pro klienta a kód, podle kterého ji /app řekne česky',
+    [$code, $raw], [401, '{"success":false,"message":"Invalid username or password.","code":"bad_credentials"}']);
 $pdo->exec("DELETE FROM audit_log WHERE action = 'login_failed' AND actor_username = 'nikdo_takovy'");
 
 // An empty action still answers as action=portal_status (the game portal),
@@ -3186,6 +3291,14 @@ for ($i = 0; $i < 30; $i++) {
 [$corr_code, $corr] = api_get_auth($base, 'action=metric_correlations&monitor_id=90&metric=cpu&period=24h', $cookie_jar);
 check('metric_correlations vrací 200', $corr_code, 200);
 check('a počítá ze všech vzorků', $corr['samples'] ?? 0, 30);
+check('kratší období se počítá celé', array_key_exists('cappedDays', $corr) ? $corr['cappedDays'] : 'chybí', null);
+// A year was answered from the last 24 hours, because the default of an
+// unknown period was a day. Two days back is outside that day.
+$pdo->exec("INSERT INTO vps_metrics (monitor_id, cpu_usage, iowait_pct, checked_at) VALUES (90, 8, 4, DATE_SUB(NOW(), INTERVAL 2 DAY)), (90, NULL, 4, DATE_SUB(NOW(), INTERVAL 3 DAY))");
+$corr_long = array_map(fn (string $of): array => array_intersect_key(api_get_auth($base, "action=metric_correlations&monitor_id=90&metric=cpu&period={$of}", $cookie_jar)[1], ['samples' => 0, 'cappedDays' => 0]), ['24h', '30d', '90d', '1y']);
+check('rok se počítá z posledních 30 dní a řekne to, řádky bez té metriky se nepočítají', $corr_long,
+    [['samples' => 30, 'cappedDays' => null], ['samples' => 31, 'cappedDays' => null], ['samples' => 31, 'cappedDays' => 30], ['samples' => 31, 'cappedDays' => 30]]);
+$pdo->exec("DELETE FROM vps_metrics WHERE monitor_id = 90 AND checked_at < DATE_SUB(NOW(), INTERVAL 1 DAY)");
 
 $by_key = [];
 foreach ($corr['correlations'] ?? [] as $c) {
@@ -3517,6 +3630,25 @@ check('žádost o obnovu se zapíše k účtu, bez jeho adresy', $pdo->query("SE
     FROM audit_log a JOIN users u ON u.id = a.actor_user_id WHERE a.action = 'password_reset_requested' ORDER BY a.id DESC LIMIT 1")->fetch(PDO::FETCH_NUM), [1, '']);
 check('a pro existující účet vrací totéž', $code, 200);
 check('odpověď neprozradí, jestli účet existuje', $fp1['message'] ?? 'a', $fp2['message'] ?? 'b');
+// To the database `bloodkíngs.eu` equals `bloodkings.eu`. The link went to the
+// typed address, so the owner of the first domain could take an account at the
+// second.
+$fp_ask = fn (string $email): int => api_post($base, 'action=forgot_password', ['email' => $email], tempnam(sys_get_temp_dir(), 'bk_fp3'))[0];
+$fp_state = fn (): array => [(int)$pdo->query("SELECT COUNT(*) FROM audit_log WHERE action = 'password_reset_requested'")->fetchColumn(),
+    $pdo->query("SELECT recipient FROM notification_log WHERE kind = 'password_reset' ORDER BY id")->fetchAll(PDO::FETCH_COLUMN),
+    $pdo->query("SELECT password_reset_token_hash FROM users WHERE id = 1")->fetchColumn()];
+$fp_later = fn () => $pdo->exec("UPDATE audit_log SET created_at = created_at - INTERVAL 11 MINUTE WHERE action = 'password_reset_requested'");
+$fp_later();
+$fp_asked = $fp_ask('admin@bloodkíngs.eu');
+[$fp_audit, $fp_mails, $fp_token] = $fp_state();
+check('odkaz jde na uloženou adresu účtu, ne na podobnou, kterou někdo napsal', [$fp_asked, $fp_audit, $fp_mails], [200, 2, ['admin@bloodkings.eu', 'admin@bloodkings.eu']]);
+// Anybody may ask, and each link ended the one before it.
+check('další žádost do deseti minut nic nepošle a poslaný odkaz nezruší', [$fp_ask('admin@bloodkings.eu'), $fp_state()], [200, [$fp_audit, $fp_mails, $fp_token]]);
+$fp_later();
+$fp_ask('admin@bloodkings.eu');
+[$fp_audit, $fp_mails, $fp_new_token] = $fp_state();
+check('po deseti minutách ano', [$fp_audit, count($fp_mails), $fp_new_token === $fp_token], [3, 3, false]);
+$pdo->exec("UPDATE users SET password_reset_token_hash = NULL, password_reset_expires = NULL WHERE id = 1");
 
 // --- Instalace ----------------------------------------------------------
 // The suite's own setup created the first account at the start, so the users
@@ -3641,6 +3773,36 @@ $stmt_cpu_count = $pdo->prepare("SELECT COUNT(*) FROM metrics_daily
 $stmt_cpu_count->execute([$sample_day]);
 check('opakovaná agregace nezaloží druhý řádek', (int)$stmt_cpu_count->fetchColumn(), 1);
 
+// A counter runs since the start of the device. A day and an hour of it were
+// its highest total minus its lowest, so a restart drew everything counted
+// since the previous one as that day's packets (the review of 27. 12.).
+$ct_before = date('Y-m-d', strtotime($sample_day . ' -1 day'));
+$ct_row = $pdo->prepare("INSERT INTO vps_metrics (monitor_id, fw_dropped, checked_at) VALUES (2, ?, ?)");
+foreach ([["{$ct_before} 23:58:00", 91000], ["{$ct_before} 23:59:00", 91010], ["{$sample_day} 00:00:00", 91030], ["{$sample_day} 00:01:00", 91040],
+    ["{$sample_day} 00:03:00", 5], ["{$sample_day} 00:04:00", 25]] as [$ct_at, $ct_total]) {
+    $ct_row->execute([$ct_total, $ct_at]);
+}
+// The check of a game server writes rows between the agent's own.
+$pdo->exec("INSERT INTO vps_metrics (monitor_id, ts_clients_online, checked_at) VALUES (2, 3, TIMESTAMP('{$sample_day}', '00:00:30'))");
+bk_rollup_daily_metrics($pdo, 2);
+bk_rollup_counter_days($pdo, 2);
+bk_rollup_counter_days($pdo, 2);
+$ct_daily = $pdo->query("SELECT day, metric_key, min_val, avg_val, max_val, samples FROM metrics_daily WHERE monitor_id = 2 AND metric_key LIKE 'fw\\_%' ORDER BY day, metric_key")->fetchAll(PDO::FETCH_ASSOC);
+check('den počítadla je součet přírůstků včetně toho přes půlnoc, a pod vlastním klíčem',
+    array_map(fn ($r) => [$r['day'], $r['metric_key'], (float)$r['min_val'], (int)round((float)$r['avg_val'] * (int)$r['samples']), (float)$r['max_val'], (int)$r['samples']], $ct_daily),
+    [[$ct_before, 'fw_dropped_inc', 10.0, 10, 10.0, 1], [$sample_day, 'fw_dropped_inc', 10.0, 50, 20.0, 3]]);
+$ct_old = $pdo->prepare("INSERT INTO metrics_daily (monitor_id, day, metric_key, min_val, avg_val, max_val, samples) VALUES (2, DATE_SUB(CURDATE(), INTERVAL ? DAY), 'fw_dropped', ?, ?, ?, 1440)");
+foreach ([[43, 50, 100], [42, 100, 250], [41, 0, 300], [40, 300, 420]] as [$ct_ago, $ct_low, $ct_high]) {
+    $ct_old->execute([$ct_ago, $ct_low, $ct_low, $ct_high]);
+}
+[$ct_code, $ct_s] = api_get_auth($base, 'action=metric_series&monitor_id=2&metric=fw_dropped&period=90d', $cookie_jar);
+check('90 dní: restart nevyrobí špičku a dny z doby před verzí 0.1.6 zůstanou', [$ct_code, array_map(fn ($p) => (float)$p[1], $ct_s['points'] ?? [])], [200, [50.0, 150.0, 120.0, 10.0, 50.0]]);
+[$ct_code, $ct_hm] = api_get_auth($base, 'action=metric_heatmap&monitor_id=2&metric=fw_dropped&days=3', $cookie_jar);
+$ct_cells = array_column($ct_hm['days'] ?? [], null, 'day');
+check('a hodina v mřížce je součet přírůstků', [$ct_code, $ct_cells[$ct_before]['hours'][23] ?? null, $ct_cells[$sample_day]['hours'][0] ?? null, $ct_cells[$sample_day]['samples'][0] ?? null],
+    [200, 10, 50, 3]);
+$pdo->exec("DELETE FROM vps_metrics WHERE monitor_id = 2 AND (fw_dropped IS NOT NULL OR checked_at = TIMESTAMP('{$sample_day}', '00:00:30'))");
+
 $pdo->exec("DELETE FROM metrics_daily");
 for ($d = 400; $d >= 0; $d -= 20) {
     $val = 40 + (400 - $d) / 20;   // pomalu rostoucí zaplnění disku
@@ -3752,6 +3914,337 @@ ksort($x106_modes);
 check('VPN na UDP kontroluje agent, web na veřejném routeru hosting (R106)', $x106_modes, ['OpenVPN' => 'agent', 'WireGuard VPN' => 'agent', 'nginx106' => 'active']);
 $pdo->exec("DELETE FROM monitors WHERE id = 9581");
 
+// A server whose agent reports into its TeamSpeak monitor. What was imported
+// from it was checked on the machine's own name and down from the start.
+$ds_found = json_encode(['agent_last_seen' => time(), 'hostname' => 'donald', 'discovered_services' => [
+    ['name' => 'TeamSpeak', 'type' => 'teamspeak', 'port' => 10011, 'confidence' => 74, 'evidence' => ['process', 'port', 'active_verify']],
+    ['name' => 'PostgreSQL', 'type' => 'postgresql', 'port' => 5432, 'confidence' => 99, 'evidence' => ['process', 'port', 'config', 'active_verify']],
+    ['name' => 'Mosquitto', 'type' => 'mosquitto', 'port' => 1883, 'confidence' => 25, 'evidence' => ['config'], 'missing' => ['process', 'port']],
+]]);
+$pdo->exec("INSERT INTO assets (id, name) VALUES (9591, 'DS server')");
+$pdo->prepare("INSERT INTO monitors (id, name, type, target, port, status, asset_id, category, agent_key, last_details) VALUES
+    (9591, 'DS hlasový server', 'teamspeak', 'ds.example.test:8200', NULL, 'up', 9591, 'Test', 'k9591-agent-key', ?)")->execute([$ds_found]);
+$pdo->exec("INSERT INTO monitors (id, name, type, target, port, status, asset_id, category) VALUES
+    (9592, 'DS podruhé', 'teamspeak', 'donald', 10011, 'down', 9591, 'Test'), (9593, 'DS Discord', 'discord', '123456789012345678', NULL, 'up', 9591, 'Test')");
+$ds_row = fn (int $id): array => $pdo->query("SELECT type, target, port, status, asset_id FROM monitors WHERE id = {$id}")->fetch(PDO::FETCH_ASSOC) ?: [];
+try {
+    $ds_offer = [];
+    foreach (api_get_auth($base, 'action=discovered_services', $cookie_jar)[1]['services'] ?? [] as $s) {
+        if ((int)$s['sourceMonitorId'] === 9591) {
+            $ds_offer[$s['name']] = [$s['mode'], $s['target'], $s['process'], $s['importBlocked'] !== null];
+        }
+    }
+    check('TeamSpeak zařízení se podruhé nenabídne, ostatní mají adresu zvenku a proces', $ds_offer, [
+        'PostgreSQL' => ['active', 'ds.example.test', 'postgres', false], 'Mosquitto' => ['active', 'ds.example.test', null, true]]);
+
+    $ds_import = fn (array $more): array => api_post($base, 'action=import_discovered_service', $more + ['name' => 'DS databáze', 'type' => 'postgresql',
+        'port' => 5432, 'target' => 'nonexistent.invalid', 'process' => 'postgres', 'mode' => 'active', 'sourceMonitorId' => 9591], $cookie_jar);
+    [$ds_code, $ds_new] = $ds_import([]);
+    $ds_id = (int)($ds_new['id'] ?? 0);
+    check('kam se hosting nepřipojí, to hlídá agent', [$ds_code, $ds_new['agentTookOver'] ?? null, $ds_row($ds_id)],
+        [200, true, ['type' => 'agent_service', 'target' => 'postgres', 'port' => 5432, 'status' => 'unknown', 'asset_id' => 9591]]);
+    check_true('a událost to říká', str_contains((string)$pdo->query("SELECT description FROM monitor_events WHERE monitor_id = {$ds_id}")->fetchColumn(), 'hlídá ji agent'));
+    [$ds_code, $ds_refused] = $ds_import(['name' => 'DS bez procesu', 'type' => 'web', 'port' => null, 'process' => '']);
+    check('bez procesu a portu import skončí důvodem a nic nezaloží', [$ds_code, str_contains((string)($ds_refused['error'] ?? ''), 'nejde připojit'),
+        (int)$pdo->query("SELECT COUNT(*) FROM monitors WHERE name = 'DS bez procesu'")->fetchColumn()], [400, true, 0]);
+    [$ds_code] = $ds_import(['name' => 'DS jméno stroje', 'target' => 'donald']);
+    check('jméno stroje import odmítne', $ds_code, 400);
+
+    // The agent of a TeamSpeak monitor judges them like the one of a server.
+    $ds_report = function (array $processes, array $more = []) use ($base, $agent_payload): int {
+        return bk_raw_request($base . '/agent_api.php', ['Content-Type: application/json'], (string)json_encode(
+            $more + ['agent_key' => 'k9591-agent-key', 'processes' => $processes, 'ports' => [22, 10011]] + $agent_payload))[0];
+    };
+    check('hlášení do monitoru TeamSpeaku posoudí hlídaný proces', [$ds_report(['ts3server', 'postgres']), $ds_row($ds_id)['status'] ?? null], [200, 'up']);
+    $ds_report(['ts3server']);
+    $ds_report(['ts3server']);
+    check('proces, který zmizel, je výpadek', $ds_row($ds_id)['status'] ?? null, 'down');
+
+    $ds_flags = function () use ($base, $cookie_jar): array {
+        $flags = [];
+        foreach (api_get_auth($base, 'action=monitors', $cookie_jar)[1]['monitors'] ?? [] as $m) {
+            if (in_array((int)$m['id'], [9591, 9592, 9593], true)) {
+                $flags[(int)$m['id']] = !empty($m['unreachableTarget']);
+            }
+        }
+        ksort($flags);
+        return $flags;
+    };
+    check('nedosažitelný cíl: jméno stroje ano, veřejná adresa a číslo Discordu ne', $ds_flags(), [9591 => false, 9592 => true, 9593 => false]);
+    $pdo->exec("UPDATE monitors SET target = 'donald' WHERE id = 9591");
+    check('monitoru s jediným agentem zařízení se převod nenabídne', $ds_flags(), [9591 => false, 9592 => true, 9593 => false]);
+    check('a převést nejde, přišel by o agenta', [api_post($base, 'action=convert_to_agent_check', ['id' => 9591, 'process' => 'ts3server'], $cookie_jar)[0],
+        $ds_row(9591)['type'] ?? null], [400, 'teamspeak']);
+    check('druhý monitor převezme agent TeamSpeaku', [api_post($base, 'action=convert_to_agent_check', ['id' => 9592, 'process' => 'ts3server'], $cookie_jar)[0],
+        $ds_report(['ts3server']), array_slice($ds_row(9592), 0, 4)], [200, 200, ['type' => 'agent_service', 'target' => 'ts3server', 'port' => 10011, 'status' => 'up']]);
+    check('a převodem nezmizí z veřejné stránky', in_array(9592, array_map('intval', array_column(api_get($base, 'action=monitors&scope=public')[1]['monitors'] ?? [], 'id')), true), true);
+
+    // The check from the hosting and the agent write into one monitor. The agent's own version is not that of the
+    // game, and the public page called it so until the next check.
+    $ds_details = fn (int $id): array => json_decode((string)$pdo->query("SELECT last_details FROM monitors WHERE id = {$id}")->fetchColumn(), true) ?: [];
+    $pdo->prepare('UPDATE monitors SET last_details = ? WHERE id = 9591')->execute([json_encode(['version' => '3.13.7 [Build: 1]', 'agent_last_seen' => time() - 300])]);
+    $ds_report(['ts3server'], ['version' => '0.1.7']);
+    check('verze hry přežije hlášení agenta, ten má svoji', [$ds_details(9591)['version'] ?? null, $ds_details(9591)['agent_version'] ?? null], ['3.13.7 [Build: 1]', '0.1.7']);
+
+    // The app asks the same way: an agent reports there when the list says when (hasAgent in lib/monitor-type.ts).
+    $ds_seen = array_column(api_get_auth($base, 'action=monitors', $cookie_jar)[1]['monitors'] ?? [], 'agentLastSeen', 'id');
+    check('seznam monitorů říká, kdy hlásil agent do monitoru TeamSpeaku', [is_int($ds_seen[9591] ?? null) && abs($ds_seen[9591] - time()) < 60, array_key_exists(9593, $ds_seen), $ds_seen[9593] ?? null], [true, true, null]);
+
+    // A tile of a machine is offered by its agent, not by the type of its monitor.
+    $pdo->exec('INSERT INTO vps_metrics (monitor_id, cpu_usage) VALUES (9593, 5)');
+    $ds_tiles = array_column(api_get_auth($base, 'action=dashboard_layout', $cookie_jar)[1]['catalog'] ?? [], 'available', 'key');
+    check('dlaždici stroje nabídne TeamSpeak s agentem, Discord ne', [$ds_tiles['metric_cpu_9591'] ?? null, $ds_tiles['metric_ram_9591'] ?? null, isset($ds_tiles['metric_cpu_9593'])], [true, true, false]);
+
+    // Between two reports of the agent the check adds a row a minute with the load and the people only.
+    $pdo->exec('DELETE FROM vps_metrics WHERE monitor_id = 9591');
+    [$ds_rows, $ds_total] = [[], 1000];
+    for ($i = 0; $i < 30; $i++) {
+        $ds_total += 10 + $i;
+        $ds_ago = (30 - $i) * 300;
+        $ds_rows[] = "(9591, 10, 1234, {$ds_total}, " . 3 * $ds_total . ", NULL, NOW() - INTERVAL {$ds_ago} SECOND)";
+        foreach ([60, 120, 180, 240] as $ds_later) {
+            $ds_rows[] = '(9591, 10, NULL, NULL, NULL, 3, NOW() - INTERVAL ' . ($ds_ago - $ds_later) . ' SECOND)';
+        }
+    }
+    $pdo->exec('INSERT INTO vps_metrics (monitor_id, cpu_usage, conntrack_count, tcp_retrans, fw_dropped, ts_clients_online, checked_at) VALUES ' . implode(', ', $ds_rows));
+    $ds_related = array_column(api_get_auth($base, 'action=metric_detail&monitor_id=9591&metric=cpu', $cookie_jar)[1]['related'] ?? [], 'latest', 'key');
+    check('související metriky mají poslední hodnotu agenta i mezi jeho hlášeními, počítadlo přírůstek',
+        [$ds_related['conntrack_count'] ?? null, $ds_related['tcp_retrans'] ?? null, $ds_related['ts_clients'] ?? null], [1234, 39, 3]);
+    $ds_pairs = array_column(api_get_auth($base, 'action=metric_correlations&monitor_id=9591&metric=tcp_retrans&period=24h&all=1', $cookie_jar)[1]['correlations'] ?? [], null, 'key');
+    check('korelace počítadel jdou přes řádky kontroly', [$ds_pairs['fw_dropped']['r'] ?? null, $ds_pairs['fw_dropped']['pairs'] ?? null], [1, 29]);
+    $pdo->exec('DELETE FROM vps_metrics WHERE monitor_id = 9591 AND conntrack_count IS NOT NULL AND checked_at > NOW() - INTERVAL 20 MINUTE');
+    $ds_related = array_column(api_get_auth($base, 'action=metric_detail&monitor_id=9591&metric=cpu', $cookie_jar)[1]['related'] ?? [], 'latest', 'key');
+    check('po dvaceti minutách bez agenta se jeho metriky nenabízejí', [isset($ds_related['conntrack_count']), $ds_related['ts_clients'] ?? null], [false, 3]);
+
+    // Another type is another check: what the old one found says nothing about it.
+    $ds_was = ['ssl_days_remaining' => 3, 'cert_state' => 'expired', 'cpanel_stats' => ['processes' => 4], 'last_ssl_warn' => 1, 'latency_alert_sent' => true];
+    $ds_agent_was = ['agent_last_seen' => time() - 60, 'cpu' => 7, 'cpu_alert_sent' => true];
+    $ds_retype = function (string $status, array $details, array $more) use ($pdo, $base, $cookie_jar, $ds_details): array {
+        $pdo->prepare("REPLACE INTO monitors (id, name, type, target, status, asset_id, category, last_checked, last_status_change, last_details, maintenance)
+            VALUES (9594, 'DS web', 'web', 'https://ds.example.test', ?, 9591, 'Test', NOW(), '2026-10-01 12:00:00', ?, ?)")->execute([$status, json_encode($details), (int)($status === 'maintenance')]);
+        [$code] = api_post($base, 'action=save_monitor', $more + ['id' => 9594, 'name' => 'DS web', 'type' => 'web', 'target' => 'https://ds.example.test', 'asset_id' => 9591,
+            'maintenance' => $status === 'maintenance'], $cookie_jar);
+        $row = $pdo->query('SELECT type, status, last_checked, last_status_change FROM monitors WHERE id = 9594')->fetch();
+        return [$code, $row['type'], $row['status'], $row['last_checked'] !== null, $row['last_status_change'] !== '2026-10-01 12:00:00', array_keys($ds_details(9594))];
+    };
+    check('stejný typ nic nemění', $ds_retype('up', $ds_was, []), [200, 'web', 'up', true, false, array_keys($ds_was)]);
+    check('ani napsaný velkými písmeny', $ds_retype('up', $ds_was, ['type' => ' WEB ']), [200, 'web', 'up', true, false, array_keys($ds_was)]);
+    check('z webu server: stav neznámý, certifikát a ostatní nálezy webu pryč', $ds_retype('up', $ds_was, ['type' => 'vps', 'target' => '']), [200, 'vps', 'unknown', false, true, []]);
+    check('z webu heartbeat také', $ds_retype('down', $ds_was, ['type' => 'heartbeat', 'target' => '', 'heartbeat_interval' => 3600]), [200, 'heartbeat', 'unknown', false, true, []]);
+    check('co hlásí agent, zůstane', $ds_retype('up', $ds_agent_was + $ds_was, ['type' => 'vps', 'target' => '']), [200, 'vps', 'unknown', false, true, array_keys($ds_agent_was)]);
+    check('údržba změnou typu nekončí', $ds_retype('maintenance', $ds_was, ['type' => 'vps', 'target' => '']), [200, 'vps', 'maintenance', false, false, []]);
+    // The page reads the stages of the last check, those of the website say nothing about a server.
+    $pdo->prepare("INSERT INTO monitor_logs (monitor_id, status, check_stages, source) VALUES (9594, 'up', ?, 'cron')")->execute([json_encode(['tls' => ['state' => 'expired']])]);
+    $ds_retype('up', $ds_was, ['type' => 'vps', 'target' => '']);
+    check('poslední řádek historie je nový začátek', $pdo->query('SELECT status, check_stages, error_message FROM monitor_logs WHERE monitor_id = 9594 ORDER BY id DESC LIMIT 1')->fetch(),
+        ['status' => 'unknown', 'check_stages' => null, 'error_message' => 'Monitor má jiný typ a čeká na první výsledek.']);
+} finally {
+    $ds_ids = implode(',', array_map('intval', $pdo->query("SELECT id FROM monitors WHERE asset_id = 9591")->fetchAll(PDO::FETCH_COLUMN)) ?: [0]);
+    foreach (['monitor_logs', 'vps_metrics', 'monitor_events', 'process_samples', 'incidents'] as $ds_table) {
+        $pdo->exec("DELETE FROM {$ds_table} WHERE monitor_id IN ({$ds_ids})");
+    }
+    $pdo->exec("DELETE FROM monitors WHERE id IN ({$ds_ids})");
+    $pdo->exec("DELETE FROM assets WHERE id = 9591");
+}
+
+// --- A service under its server (monitor_server.php) ---
+// Two shapes: a server with a TeamSpeak checked from outside and a process its
+// agent looks after (9661 to 9663), and a TeamSpeak that the agent reports into
+// itself, with a process beside it (9665 and 9666). Each has something more that
+// answers from outside, not asked about before the end (9664 and 9667).
+$sv_ids = '9661, 9662, 9663, 9664, 9665, 9666, 9667';
+$sv_cleanup = function () use ($pdo, $sv_ids): void {
+    foreach (['notification_log', 'monitor_logs', 'monitor_events', 'incidents', 'monitor_users'] as $sv_table) {
+        $pdo->exec("DELETE FROM {$sv_table} WHERE monitor_id IN ({$sv_ids})");
+    }
+    $pdo->exec("DELETE FROM monitors WHERE id IN ({$sv_ids})");
+    $pdo->exec('DELETE FROM assets WHERE id IN (9671, 9675)');
+    $pdo->exec("DELETE FROM users WHERE username = 'sv_tester'");
+};
+$sv_cleanup();
+$pdo->exec("INSERT INTO assets (id, name) VALUES (9671, 'SV stroj'), (9675, 'SV Donald')");
+$pdo->exec("INSERT INTO monitors (id, name, type, target, port, status, asset_id, category, is_public, agent_key) VALUES
+    (9661, 'SV web01', 'vps', 'sv-web01', NULL, 'up', 9671, 'Test', 0, 'k9661-agent-key'), (9662, 'SV hlas', 'teamspeak', 'sv.example.test', NULL, 'up', 9671, 'Test', 1, 'k9662-agent-key'),
+    (9663, 'SV broker', 'agent_service', 'mosquitto', 1883, 'up', 9671, 'Test', 1, 'k9663-agent-key'), (9665, 'SV Donald', 'teamspeak', 'sv2.example.test', NULL, 'up', 9675, 'Test', 0, 'k9665-agent-key'),
+    (9666, 'SV proces', 'agent_service', 'mysqld', NULL, 'up', 9675, 'Test', 0, 'k9666-agent-key'),
+    (9664, 'SV web', 'web', 'https://sv.example.test', NULL, 'unknown', 9671, 'Test', 0, 'k9664-agent-key'), (9667, 'SV port', 'port', 'sv2.example.test', 443, 'unknown', 9675, 'Test', 0, 'k9667-agent-key')");
+/** Status, minutes since its change and since the last check, and since the agent's report. */
+$sv_put = function (array $states) use ($pdo): void {
+    foreach ($states as $id => [$status, $changed, $checked, $agent]) {
+        $pdo->prepare('UPDATE monitors SET status = ?, last_status_change = NOW() - INTERVAL ? MINUTE, last_checked = NOW() - INTERVAL ? MINUTE, last_details = ? WHERE id = ?')
+            ->execute([$status, $changed, $checked, $agent === null ? null : json_encode(['agent_last_seen' => time() - 60 * $agent]), $id]);
+    }
+};
+$sv_list = fn (string $jar, string $more = ''): array => array_column(api_get_auth($base, "action=monitors{$more}", $jar)[1]['monitors'] ?? [], null, 'id');
+/** What the list, the monitor's page and the findings say of one monitor. */
+$sv_says = function (int $id, string $jar) use ($base, $sv_list): array {
+    $row = $sv_list($jar)[$id] ?? [];
+    $page = api_get_auth($base, "action=monitor_insights&monitor_id={$id}&lang=cs", $jar)[1];
+    $all = api_get_auth($base, 'action=findings&limit=500&lang=cs', $jar)[1]['findings'] ?? [];
+    $own = api_get_auth($base, "action=findings&monitor_id={$id}&lang=cs", $jar)[1]['findings'] ?? [];
+    $states = fn (array $findings): array => array_values(array_map(fn (array $f): array => [$f['kind'], $f['action']],
+        array_filter($findings, fn (array $f): bool => $f['monitorId'] === $id && $f['source'] === 'status')));
+    return ['stav' => [$row['status'] ?? null, $row['statusKey'] ?? null, $page['status']['key'] ?? null], 'server' => isset($row['server']) ? [$row['server']['name'], $row['server']['state']] : null,
+        's ním' => $row['downWithServer'] ?? null, 'rada' => $page['advice'] ?? null, 'nálezy' => $states($all), 'na stránce totéž' => $states($own) === $states($all),
+        'tipy' => array_values(array_filter(array_map(fn (array $f): string => $f['kind'], $own), fn (string $kind): bool => str_starts_with($kind, 'knowledge_tip_ts3_')))];
+};
+$sv_stored = fn (): array => [$pdo->query("SELECT id, status, last_status_change, last_checked FROM monitors WHERE id IN ({$sv_ids}) ORDER BY id")->fetchAll(PDO::FETCH_ASSOC),
+    ...array_map(fn (string $table): int => (int)$pdo->query("SELECT COUNT(*) FROM {$table}")->fetchColumn(), ['incidents', 'notification_log', 'monitor_logs', 'monitor_events'])];
+$sv_jar = tempnam(sys_get_temp_dir(), 'bk_test_sv');
+try {
+    // The TeamSpeak crashes and its server goes on.
+    $sv_put([9661 => ['up', 9000, 1, 1], 9662 => ['down', 5, 0, null], 9663 => ['up', 9000, 1, null], 9665 => ['down', 5, 0, 2], 9666 => ['up', 9000, 2, null]]);
+    $sv_runs = 'běží, ale tahle služba neodpovídá. Je potřeba se na ni podívat přímo na serveru, většinou pomůže restart.';
+    check('TeamSpeak spadl sám: server se hlásí a všude je táž rada', $sv_says(9662, $cookie_jar), ['stav' => ['down', 'down', 'down'], 'server' => ['SV web01', 'up'],
+        's ním' => false, 'rada' => "Server SV web01 {$sv_runs}", 'nálezy' => [['status_down', "Server SV web01 {$sv_runs}"]], 'na stránce totéž' => true, 'tipy' => []]);
+    $sv_calm = ['stav' => ['up', 'up', 'up'], 'server' => null, 's ním' => false, 'rada' => null, 'nálezy' => [], 'na stránce totéž' => true, 'tipy' => []];
+    check('ani server, ani druhá služba dole nejsou', [$sv_says(9661, $cookie_jar), $sv_says(9663, $cookie_jar)], [$sv_calm, array_replace($sv_calm, ['server' => ['SV web01', 'up']])]);
+    check('TeamSpeak s vlastním agentem totéž bez jména, proces vedle něj běží', [$sv_says(9665, $cookie_jar), $sv_says(9666, $cookie_jar)],
+        [['stav' => ['down', 'down', 'down'], 'server' => null, 's ním' => false, 'rada' => "Server {$sv_runs}", 'nálezy' => [['status_down', "Server {$sv_runs}"]], 'na stránce totéž' => true, 'tipy' => []],
+            array_replace($sv_calm, ['server' => ['SV Donald', 'up']])]);
+    check('stránka nikde neříká, že má server výpadek', str_contains((string)json_encode([$sv_list($cookie_jar), api_get_auth($base, 'action=findings&limit=500&lang=cs', $cookie_jar)[1]], JSON_UNESCAPED_UNICODE), 'SV web01 má výpadek'), false);
+
+    // The whole server goes, and only the outage of what is checked from outside is stored.
+    $sv_put([9661 => ['down', 10, 60, 60], 9662 => ['down', 58, 0, null], 9663 => ['unknown', 10, 60, null], 9665 => ['down', 12, 0, 14], 9666 => ['up', 9000, 14, null]]);
+    $pdo->exec("INSERT INTO monitor_logs (monitor_id, status, checked_at) VALUES (9663, 'up', NOW() - INTERVAL 2 HOUR)");
+    $sv_before = $sv_stored();
+    $sv_out = 'má výpadek, a s ním i tahle služba. Nejdřív je potřeba zprovoznit server.';
+    $sv_fell = ['stav' => ['down', 'down', 'down'], 'server' => ['SV web01', 'down'], 's ním' => true, 'rada' => "Server SV web01 {$sv_out}",
+        'nálezy' => [['status_down', "Server SV web01 {$sv_out}"]], 'na stránce totéž' => true, 'tipy' => []];
+    check('server má výpadek a služba, kterou hlídá agent, s ním', $sv_says(9663, $cookie_jar), $sv_fell);
+    $sv_lost = 'Server se neozývá. Je potřeba zjistit, jestli běží a jestli má připojení k internetu.';
+    check('u serveru samotného stojí, co zjistit', array_slice($sv_says(9661, $cookie_jar), 0, 5), ['stav' => ['down', 'down', 'down'], 'server' => null, 's ním' => false, 'rada' => $sv_lost, 'nálezy' => [['status_down', $sv_lost]]]);
+    check('TeamSpeak má výpadek svůj, rada je táž', $sv_says(9662, $cookie_jar), array_replace($sv_fell, ['s ním' => false]));
+    check('i u agenta v TeamSpeaku', [$sv_says(9665, $cookie_jar), $sv_says(9666, $cookie_jar)],
+        [array_replace($sv_fell, ['server' => null, 's ním' => false, 'rada' => "Server {$sv_out}", 'nálezy' => [['status_down', "Server {$sv_out}"]]]),
+            array_replace($sv_fell, ['server' => ['SV Donald', 'down'], 'rada' => "Server SV Donald {$sv_out}", 'nálezy' => [['status_down', "Server SV Donald {$sv_out}"]]])]);
+    $sv_rows = $sv_list($cookie_jar);
+    // The list is asked without a language and answers in that of the last call that named one.
+    $sv_told = fn (string $lang): array => [api_get_auth($base, "action=monitor_insights&monitor_id=9663&lang={$lang}", $cookie_jar)[1]['advice'] ?? null, $sv_list($cookie_jar)[9663]['advice'] ?? null];
+    check('větu dostane stránka ve svém jazyce, seznam jen druh rady', [$sv_told('en'), $sv_told('cs')],
+        [['Server SV web01 is down, and this service with it. Get the server running first.', 'out'], ["Server SV web01 {$sv_out}", 'out']]);
+    check('výpadek služby začíná výpadkem serveru, dostupnost ani odezvu nemá', [$sv_rows[9663]['lastStatusChange'] ?? 0, $sv_rows[9663]['server']['since'] ?? 1, $sv_rows[9663]['uptimeSeconds'] ?? null,
+        $sv_rows[9663]['responseMs'] ?? null], [$sv_rows[9661]['lastStatusChange'] ?? 2, $sv_rows[9661]['lastStatusChange'] ?? 2, null, null]);
+    $sv_page = api_get_auth($base, 'action=monitor_insights&monitor_id=9663&lang=cs', $cookie_jar)[1];
+    $sv_health = array_column(api_get_auth($base, 'action=health', $cookie_jar)[1]['assets'] ?? [], null, 'monitorId')[9663] ?? [];
+    check('věta souhrnu mluví o výpadku, skóre zdraví je dál z uloženého stavu', [$sv_page['statusSentence'] ?? null, $sv_page['health']['score'] ?? null,
+        array_values(array_intersect(['status_down', 'status_unknown_stale'], array_column($sv_page['health']['deductions'] ?? [], 'kind')))], ['SV broker je aktuálně nedostupný.', $sv_health['score'] ?? 'nic', ['status_unknown_stale']]);
+    $sv_public = array_column(api_get($base, 'action=monitors&scope=public')[1]['monitors'] ?? [], null, 'id');
+    check('veřejná stránka ukazuje stav vlastní kontroly a o serveru neví', [$sv_public[9663]['status'] ?? null, array_intersect(['server', 'downWithServer', 'advice'], array_keys($sv_public[9663] ?? [])), isset($sv_public[9661])], ['unknown', [], false]);
+    check('nic z toho se neuložilo, neotevřelo incident ani neposlalo zprávu', $sv_stored(), $sv_before);
+
+    // Whoever sees the services only learns that their server is down, not which one it is.
+    api_post($base, 'action=save_user', ['username' => 'sv_tester', 'email' => 'sv@example.com', 'role' => 'user', 'password' => 'SvTester123!', 'monitor_ids' => [9662, 9663]], $cookie_jar);
+    $sv_uid = (int)$pdo->query("SELECT id FROM users WHERE username = 'sv_tester'")->fetchColumn();
+    $pdo->exec("REPLACE INTO monitor_users (monitor_id, user_id) VALUES (9662, {$sv_uid}), (9663, {$sv_uid})");
+    api_post($base, 'action=login', ['username' => 'sv_tester', 'password' => 'SvTester123!'], $sv_jar, '');
+    check('uživatel jen se službami: výpadek a rada beze jména serveru', $sv_says(9663, $sv_jar), array_replace($sv_fell, ['server' => null, 'rada' => "Server {$sv_out}", 'nálezy' => [['status_down', "Server {$sv_out}"]]]));
+    $sv_raw = implode(' ', array_map(fn (string $query): string => (string)api_get_auth($base, $query, $sv_jar)[2],
+        ['action=monitors', 'action=findings&limit=500&lang=cs', 'action=monitor_insights&monitor_id=9662&lang=cs', 'action=monitor_insights&monitor_id=9663&lang=cs']));
+    check('jméno serveru v odpovědích není', [str_contains($sv_raw, 'SV broker'), str_contains($sv_raw, 'web01'), str_contains($sv_raw, '9661')], [true, false, false]);
+    $pdo->exec("REPLACE INTO monitor_users (monitor_id, user_id) VALUES (9661, {$sv_uid})");
+    check('kdo vidí i server, vidí i jeho jméno', [array_keys($sv_list($sv_jar)), $sv_says(9663, $sv_jar)], [[9661, 9662, 9663], $sv_fell]);
+
+    // Only the agent stopped: the TeamSpeak answers from outside, so the machine most likely runs.
+    $sv_put([9662 => ['up', 9000, 0, null]]);
+    $sv_alive = 'Server nejspíš běží, něco na něm pořád odpovídá. Přestal z něj hlásit agent, je potřeba ho zkontrolovat přímo na serveru.';
+    check('zmlkl jen agent: server nejspíš běží a jeho služba s ním dole není', [array_slice($sv_says(9661, $cookie_jar), 0, 5), $sv_list($cookie_jar)[9661]['advice'] ?? null, array_slice($sv_says(9663, $cookie_jar), 0, 4)],
+        [['stav' => ['down', 'down', 'down'], 'server' => null, 's ním' => false, 'rada' => $sv_alive, 'nálezy' => [['status_down', $sv_alive]]], 'agent',
+            ['stav' => ['unknown', 'unknown_stale', 'unknown_stale'], 'server' => ['SV web01', 'agent_silent'], 's ním' => false, 'rada' => null]]);
+
+    // Only a website answers, as one behind a CDN does also without its server.
+    // Nobody may claim by that that the server runs, and a silent agent restarts nothing.
+    $sv_put([9662 => ['down', 5, 0, null], 9664 => ['up', 9000, 0, null], 9665 => ['down', 12, 0, 14], 9667 => ['up', 9000, 0, null]]);
+    $sv_likely = 'nejspíš běží, něco na něm pořád odpovídá. Na tuhle službu je potřeba se podívat přímo na serveru.';
+    $sv_down = fn (?array $server, string $advice): array => ['stav' => ['down', 'down', 'down'], 'server' => $server, 's ním' => false, 'rada' => $advice, 'nálezy' => [['status_down', $advice]]];
+    $sv_kind = fn (int $id): array => [array_slice($sv_says($id, $cookie_jar), 0, 5), $sv_list($cookie_jar)[$id]['advice'] ?? null];
+    check('agent mlčí a odpovídá jen web: o spadlé službě se netvrdí, že její server běží', [$sv_kind(9662), $sv_kind(9665)],
+        [[$sv_down(['SV web01', 'agent_silent'], "Server SV web01 {$sv_likely}"), 'agent'], [$sv_down(null, "Server {$sv_likely}"), 'agent']]);
+    $sv_put([9661 => ['up', 9000, 4, 4], 9662 => ['down', 1, 0, null]]);
+    check('spadla po posledním slově agenta: totéž, ale agent ještě mlčet nemusí', $sv_kind(9662), [$sv_down(['SV web01', 'up'], "Server SV web01 {$sv_likely}"), 'likely']);
+    $sv_put([9661 => ['up', 9000, 0, 0]]);
+    check('agent se ozval, server běží', $sv_kind(9662), [$sv_down(['SV web01', 'up'], "Server SV web01 {$sv_runs}"), 'runs']);
+
+    // It is back: the agent's first word about the service decides again.
+    $sv_put([9661 => ['up', 1, 1, 1]]);
+    check('server je zpátky a o službě se čeká na slovo agenta', array_slice($sv_says(9663, $cookie_jar), 0, 4), ['stav' => ['unknown', 'unknown_stale', 'unknown_stale'], 'server' => ['SV web01', 'up'], 's ním' => false, 'rada' => null]);
+    $pdo->exec('UPDATE monitors SET archived_at = NOW() WHERE id = 9661');
+    check('server v archivu o službě nic neříká', [$sv_says(9663, $cookie_jar)['server'], $sv_list($cookie_jar, '&archived=1')[9661]['server'] ?? null], [null, null]);
+} finally {
+    @unlink($sv_jar);
+    $sv_cleanup();
+}
+
+// --- A monitor put under a server in the form, and taken off it ---
+$mv = [];
+$mv_of = function (string $who) use ($pdo, &$mv): array {
+    return $pdo->query("SELECT name, type, target, port, asset_id, restart_service FROM monitors WHERE id = {$mv[$who]['id']}")->fetch(PDO::FETCH_ASSOC) ?: [];
+};
+/** Saves a monitor as the form does, on the device it has or the one in $with. The code and the error. */
+$mv_save = function (string $who, array $with = []) use ($base, $cookie_jar, $mv_of, &$mv): array {
+    [$code, $body] = api_post($base, 'action=save_monitor', $with + ['id' => $mv[$who]['id']] + $mv_of($who), $cookie_jar);
+    return [$code, $body['error'] ?? null];
+};
+/** The name of its device, whether it is the server there, and the server it runs on. */
+$mv_place = function (string ...$names) use ($pdo, $sv_list, $cookie_jar, $mv_of, &$mv): array {
+    $rows = $sv_list($cookie_jar);
+    return array_map(fn (string $who): array => [$pdo->query('SELECT name FROM assets WHERE id = ' . (int)$mv_of($who)['asset_id'])->fetchColumn(),
+        $rows[$mv[$who]['id']]['isServer'] ?? null, $rows[$mv[$who]['id']]['server']['name'] ?? null], $names);
+};
+$mv_asset = function (string $who) use (&$mv): array {
+    return ['asset_id' => $mv[$who]['asset_id']];
+};
+try {
+    foreach (['web01' => 'vps', 'web02' => 'vps', 'hlas' => 'teamspeak', 'Donald' => 'teamspeak'] as $mv_name => $mv_type) {
+        $mv[$mv_name] = bk_monitor_create($pdo, ['name' => "MV {$mv_name}", 'type' => $mv_type, 'target' => 'mv.example.test']);
+    }
+    $mv['broker'] = bk_monitor_create($pdo, ['name' => 'MV broker', 'type' => 'agent_service', 'target' => 'mosquitto'], $mv['web01']['asset_id']);
+    $pdo->prepare('UPDATE monitors SET last_details = ? WHERE id = ?')->execute([json_encode(['agent_last_seen' => time()]), $mv['Donald']['id']]);
+    check('server je ten, do kterého hlásí agent, i když je to TeamSpeak', $mv_place('web01', 'hlas', 'Donald', 'broker'),
+        [['MV web01', true, null], ['MV hlas', false, null], ['MV Donald', true, null], ['MV web01', false, 'MV web01']]);
+
+    check('monitor jde zařadit pod server a jeho prázdné zařízení zmizí', [$mv_save('hlas', $mv_asset('web01')), $mv_place('hlas'),
+        (int)$pdo->query("SELECT COUNT(*) FROM assets WHERE id = {$mv['hlas']['asset_id']}")->fetchColumn()], [[200, null], [['MV web01', false, 'MV web01']], 0]);
+    check('další uložení ho tam nechá', [$mv_save('hlas'), $mv_place('hlas')], [[200, null], [['MV web01', false, 'MV web01']]]);
+    check('a jde zase osamostatnit', [$mv_save('hlas', ['asset_id' => null, 'new_asset_name' => 'MV hlas']), $mv_place('hlas')], [[200, null], [['MV hlas', false, null]]]);
+
+    // A service the agent looks after goes nowhere without one.
+    $mv['hlas']['asset_id'] = (int)$mv_of('hlas')['asset_id'];
+    $mv_assets = fn (): int => (int)$pdo->query('SELECT COUNT(*) FROM assets')->fetchColumn();
+    $mv_before = $mv_assets();
+    $mv_no_agent = [400, 'Tuhle službu hlídá agent, takže musí být na serveru, ze kterého nějaký hlásí.'];
+    check('služba pod agentem nejde osamostatnit ani dát tam, kde agent není', [$mv_save('broker', ['asset_id' => null]), $mv_save('broker', ['asset_id' => null, 'new_asset_name' => 'MV sama']),
+        $mv_save('broker', ['new_asset_name' => 'MV sama']), $mv_save('broker', $mv_asset('hlas')), $mv_place('broker'), $mv_assets()],
+        [$mv_no_agent, $mv_no_agent, $mv_no_agent, $mv_no_agent, [['MV web01', false, 'MV web01']], $mv_before]);
+    // Its restart by itself was allowed on the first server only.
+    $pdo->exec("UPDATE monitors SET restart_service = 'mosquitto' WHERE id = {$mv['broker']['id']}");
+    $mv_rule = fn (): array => [$mv_of('broker')['restart_service'],
+        $pdo->query("SELECT action FROM audit_log WHERE target_type = 'monitor' AND target_id = {$mv['broker']['id']} ORDER BY id")->fetchAll(PDO::FETCH_COLUMN)];
+    check('uložení na místě pravidlo o restartu nechá', [$mv_save('broker')[0], $mv_rule()], [200, ['mosquitto', ['monitor_updated']]]);
+    check('na jiném serveru ho hlídá tamní agent a pravidlo o restartu skončí', [$mv_save('broker', $mv_asset('web02')), $mv_place('broker'), $mv_rule()],
+        [[200, null], [['MV web02', false, 'MV web02']], [null, ['monitor_updated', 'monitor_updated', 'service_restart_off']]]);
+
+    // The link to the hosting's panel hangs on the device, with who may use it.
+    $mv_hosted = $mv['hlas']['asset_id'];
+    $pdo->exec("INSERT INTO hosting_links (asset_id, panel_origin, api_key, api_hash) VALUES ({$mv_hosted}, 'https://panel.example.test', 'x', 'y')");
+    $mv_links = fn (): int => (int)$pdo->query("SELECT COUNT(*) FROM hosting_links WHERE asset_id = {$mv_hosted}")->fetchColumn();
+    $mv_hosting = [409, 'Zařízení tohoto monitoru je propojené s panelem hostingu a jiný monitor na něm není. Přesunem by propojení zmizelo. Nejdřív ho v nastavení monitoru odeberte, potom ho založte u serveru.'];
+    check('poslední monitor zařízení s panelem hostingu se nepřesune', [$mv_save('hlas', $mv_asset('web01')), $mv_place('hlas'), $mv_links()], [$mv_hosting, [['MV hlas', false, null]], 1]);
+    $mv['web'] = bk_monitor_create($pdo, ['name' => 'MV web', 'type' => 'web', 'target' => 'https://mv.example.test'], $mv_hosted);
+    $pdo->exec("UPDATE monitors SET archived_at = NOW() WHERE id = {$mv['web']['id']}");
+    check('ani když na něm zůstane jen něco v archivu', [$mv_save('hlas', $mv_asset('web01')), $mv_links()], [$mv_hosting, 1]);
+    $pdo->exec("UPDATE monitors SET archived_at = NULL WHERE id = {$mv['web']['id']}");
+    check('když na něm něco zůstane, přesune se a propojení je dál u něj', [$mv_save('hlas', $mv_asset('web01')), $mv_place('hlas'), $mv_links()], [[200, null], [['MV web01', false, 'MV web01']], 1]);
+} finally {
+    $mv_ids = implode(',', array_column($mv, 'id') ?: [0]);
+    foreach (['monitor_events', 'monitor_logs'] as $mv_table) {
+        $pdo->exec("DELETE FROM {$mv_table} WHERE monitor_id IN ({$mv_ids})");
+    }
+    $pdo->exec("DELETE FROM audit_log WHERE target_type = 'monitor' AND target_id IN ({$mv_ids})");
+    $pdo->exec("DELETE FROM monitors WHERE id IN ({$mv_ids})");
+    $pdo->exec("DELETE FROM assets WHERE name LIKE 'MV %'");
+}
+
 // R330: a process list went into last_details as sent, and monitor.php
 // printed its numbers raw. What is stored is what /app reads now.
 check('hlášení se zlým seznamem procesů projde', $post_agent(['top_cpu_processes' => [
@@ -3768,12 +4261,14 @@ $pdo->exec("DELETE FROM process_samples WHERE monitor_id = 2 AND (name LIKE '<im
 
 // R163: monitors.port is the ServerQuery port; the agent's counts pair by the voice port.
 $pdo->exec("INSERT INTO monitors (id, name, type, target, port, status, agent_key) VALUES (9163, 'R163 TS', 'teamspeak', 'ts163.example.test', 10011, 'up', 'k163-agent-key')");
-$x163_post = function (string $target) use ($pdo, $base): ?int {
-    $pdo->prepare("UPDATE monitors SET target = ?, last_details = NULL WHERE id = 9163")->execute([$target]);
+$x163_post = function (string $target, ?array $servers = null) use ($pdo, $base): ?int {
+    if ($servers === null) {
+        $pdo->prepare("UPDATE monitors SET target = ?, last_details = NULL WHERE id = 9163")->execute([$target]);
+    }
     $ch = curl_init($base . '/agent_api.php');
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_POST => true, CURLOPT_TIMEOUT => 20,
         CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-        CURLOPT_POSTFIELDS => json_encode(['agent_key' => 'k163-agent-key', 'cpu' => 5.0, 'teamspeak_servers' => [
+        CURLOPT_POSTFIELDS => json_encode(['agent_key' => 'k163-agent-key', 'cpu' => 5.0, 'teamspeak_servers' => $servers ?? [
             ['port' => 9987, 'clients_online' => 5, 'clients_max' => 32, 'name' => 'Výchozí'],
             ['port' => 8200, 'clients_online' => 2, 'clients_max' => 16, 'name' => 'Jiný port'],
         ]])]);
@@ -3782,6 +4277,9 @@ $x163_post = function (string $target) use ($pdo, $base): ?int {
 };
 check('cíl bez portu páruje výchozí hlasový port, ne port ServerQuery', $x163_post('ts163.example.test'), 5);
 check('cíl s portem páruje ten hlasový port', $x163_post('ts163.example.test:8200'), 2);
+// ServerQuery gave no answer: how many people are there now nobody knows.
+check('hlášení bez tohoto serveru starý počet lidí nenechá', [$x163_post('', [['port' => 9987, 'clients_online' => 5, 'clients_max' => 32]]),
+    $x163_post('ts163.example.test:8200'), $x163_post('', [])], [null, 2, null]);
 $pdo->exec("DELETE FROM vps_metrics WHERE monitor_id = 9163");
 $pdo->exec("DELETE FROM monitor_logs WHERE monitor_id = 9163");
 $pdo->exec("DELETE FROM monitors WHERE id = 9163");
@@ -4095,7 +4593,13 @@ check_true('obnovený monitor je zpět v seznamu', in_array(97, $arc_ids($arc_li
 check('a jeho stav je neznámý do příští kontroly', $pdo->query("SELECT status FROM monitors WHERE id = 97")->fetchColumn(), 'unknown');
 check('hlášení obnoveného monitoru se zase uloží', $post_agent(['agent_key' => 'archive-test-key-97']), 200);
 check_true('archivace i obnovení jsou v auditu', (int)$pdo->query("SELECT COUNT(*) FROM audit_log WHERE action IN ('monitor_archived', 'monitor_restored') AND target_id = 97")->fetchColumn() === 2);
-$pdo->exec("DELETE FROM monitors WHERE id = 97");
+// Deleted, nobody would ever come back to close its incident. It stayed open
+// for good and the escalation called it an outage that lasts.
+$pdo->exec("INSERT INTO incidents (title, impact, status, monitor_id) VALUES ('Výpadek: Starý router', 'major', 'investigating', 97)");
+$arc_incident = (int)$pdo->lastInsertId();
+[$arc_delete] = api_post($base, 'action=delete_monitor', ['id' => 97], $cookie_jar);
+check('smazání monitoru uzavře i jeho incident a napíše proč', [$arc_delete, $pdo->query("SELECT CONCAT(i.status, ', ', i.resolved_at IS NOT NULL, ', ', u.message) FROM incidents i
+    JOIN incident_updates u ON u.incident_id = i.id WHERE i.id = {$arc_incident}")->fetchColumn()], [200, 'resolved, 1, Monitor byl smazán, incident je uzavřen.']);
 
 // --- Install details for an agent ------------------------------------------------------
 //
@@ -4242,11 +4746,23 @@ $pdo->exec("INSERT INTO monitor_logs (monitor_id, status, response_time, checked
 $r39_latency = function () use ($base, $cookie_jar) {
     [, $ps] = api_get_auth($base, 'action=public_status', $cookie_jar);
     $node = array_values(array_filter($ps['nodes'] ?? [], fn ($n) => $n['name'] === 'R39 uzel'))[0] ?? null;
-    return $node === null ? 'chybí' : $node['latencyMs'];
+    [, $list] = api_get_auth($base, 'action=monitors', $cookie_jar);
+    return [$node === null ? 'chybí' : $node['latencyMs'], array_column($list['monitors'] ?? [], 'responseMs', 'id')[9039] ?? null];
 };
-check('uzel bez nedávné kontroly nemá starou latenci', $r39_latency(), null);
+check('uzel bez nedávné kontroly nemá starou latenci, na mapě ani v seznamu', $r39_latency(), [null, null]);
+$pdo->exec("INSERT INTO monitor_logs (monitor_id, status, response_time, source, checked_at) VALUES (9039, 'up', 180, 'probe', NOW())");
+check('odezva regionální sondy není odezva monitoru', $r39_latency(), [null, null]);
 $pdo->exec("INSERT INTO monitor_logs (monitor_id, status, response_time, checked_at) VALUES (9039, 'up', 25, NOW())");
-check('čerstvá kontrola latenci má', $r39_latency(), 25);
+check('čerstvá kontrola latenci má', $r39_latency(), [25, 25]);
+// Cron once an hour: its last answer stands until the next run, the one before it does not.
+$pdo->exec("UPDATE monitor_logs SET checked_at = NOW() - INTERVAL 50 MINUTE WHERE monitor_id = 9039 AND response_time = 25");
+$r39_rhythm = $pdo->query("SELECT key_value FROM settings WHERE key_name = 'collection_rhythm'")->fetchColumn();
+$pdo->prepare("REPLACE INTO settings (key_name, key_value) VALUES ('collection_rhythm', ?)")->execute([json_encode(['at' => time() - 3000, 'step' => 3600, 'standstills' => []])]);
+check('při cronu jednou za hodinu platí odezva i po padesáti minutách', $r39_latency(), [25, 25]);
+$pdo->exec("DELETE FROM settings WHERE key_name = 'collection_rhythm'");
+if ($r39_rhythm !== false) {
+    $pdo->prepare("INSERT INTO settings (key_name, key_value) VALUES ('collection_rhythm', ?)")->execute([$r39_rhythm]);
+}
 $pdo->exec("DELETE FROM monitor_logs WHERE monitor_id = 9039");
 $pdo->exec("DELETE FROM monitors WHERE id = 9039");
 
@@ -4380,6 +4896,8 @@ check('TS3: čerstvé hlášení agenta se hodnotí', $ta_areas($ta_agent + ['ag
 check('TS3: čerstvé půjčené od agenta stroje taky', $ta_areas($ta_agent + ['borrowed_agent_last_seen' => time() - 60]), ['process' => 'ok', 'vps' => 'ok']);
 check('TS3: hlášení staré hodinu se nehodnotí', $ta_areas($ta_agent + ['agent_last_seen' => time() - 3600]), ['process' => 'na', 'vps' => 'na']);
 check('TS3: proces chybí jen podle čerstvého hlášení', $ta_areas(['cpu' => 10, 'ram' => 20, 'agent_last_seen' => time() - 3600]), ['process' => 'na', 'vps' => 'na']);
+check('TS3: chybějící proces se pozná i na stroji, který nic nedělá', $ta_areas(['cpu' => 0, 'ram' => 20, 'agent_last_seen' => time() - 60])['process'], 'fail');
+check('TS3: bez zátěže stroje se o procesu nic netvrdí', $ta_areas(['ram' => 20, 'agent_last_seen' => time() - 60])['process'], 'na');
 
 // --- A tip names who loaded the machine over the whole period (R147) ------------
 // The duration is in minutes, the tip's process history wants seconds: the window
@@ -4411,10 +4929,10 @@ $pdo->exec("DELETE FROM monitors WHERE id = 147");
 // Two more lookups used to follow, by target address and for any agent reporting
 // ts3_process. They ordered by a column monitors does not have, so they never
 // ran; this holds the line if someone reaches for them again.
-$pdo->exec("DELETE FROM monitors WHERE id IN (148, 149, 150)");
+$pdo->exec("DELETE FROM monitors WHERE id BETWEEN 146 AND 151");
 $pdo->exec("DELETE FROM assets WHERE id = 148");
 $pdo->exec("INSERT INTO assets (id, name) VALUES (148, 'R82 stroj')");
-$bd_agent = json_encode(['cpu' => 12, 'ts3_process' => ['pid' => 1], 'agent_last_seen' => 1790000000]);
+$bd_agent = json_encode(['cpu' => 12, 'ts3_process' => ['pid' => 1], 'agent_last_seen' => 1790000000, 'swap_pct' => 35, 'log_errors_24h' => 8, 'entropy' => 256]);
 $pdo->prepare("INSERT INTO monitors (id, name, type, target, status, category, agent_key, last_details, asset_id) VALUES
     (148, 'R82 agent', 'vps', 'r82.example.test', 'up', 'Test', 'r82-key', ?, 148)")->execute([$bd_agent]);
 $pdo->exec("INSERT INTO monitors (id, name, type, target, status, category, asset_id) VALUES
@@ -4428,7 +4946,19 @@ $bd_own = [];
 bk_enrich_monitor_details($pdo, $bd_row(150), $bd_own, true);
 check('monitor na stejném stroji ano', [$bd_own['cpu'] ?? null, $bd_own['ts3_process'] ?? null], [12, ['pid' => 1]]);
 check('a s časem hlášení, ze kterého jsou (R48)', $bd_own['borrowed_agent_last_seen'] ?? null, 1790000000);
-$pdo->exec("DELETE FROM monitors WHERE id IN (148, 149, 150)");
+$bd_own = ['swap_pct' => 0, 'log_errors_24h' => 0, 'entropy' => null];
+bk_enrich_monitor_details($pdo, $bd_row(150), $bd_own, true);
+check('vlastní naměřená nula není mezera k doplnění, nezměřená hodnota ano', [$bd_own['swap_pct'], $bd_own['log_errors_24h'], $bd_own['entropy']], [0, 0, 256]);
+// Every monitor has an agent_key, so a website of the machine and an agent that was replaced stood in the way.
+$pdo->prepare("INSERT INTO monitors (id, name, type, target, status, category, agent_key, last_details, asset_id) VALUES
+    (146, 'R82 web', 'web', 'https://r82.example.test', 'up', 'Test', 'r82-web-key', '{\"ssl_days_remaining\":40}', 148),
+    (147, 'R82 starý agent', 'vps', 'r82-old.example.test', 'down', 'Test', 'r82-old-key', '{\"cpu\":99,\"agent_last_seen\":1780000000}', 148),
+    (151, 'R82 třetí agent', 'vps', 'r82-3.example.test', 'down', 'Test', 'r82-3-key', '{\"cpu\":98,\"agent_last_seen\":1785000000}', 148)")->execute();
+$bd_own = [];
+bk_enrich_monitor_details($pdo, $bd_row(150), $bd_own, true);
+check('z monitorů zařízení půjčuje ten, jehož agent hlásil naposledy',
+    [$bd_own['cpu'] ?? null, $bd_own['borrowed_agent_last_seen'] ?? null, isset($bd_own['ssl_days_remaining'])], [12, 1790000000, false]);
+$pdo->exec("DELETE FROM monitors WHERE id BETWEEN 146 AND 151");
 $pdo->exec("DELETE FROM assets WHERE id = 148");
 
 // --- A signed-in password prompt has the login's limit on guesses (R355) -----------
@@ -4459,6 +4989,48 @@ $pa_clear();
 check('po uplynutí zámku správné heslo projde', $pa_ok, 200);
 $pa_rows = (int)$pdo->query("SELECT COUNT(*) FROM audit_log WHERE action = 'login_failed'")->fetchColumn();
 check('správné heslo se nepočítá', $pa_rows, 0);
+// The database finds the account by a name with invisible characters behind
+// it, and a name longer than its column was never counted.
+$pa_guess = fn (string $name, string $password): int => api_post($base, 'action=login', ['username' => $name, 'password' => $password], tempnam(sys_get_temp_dir(), 'bk_test_pa'), '')[0];
+foreach (['krátké' => 3, 'delší než sloupec' => 60, 'delší než popis' => 25000] as $pa_what => $pa_times) {
+    $pa_tries = array_map(fn (int $i): int => $pa_guess('admin' . str_repeat("\u{200D}", $pa_times), 'nespravne-heslo'), range(1, 5));
+    check("jméno s neviditelnými znaky ({$pa_what}) limit na hesla neobejde",
+        [$pa_tries, $pa_guess('admin', $bk_test_admin_password)], [[401, 401, 401, 401, 401], 429]);
+    $pa_clear();
+}
+
+// --- A new password ends the other sign-ins of the account --------------------------
+// A browser left signed in, or a stolen cookie, kept every right after the
+// password was changed because of it.
+$pw_id = (int)api_post($base, 'action=save_user', ['username' => 'nove_heslo', 'email' => 'nove@example.com', 'role' => 'user', 'password' => 'PrvniHeslo123!'], $cookie_jar)[1]['id'];
+$pw_login = function (string $password) use ($base): array {
+    $jar = tempnam(sys_get_temp_dir(), 'bk_test_pw');
+    $answer = api_post($base, 'action=login', ['username' => 'nove_heslo', 'password' => $password], $jar, '')[1];
+    return [$jar, (string)($answer['csrfToken'] ?? '')];
+};
+$pw_in = fn (array $session): bool => (bool)(api_get_auth($base, 'action=session', $session[0])[1]['authenticated'] ?? null);
+$pw_here = $pw_login('PrvniHeslo123!');
+$pw_there = $pw_login('PrvniHeslo123!');
+check('dvě přihlášení jednoho účtu', [$pw_in($pw_here), $pw_in($pw_there)], [true, true]);
+$pw_profile = ['email' => 'nove@example.com', 'phone' => '', 'oldPassword' => 'PrvniHeslo123!'];
+[$pw_code] = api_post($base, 'action=update_profile', $pw_profile + ['newPassword' => ''], $pw_here[0], $pw_here[1]);
+check('uložení profilu bez hesla nikoho neodhlásí', [$pw_code, $pw_in($pw_here), $pw_in($pw_there)], [200, true, true]);
+[$pw_code] = api_post($base, 'action=update_profile', $pw_profile + ['newPassword' => 'DruheHeslo123!'], $pw_here[0], $pw_here[1]);
+check('po změně hesla zůstane přihlášený jen ten, kdo ho změnil', [$pw_code, $pw_in($pw_here), $pw_in($pw_there)], [200, true, false]);
+check('a cizí přihlášení už nic nepřečte', api_get_auth($base, 'action=my_profile', $pw_there[0])[0], 401);
+$pw_set = fn (int $id, string $name, string $email, string $role, string $password): int => api_post($base, 'action=save_user',
+    ['id' => $id, 'username' => $name, 'email' => $email, 'role' => $role, 'password' => $password], $cookie_jar)[0];
+check('heslo od správce ukončí všechna přihlášení toho účtu', [$pw_set($pw_id, 'nove_heslo', 'nove@example.com', 'user', 'TretiHeslo123!'), $pw_in($pw_here)], [200, false]);
+$pw_admin = $pdo->query("SELECT username, email, password_hash FROM users WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+check('správce si vlastní heslo změní i ve správě uživatelů a přihlášený zůstane',
+    [$pw_set(1, $pw_admin['username'], $pw_admin['email'], 'admin', 'JineHeslo123!'), api_get_auth($base, 'action=session', $cookie_jar)[1]['authenticated'] ?? null], [200, true]);
+$pw_link = $pw_login('TretiHeslo123!');
+$pdo->prepare("UPDATE users SET password_reset_token_hash = ?, password_reset_expires = NOW() + INTERVAL 1 HOUR WHERE id = ?")->execute([hash('sha256', 'nove-heslo-token'), $pw_id]);
+[$pw_code] = api_post($base, 'action=set_password', ['token' => 'nove-heslo-token', 'password' => 'CtvrteHeslo123!'], tempnam(sys_get_temp_dir(), 'bk_test_pw'), '');
+check('heslo nastavené přes odkaz také', [$pw_code, $pw_in($pw_link)], [200, false]);
+// The administrator's password as the rest of the suite knows it.
+check('zpět na původní heslo', $pw_set(1, $pw_admin['username'], $pw_admin['email'], 'admin', $bk_test_admin_password), 200);
+api_post($base, 'action=delete_user', ['id' => $pw_id], $cookie_jar);
 
 // --- An agent's alerts wait for the end of a maintenance window (R161) ------------
 // A router rebooted on purpose used to page; what is still wrong after the window
@@ -4520,6 +5092,43 @@ $mw_report(true, 99.0);
 check_true('po okně: trvá-li, ozve se', $mw_any('vps_warning') > 0);
 $mw_clean();
 
+// --- A silent agent reports again -----------------------------------------
+//
+// Of a server or a router that is its "up". Whoever heard that the agent next to a
+// game server or a website is silent never heard that it was back.
+$ao_clean = function () use ($pdo): void {
+    foreach (['incidents', 'notification_log', 'monitor_logs', 'monitor_events', 'vps_metrics', 'process_samples', 'metrics_daily'] as $ao_table) {
+        $pdo->exec("DELETE FROM {$ao_table} WHERE monitor_id = 9701");
+    }
+    $pdo->exec('DELETE FROM monitors WHERE id = 9701');
+};
+/** What two reports after 3 h 12 min of silence say to one receiver, how many events are left, and what a maintenance holds. */
+$ao_back = function (string $type, string $status, mixed $told) use ($pdo, $base, $ao_clean): array {
+    $ao_clean();
+    $pdo->prepare("INSERT INTO monitors (id, name, type, target, status, category, agent_key, maintenance, last_details) VALUES (9701, 'Hlasový server', ?, 'ao.test', ?, 'Test', 'ao-agent-key', ?, ?)")
+        ->execute([$type, $status, (int)($status === 'maintenance'), json_encode(['agent_last_seen' => time() - 11520, 'agent_alert_sent' => $told])]);
+    for ($report = 0; $report < 2; $report++) {
+        bk_raw_request($base . '/agent_api.php', ['Content-Type: application/json'], (string)json_encode(['agent_key' => 'ao-agent-key', 'cpu' => 5.0, 'ram' => 30.0, 'hdd' => 40.0]));
+    }
+    return [$pdo->query("SELECT status, MAX(n) FROM (SELECT status, COUNT(*) AS n FROM notification_log WHERE monitor_id = 9701 GROUP BY status, channel, recipient) sent GROUP BY status")->fetchAll(PDO::FETCH_KEY_PAIR),
+        (int)$pdo->query("SELECT COUNT(*) FROM monitor_events WHERE monitor_id = 9701 AND event_type = 'agent_connected'")->fetchColumn(),
+        json_decode((string)$pdo->query('SELECT last_details FROM monitors WHERE id = 9701')->fetchColumn(), true)['maintenance_held'] ?? null];
+};
+try {
+    foreach ([
+        'u herního serveru' => ['teamspeak', 'up', true, ['agent_online' => 1], 1], 'u webu' => ['web', 'up', true, ['agent_online' => 1], 1],
+        // The machine was off, the outage of the service has been told and the silence waited with it.
+        'o jehož mlčení nikdo neslyšel' => ['teamspeak', 'up', 'held', [], 1], 'který nemlčel' => ['teamspeak', 'up', false, [], 0],
+        'server řekne, že je zpět' => ['vps', 'down', true, ['up' => 1], 1], 'router také' => ['openwrt', 'down', true, ['up' => 1], 1],
+    ] as $ao_label => [$ao_type, $ao_status, $ao_told, $ao_sent, $ao_events]) {
+        check("agent se zase ozval, {$ao_label}", $ao_back($ao_type, $ao_status, $ao_told), [$ao_sent, $ao_events, null]);
+    }
+    check('agent se zase ozval v údržbě: řekne se to po ní, i s tím, jak dlouho mlčel', $ao_back('teamspeak', 'maintenance', true),
+        [[], 1, ['agent_online' => ['agent_online', "Agent serveru monitoru 'Hlasový server' zase hlásí data, mlčel 3 h 12 min."]]]);
+} finally {
+    $ao_clean();
+}
+
 // --- The limit of a router's response --------------------------------------
 //
 // The form offered it and nobody judged it: cron does, and it checks no
@@ -4549,12 +5158,17 @@ $rl_report = function (?float $ms, array $more = [], int $times = 1) use ($base,
     return $rl_said();
 };
 $rl_text = fn (): string => (string)$pdo->query("SELECT description FROM monitor_events WHERE monitor_id = 162 AND event_type LIKE 'latency%' ORDER BY id DESC LIMIT 1")->fetchColumn();
+/** What it says when so many seconds have passed since the last one. */
+$rl_later = function (int $secs, ?float $ms, array $more = []) use ($pdo, $rl_report): array {
+    $pdo->exec("UPDATE monitor_logs SET checked_at = checked_at - INTERVAL {$secs} SECOND WHERE monitor_id = 162");
+    return $rl_report($ms, $more);
+};
 try {
     $rl_once = [['latency_degraded'], ['latency_degraded' => 1]];
-    check('limit routeru: z jednoho měření se nesoudí', $rl_report(1480.4), [[], []]);
-    check('limit routeru: drží-li se odezva nad ním, ohlásí se', $rl_report(1480.4), $rl_once);
+    check('limit routeru: z jednoho měření ani ze dvou minut se nesoudí', [$rl_report(1480.4), $rl_later(60, 1480.4), $rl_later(60, 1480.4)], array_fill(0, 3, [[], []]));
+    check('limit routeru: drží-li se odezva nad ním celou dobu, ohlásí se', $rl_later(120, 1480.4), $rl_once);
     check('limit routeru: zpráva mluví o připojení', $rl_text(),
-        "Odezva připojení routeru 'Router s limitem' je 1 480 ms a drží se nad limitem 100 ms už 5 min (kontrol: 2).");
+        "Odezva připojení routeru 'Router s limitem' je 1 480 ms a drží se nad limitem 100 ms už 5 min (kontrol: 4).");
     $rl_report(1480.4, [], 3);
     ob_start();
     bk_cron_check_monitor($pdo, $pdo->query('SELECT * FROM monitors WHERE id = 162')->fetch());
@@ -4565,16 +5179,18 @@ try {
     check('limit routeru: deset pomalých hlášení, běh cronu a okno údržby jsou jedna zpráva', $rl_report(1480.4, [], 2), $rl_once);
     check('limit routeru: neměřená odezva není návrat, ani rychlá z minuty s testem rychlosti',
         [$rl_report(null), $rl_report(95.0, ['speedtest_active' => true])], [$rl_once, $rl_once]);
+    check('limit routeru: ani jedna rychlá mezi pomalými, ani první po hodině bez měření', [$rl_report(80.0), $rl_later(3600, 80.0)], [$rl_once, $rl_once]);
     $rl_twice = [['latency_degraded', 'latency_recovered'], ['latency_degraded' => 1, 'latency_recovered' => 1]];
-    check('limit routeru: návrat se ohlásí jednou', [$rl_report(80.0), $rl_report(80.0)], [$rl_twice, $rl_twice]);
-    check('limit routeru: a řekne, co se naměřilo', $rl_text(), "Odezva připojení routeru 'Router s limitem' je zpět pod limitem 100 ms, naměřeno 80 ms.");
+    check('limit routeru: návrat se ohlásí jednou', [$rl_later(240, 90.0), $rl_later(60, 80.0)], [$rl_twice, $rl_twice]);
+    check('limit routeru: a řekne, kolik to teď dělá', $rl_text(),
+        "Odezva připojení routeru 'Router s limitem' je zpět pod limitem 100 ms, za posledních 5 min v průměru 85 ms.");
 
-    // Slow for three minutes already, so whoever judges the next report says so.
+    // Slow for four minutes already, so whoever judges the next report says so.
     $rl_slow = function () use ($pdo, $rl_clean, $rl_set): void {
         $rl_clean();
         $rl_set("last_details = NULL, status = 'up', maintenance = 0, monitored_processes = NULL");
         $pdo->exec("INSERT INTO monitor_logs (monitor_id, status, response_time, source, checked_at) VALUES
-            (162, 'up', 480, 'agent', NOW() - INTERVAL 3 MINUTE), (162, 'up', 480, 'agent', NOW() - INTERVAL 2 MINUTE)");
+            (162, 'up', 480, 'agent', NOW() - INTERVAL 4 MINUTE), (162, 'up', 480, 'agent', NOW() - INTERVAL 2 MINUTE)");
     };
     foreach ([['test rychlosti', ['speedtest_active' => true], ''], ['hlášení zkrácené kvůli testu rychlosti', ['reduced' => 'wan_probe'], ''],
         ['okno údržby', [], "maintenance = 1, status = 'maintenance'"], ['okno údržby, o kterém cron ještě neví', [], 'maintenance = 1'],
@@ -4592,6 +5208,15 @@ try {
     $rl_slow();
     $rl_set('latency_threshold_ms = NULL');
     check('limit routeru: bez limitu není co hlídat', $rl_report(480.0), [[], []]);
+    // Taken out while the alert was on, and put back an hour later.
+    $rl_slow();
+    $rl_set('latency_threshold_ms = 100');
+    $rl_first = $rl_report(480.0);
+    $rl_set('latency_threshold_ms = NULL');
+    $rl_none = $rl_report(480.0);
+    $rl_set('latency_threshold_ms = 200');
+    check('limit routeru: kdo limit zruší, nedostane nic, a s novým se odezva posoudí znovu', [$rl_first, $rl_none, $rl_report(480.0)],
+        [$rl_once, $rl_once, [['latency_degraded', 'latency_degraded'], ['latency_degraded' => 2]]]);
 } finally {
     bk_setting_set($pdo, 'agent_notifications_enabled', '1');
     $rl_clean();
@@ -4894,14 +5519,32 @@ try {
     bk_setting_set($pdo, 'agent_offline_timeout', '50');
 
     // The report by e-mail: the machine stays in the table, its old load does not.
-    $old_digest = build_digest_data($pdo, 'weekly', false);
+    $old_digest = build_digest_data($pdo, 'weekly');
     $old_rows = array_column($old_digest['agent_health'], null, 'name');
     check('report: zmlklý stroj zůstane v tabulce bez staré zátěže', [$old_rows['Server']['cpu_usage'], $old_rows['Server']['hdd_usage'], abs($old_rows['Server']['last_report'] - (time() - 7200)) < 60], [null, null, true]);
     check_true('e-mail řekne, z kdy je poslední hlášení', str_contains(render_digest_html($old_digest), 'Server (poslední hlášení ' . date('d.m.Y H:i', $old_rows['Server']['last_report']) . ')'));
     $old_said(2);
-    $old_digest = build_digest_data($pdo, 'weekly', false);
+    $old_digest = build_digest_data($pdo, 'weekly');
     check('report: stroj, který hlásí, má svoje hodnoty', [(float)array_column($old_digest['agent_health'], null, 'name')['Server']['cpu_usage'],
         isset(array_column($old_digest['agent_health'], null, 'name')['Server']['last_report'])], [97.0, false]);
+    // One row for a machine, whoever wrote into the table last: the check of a Minecraft or a Discord
+    // server stores its people there, and two rows of one second doubled the machine.
+    $pdo->exec("INSERT INTO vps_metrics (monitor_id, cpu_usage, ram_usage, hdd_usage, ts_clients_online, checked_at) VALUES
+        (9652, 31, 32, 33, NULL, NOW() - INTERVAL 1 MINUTE), (9652, 41, 42, 43, NULL, NOW() - INTERVAL 1 MINUTE), (9652, NULL, NULL, NULL, 7, NOW())");
+    $pdo->exec('DELETE FROM vps_metrics WHERE monitor_id = 9653');
+    $pdo->exec('INSERT INTO vps_metrics (monitor_id, ts_clients_online) VALUES (9653, 12)');
+    $old_table = array_values(array_filter(build_digest_data($pdo, 'weekly')['agent_health'], fn (array $r): bool => in_array($r['name'], ['Server', 'TS na serveru'], true)));
+    check('report: stroj je v tabulce jednou s poslední zátěží a služba bez zátěže vůbec',
+        array_map(fn (array $r): array => [$r['name'], (float)$r['cpu_usage']], $old_table), [['Server', 41.0]]);
+    // The limits are those the alerts use: a preset of the monitor goes before its own.
+    // The mail prints eight recommendations, so the rest of the fleet stays out of it.
+    $pdo->beginTransaction();
+    $pdo->exec('UPDATE monitors SET archived_at = NOW() WHERE archived_at IS NULL AND id <> 9652');
+    $pdo->exec("INSERT INTO metric_presets (id, name, cpu_threshold) VALUES (9651, 'Report preset', 40)");
+    $pdo->exec('UPDATE monitors SET preset_id = 9651, cpu_threshold = 95, ram_threshold = 95, hdd_threshold = 95 WHERE id = 9652');
+    check('report: doporučení počítá s limitem presetu', array_values(array_filter(build_digest_data($pdo, 'weekly')['recommendations'],
+        fn (string $r): bool => str_contains($r, 'Server Server '))), [sprintf(t('digest_cpu_high'), 'Server', 40)]);
+    $pdo->rollBack();
     // An agent that reports while its disk does not answer (a dead network mount).
     $pdo->exec('UPDATE vps_metrics SET hdd_usage = NULL WHERE monitor_id = 9651 AND checked_at > NOW() - INTERVAL 1 DAY');
     check('disk, který agent nepřečetl, předpověď nemá', bk_days_to_full($pdo, 9651), []);
@@ -4918,7 +5561,7 @@ try {
 // counts the attempts, $cm_notes records what would have been sent.
 require_once $root . '/lang.php';
 require_once $root . '/cron_check.php';
-$cm_ids = '950, 951, 952, 953, 954, 955, 956, 957, 958, 959, 961, 962, 963, 964';
+$cm_ids = '950, 951, 952, 953, 954, 955, 956, 957, 958, 959, 961, 962, 963, 964, 965, 966, 967, 968';
 $cm_cleanup = function () use ($pdo, $cm_ids): void {
     $pdo->exec("DELETE FROM incident_updates WHERE incident_id IN (SELECT id FROM incidents WHERE monitor_id IN ({$cm_ids}))");
     foreach (['incidents', 'notification_log', 'monitor_logs', 'monitor_events', 'vps_metrics'] as $cm_table) {
@@ -5001,6 +5644,34 @@ try {
     $cm_run(950, $cm_check([1 => $cm_up(5.0)]), $cm_stale);
     check('cron: zastaralý seznam monitorů nehlásí mlčení agenta, který se mezitím ozval', $cm_notes, []);
     check('cron: a nepřepíše novější detaily', $cm_details(950)['agent_note'] ?? null, 'z hlášení');
+
+    // The same with everything else in the list: a run with dead monitors takes most of its minute.
+    $cm_minutes = fn (int $minutes): string => date('Y-m-d H:i:s', time() + $minutes * 60);
+    /** What cron does with a row read before $since happened: calls of the check, notices, status, the end of the maintenance. */
+    $cm_since = function (int $id, string $before, string $since, ?callable $check = null) use ($pdo, $cm_run, $cm_check, $cm_down, &$cm_notes, &$cm_calls): array {
+        $pdo->exec("UPDATE monitors SET {$before} WHERE id = {$id}");
+        $was = $pdo->query("SELECT * FROM monitors WHERE id = {$id}")->fetch();
+        $pdo->exec("UPDATE monitors SET {$since} WHERE id = {$id}");
+        $cm_run($id, $check ?? $cm_check([1 => $cm_down('HTTP 502'), 2 => $cm_down('HTTP 502')]), $was);
+        $now = $pdo->query("SELECT status, maintenance, maintenance_end FROM monitors WHERE id = {$id}")->fetch();
+        return [$cm_calls, $cm_notes, $now['status'], (int)$now['maintenance'], $now['maintenance_end']];
+    };
+    check('cron: údržba zapnutá během běhu platí hned, výpadek se neohlásí', $cm_since(952, "status = 'up'", 'maintenance = 1'), [0, [[952, 'maintenance']], 'maintenance', 1, null]);
+    [$cm_past, $cm_longer] = [$cm_minutes(-1), $cm_minutes(120)];
+    check('cron: údržba, kterou někdo během běhu prodloužil, trvá dál',
+        $cm_since(952, "maintenance = 1, maintenance_end = '{$cm_past}'", "maintenance_end = '{$cm_longer}'"), [0, [], 'maintenance', 1, $cm_longer]);
+    check('cron: a ta, které konec prošel, skončí', array_slice($cm_since(952, "maintenance = 1, maintenance_end = '{$cm_past}'", 'maintenance = 1'), 2), ['down', 0, null]);
+    $cm_rows_before = (int)$pdo->query('SELECT COUNT(*) FROM monitor_logs WHERE monitor_id = 952')->fetchColumn();
+    check('cron: monitor mezitím odložený do archivu se nekontroluje', $cm_since(952, "status = 'up'", 'archived_at = NOW()'), [0, [], 'up', 0, null]);
+    check('cron: ani se mu nepíše historie', (int)$pdo->query('SELECT COUNT(*) FROM monitor_logs WHERE monitor_id = 952')->fetchColumn(), $cm_rows_before);
+    $pdo->exec("UPDATE monitors SET archived_at = NULL, status = 'up' WHERE id = 952");
+    $pdo->exec("UPDATE monitors SET type = 'heartbeat', heartbeat_interval = 3600, heartbeat_grace = 300 WHERE id = 954");
+    check('cron: úloha, která se ozvala až během běhu, není zmeškaná',
+        array_slice($cm_since(954, "status = 'up', last_heartbeat = '{$cm_minutes(-90)}'", "last_heartbeat = '{$cm_minutes(0)}'"), 1, 2), [[], 'up']);
+    $pdo->exec("UPDATE monitors SET type = 'dns', status = 'up', heartbeat_interval = NULL, heartbeat_grace = NULL, last_heartbeat = NULL WHERE id = 954");
+    foreach (['incidents', 'monitor_logs', 'monitor_events'] as $cm_table) {
+        $pdo->exec("DELETE FROM {$cm_table} WHERE monitor_id IN (952, 954)");
+    }
 
     // The agent-silence latch is written once and survives the rest of the
     // run: a stale copy written back re-sent the alert every minute.
@@ -5091,7 +5762,7 @@ try {
     $pdo->exec("UPDATE monitors SET latency_threshold_ms = 100, latency_threshold_mins = 5, last_details = NULL WHERE id = 950");
     $pdo->exec("DELETE FROM monitor_logs WHERE monitor_id = 950");
     $pdo->exec("INSERT INTO monitor_logs (monitor_id, status, response_time, checked_at) VALUES
-        (950, 'up', 500, DATE_SUB(NOW(), INTERVAL 2 MINUTE)), (950, 'up', 450, DATE_SUB(NOW(), INTERVAL 1 MINUTE))");
+        (950, 'up', 500, DATE_SUB(NOW(), INTERVAL 4 MINUTE)), (950, 'up', 450, DATE_SUB(NOW(), INTERVAL 1 MINUTE))");
     $cm_slow_notify = function (PDO $p, array $m, string $status, $message = '') use ($cm_set_details, $cm_notify): void {
         $cm_notify($p, $m, $status, $message);
         if ($status === 'latency_degraded') {
@@ -5110,8 +5781,63 @@ try {
     $cm_run(950, $cm_check([1 => $cm_up(480.0)]));
     check('cron: zpomalení se neohlašuje znovu', $cm_notes, []);
     $cm_run(950, $cm_check([1 => $cm_up(80.0)]));
-    check('cron: první rychlá odpověď je návrat, a řekne ji', [$cm_notes, $cm_said()],
-        [[[950, 'latency_recovered']], "Odezva 'X' je zpět pod limitem 100 ms, naměřeno 80 ms."]);
+    check('cron: jedna rychlá odpověď mezi pomalými ještě není návrat', $cm_notes, []);
+    $pdo->exec("UPDATE monitor_logs SET response_time = 100 WHERE monitor_id = 950 AND response_time > 100");
+    $cm_run(950, $cm_check([1 => $cm_up(80.0)]));
+    check('cron: návrat je, když se do limitu vejdou všechny, a řekne, kolik to teď dělá', [$cm_notes, $cm_said()],
+        [[[950, 'latency_recovered']], "Odezva 'X' je zpět pod limitem 100 ms, za posledních 5 min v průměru 93 ms."]);
+    // Taken out while the alert is on: nothing to say, and under a new limit it is judged afresh.
+    $cm_set_details(950, ['latency_alert_sent' => true]);
+    $pdo->exec("UPDATE monitors SET latency_threshold_ms = NULL WHERE id = 950");
+    $out = $cm_run(950, $cm_check([1 => $cm_up(480.0)]));
+    check('cron: kdo limit zruší, nedostane nic a pojistka je pryč', [$cm_notes, $cm_details(950)['latency_alert_sent'] ?? null, str_contains($out, 'ODEZVA -> BEZ LIMITU')], [[], false, true]);
+    $pdo->exec("UPDATE monitors SET latency_threshold_ms = 100 WHERE id = 950");
+
+    // The rule itself: checks as [seconds ago, ms], from the oldest. 100 ms, 5 min.
+    $cm_judge = function (array $checks, bool $on = false, array $with = []) use ($pdo): array {
+        $pdo->exec("DELETE FROM monitor_logs WHERE monitor_id = 950");
+        $insert = $pdo->prepare("INSERT INTO monitor_logs (monitor_id, status, response_time, checked_at, source) VALUES (950, ?, ?, NOW() - INTERVAL ? SECOND, 'cron')");
+        foreach ($checks as [$ago, $ms]) {
+            $insert->execute([$ms === null ? 'down' : 'up', $ms, $ago]);
+        }
+        $said = bk_evaluate_latency($pdo, $with + ['id' => 950, 'type' => 'web', 'latency_threshold_ms' => 100, 'latency_threshold_mins' => 5], $on);
+        return [$said['state'], $said['minutes'], $said['checks']];
+    };
+    /** Checks a step apart up to now, one after another out of $ms. */
+    $cm_every = fn (int $step, int $count, array $ms): array => array_map(fn (int $i): array => [($count - 1 - $i) * $step, $ms[$i % count($ms)]], range(0, $count - 1));
+    foreach ([
+        'pět minut pomalá' => [[$cm_every(60, 5, [480])], 'degraded', 5, 5],
+        'čtyři kontroly, mezi kterými cron vynechal' => [[[[245, 480], [120, 480], [60, 480], [0, 480]]], 'degraded', 5, 4],
+        'dvě pomalé po výpadku' => [[[[240, null], [180, null], [120, null], [60, 480], [0, 480]]], 'ok', 5, 2],
+        'dvě pomalé po noci bez kontrol' => [[[[30000, 480], [60, 480], [0, 480]]], 'ok', 5, 2],
+        'jedna dobrá mezi pomalými' => [[$cm_every(60, 5, [480, 480, 90])], 'ok', 5, 5],
+        'přesně na limitu' => [[$cm_every(60, 5, [100])], 'ok', 5, 5],
+        'na limitu už je to návrat' => [[$cm_every(60, 5, [100]), true], 'recovered', 5, 5],
+        'střídá se kolem limitu, dokud je upozornění zapnuté' => [[$cm_every(60, 5, [90, 110]), true], 'ok', 5, 5],
+        'střídá se kolem limitu, dokud je vypnuté' => [[$cm_every(60, 5, [110, 90])], 'ok', 5, 5],
+        'pomalá odezva po celou hodinu' => [[$cm_every(60, 60, [480]), false, ['latency_threshold_mins' => 60]], 'degraded', 60, 60],
+        'hodina ještě neuplynula' => [[$cm_every(60, 50, [480]), false, ['latency_threshold_mins' => 60]], 'ok', 60, 50],
+        'limit na jednu minutu chce dvě kontroly' => [[$cm_every(60, 2, [480]), false, ['latency_threshold_mins' => 1]], 'degraded', 1, 2],
+        'bez limitu' => [[$cm_every(60, 5, [480]), false, ['latency_threshold_ms' => null]], 'ok', 5, 0],
+        'bez limitu, ale upozornění bylo zapnuté' => [[$cm_every(60, 5, [480]), true, ['latency_threshold_ms' => null]], 'unset', 5, 0],
+    ] as $cm_label => [$cm_what, $cm_state, $cm_mins, $cm_count]) {
+        check("pomalá odezva: {$cm_label}", $cm_judge(...$cm_what), [$cm_state, $cm_mins, $cm_count]);
+    }
+    // A cron that runs every five minutes, learned by the self-check. The agent of a router measures once a minute whatever cron does.
+    $cm_rhythm = $GLOBALS['system_settings']['collection_rhythm'] ?? null;
+    $GLOBALS['system_settings']['collection_rhythm'] = json_encode(['at' => time(), 'step' => 300, 'standstills' => []]);
+    try {
+        check('pomalá odezva: s cronem po pěti minutách se soudí ze dvou kontrol za sebou a zpráva řekne, kolik minut mezi nimi bylo',
+            [$cm_judge([[660, 90], [300, 480], [0, 480]]), $cm_judge([[570, 480], [300, 480], [0, 480]]), $cm_judge([[0, 480]]), $cm_judge([[570, 480], [300, 90], [0, 480]])],
+            [['degraded', 5, 2], ['degraded', 10, 3], ['ok', 5, 1], ['ok', 10, 3]]);
+        check('pomalá odezva: router hlásí po minutě dál', [$cm_judge([[270, 480], [0, 480]], false, ['type' => 'openwrt'])[0], $cm_judge([[120, 480], [60, 480], [0, 480]], false, ['type' => 'openwrt'])[0]], ['degraded', 'ok']);
+    } finally {
+        if ($cm_rhythm === null) {
+            unset($GLOBALS['system_settings']['collection_rhythm']);
+        } else {
+            $GLOBALS['system_settings']['collection_rhythm'] = $cm_rhythm;
+        }
+    }
     // A remote probe's times are measured from elsewhere: they are not the
     // window. Above, the rows without a source counted, as they always did.
     $cm_set_details(950, null);
@@ -5199,6 +5925,7 @@ try {
             (965, 'Cron služba agenta', 'agent_service', 'cron-svc.test', 'up', 'Test', 0, DATE_SUB(NOW(), INTERVAL 2 DAY), DATE_SUB(NOW(), INTERVAL 2 DAY), NULL, NULL),
             (966, 'Cron heartbeat', 'heartbeat', '', 'up', 'Test', 0, DATE_SUB(NOW(), INTERVAL 2 DAY), NULL, 60, DATE_SUB(NOW(), INTERVAL 2 HOUR)),
             (967, 'Cron VPS', 'vps', 'cron-vps.test', 'up', 'Test', 0, DATE_SUB(NOW(), INTERVAL 2 DAY), DATE_SUB(NOW(), INTERVAL 2 DAY), NULL, NULL)");
+        $cm_set_details(967, ['agent_last_seen' => time() - 2 * 86400]);
         foreach ([964, 965, 966, 967] as $cm_src_id) {
             $cm_run($cm_src_id, $cm_check([]));
         }
@@ -5215,23 +5942,75 @@ try {
         }
     }
 
+    // The last 24 hours of a certificate are a warning, and it has not expired yet.
+    $pdo->exec("UPDATE monitors SET status = 'up' WHERE id = 952");
+    $cm_cert = function (int $days) use ($pdo, $cm_run, $cm_check, $cm_up, $cm_set_details): array {
+        $cm_set_details(952, null);
+        $pdo->exec('DELETE FROM monitor_events WHERE monitor_id = 952');
+        $said = [];
+        $cm_run(952, $cm_check([1 => $cm_up(40.0, ['check_stages' => ['tls' => ['ok' => true, 'cert' => ['days_remaining' => $days, 'issuer' => 'Test', 'valid_to' => '2026-12-31']]]])]), null,
+            function (PDO $p, array $m, string $status, $message = '') use (&$said): void { $said[] = $message; });
+        return [$said, $pdo->query("SELECT description FROM monitor_events WHERE monitor_id = 952 AND event_type = 'ssl_warning'")->fetchAll(PDO::FETCH_COLUMN)];
+    };
+    check('cron: certifikát se den předem ohlásí slovy, která platí', [$cm_cert(3), $cm_cert(0), $cm_cert(-1)], [
+        [["SSL certifikát pro 'Cron web' brzy vyprší, zbývá dní: 3."], ['SSL certifikát brzy vyprší, zbývá dní: 3']],
+        [["SSL certifikát pro 'Cron web' vyprší do 24 hodin."], ['SSL certifikát vyprší do 24 hodin']], [[], []]]);
+    $cm_set_details(952, null);
+
     // The agent fallback: a game server the hosting cannot reach is up when
     // the agent on the same machine saw its port a few minutes ago.
     $cm_set_details(951, ['agent_last_seen' => time() - 60, 'ports' => [22, 25565],
-        'ts3_clients_online' => 3]);
+        'ts3_clients_online' => 3, 'players_online' => 7, 'players_max' => 20, 'players_list' => ['Anna'], 'version' => '1.21', 'tps_1m' => 20.0]);
     $cm_run(951, $cm_check([1 => $cm_down('Timeout'), 2 => $cm_down('Timeout')]));
     $cm_d = $cm_details(951);
     check('cron: záloha přes agenta drží hru nahoře a říká proč',
         [$cm_status(951), $cm_last_log(951)['error_message'] ?? null, $cm_d['api_fallback'] ?? null, $cm_d['last_error'] ?? null, $cm_d['ports'] ?? null],
         ['up', 'Kontrola selhala (Timeout), službu ale potvrdil agent na stejném stroji', true, 'Timeout', [22, 25565]]);
+    check('cron: kolik lidí tam teď je, nikdo neví, verze a místa zůstávají',
+        array_map(fn (string $key): mixed => array_key_exists($key, $cm_d) ? $cm_d[$key] : 'chybí', ['players_online', 'players_list', 'tps_1m', 'players_max', 'version']),
+        [null, [], null, 20, '1.21']);
+    $pdo->exec("UPDATE monitors SET type = 'teamspeak' WHERE id = 951");
+    $cm_voice = function (array $said) use ($cm_set_details, $cm_run, $cm_check, $cm_down, $cm_details): array {
+        $cm_set_details(951, $said + ['agent_last_seen' => time() - 60, 'ports' => [9987, 25565], 'processes_running' => ['ts3server'], 'clients_online' => 12, 'clients_max' => 32]);
+        $cm_run(951, $cm_check([1 => $cm_down('Timeout'), 2 => $cm_down('Timeout')]));
+        $d = $cm_details(951);
+        return [$d['api_fallback'] ?? null, $d['clients_online'] ?? null, $d['clients_max'] ?? null];
+    };
+    check('cron: u TeamSpeaku platí, co vidí agent, a když nevidí nic, tak nic',
+        [$cm_voice(['ts3_clients_online' => 3, 'ts3_clients_max' => 32]), $cm_voice(['ts3_clients_online' => null])], [[true, 3, 32], [true, null, 32]]);
+    $pdo->exec("UPDATE monitors SET type = 'minecraft' WHERE id = 951");
     // The next check that passes by itself takes the mark off again. Left on,
     // the device would look troubled for good (bk_hosting_device_state).
     $cm_run(951, $cm_check([1 => $cm_up(40.0)]));
     check('cron: kontrola, která projde sama, značku zálohy sundá', [$cm_status(951), $cm_details(951)['api_fallback'] ?? null], ['up', false]);
+    // The number of players and the load the agent on that machine measured go into one row (the lists read
+    // the newest one). A silent agent's load does not.
+    $cm_players = $cm_check([1 => $cm_up(40.0, ['players_online' => 3, 'players_max' => 20])]);
+    $cm_load = fn (): array => array_map(fn ($v) => $v === null ? null : (float)$v,
+        $pdo->query("SELECT cpu_usage, ram_usage, hdd_usage, ts_clients_online FROM vps_metrics WHERE monitor_id = 951 ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_NUM) ?: []);
+    $cm_set_details(951, ['agent_last_seen' => time() - 60, 'cpu' => 21, 'ram' => 32, 'hdd' => 43]);
+    $cm_run(951, $cm_players);
+    check('cron: hráči Minecraftu a zátěž stroje jsou v jednom řádku', $cm_load(), [21.0, 32.0, 43.0, 3.0]);
+    $cm_set_details(951, ['agent_last_seen' => time() - 7200, 'cpu' => 21, 'ram' => 32, 'hdd' => 43]);
+    $cm_run(951, $cm_players);
+    check('cron: zátěž agenta, který zmlkl, se neopisuje', $cm_load(), [null, null, null, 3.0]);
     // ...never for a web: a site that serves no pages is down for visitors.
     $cm_set_details(952, ['agent_last_seen' => time() - 60, 'ports' => [80, 443]]);
     $cm_run(952, $cm_check([1 => $cm_down('HTTP 502'), 2 => $cm_down('HTTP 502')]));
     check('cron: web záloha přes agenta nezachrání', [$cm_status(952), $cm_notes], ['down', [[952, 'down']]]);
+
+    // What a check stores leaves with it when the monitor gets another type, what the agent stores stays.
+    $cm_agent_was = ['agent_last_seen' => time() - 60, 'cpu' => 5];
+    foreach (['minecraft' => [], 'teamspeak' => ['name' => 'TS'], 'discord' => ['presence_count' => 2], 'heartbeat' => null, 'web' => ['check_stages' => ['tls' => [
+        'state' => 'expired', 'host' => 'cron-web.test', 'cert' => ['days_remaining' => 3, 'issuer' => 'Test', 'valid_to' => '2026-12-31']]]]] as $cm_type => $cm_extra) {
+        $pdo->prepare('UPDATE monitors SET type = ?, heartbeat_interval = 3600, last_heartbeat = NOW() WHERE id = 951')->execute([$cm_type]);
+        $cm_set_details(951, $cm_agent_was);
+        $cm_run(951, $cm_extra === null ? null : $cm_check([1 => $cm_up(40.0, $cm_extra)]));
+        $cm_stored = count($cm_details(951));
+        bk_monitor_type_changed($pdo, 951);
+        check("cron: po změně typu nezůstane nic z kontroly {$cm_type}", [$cm_stored > 2, $cm_details(951), $cm_status(951)], [true, $cm_agent_was, 'unknown']);
+    }
+    $pdo->exec("UPDATE monitors SET type = 'minecraft', status = 'up', heartbeat_interval = NULL, last_heartbeat = NULL WHERE id = 951");
 
     // cPanel: a web monitor's cpanel_stats_url gives the exporter's figures,
     // kept under cpanel_stats and as one metrics row. The web branch reaches
@@ -5240,6 +6019,23 @@ try {
     check('cron: cPanel detaily mají sedm klíčů exportéru', bk_cpanel_stats_details($cm_cp),
         ['disk' => ['percent' => 41.5], 'memory' => ['percent' => 63.0], 'processes' => 12, 'database' => null, 'bandwidth' => null,
             'postgresql' => null, 'cpu' => null]);
+    // An exporter that stopped answering left its last figures there for good,
+    // as the present ones, and its error stayed when the address was taken out.
+    $cm_cp_at = 1790000000;
+    $cm_cp_no = fn (int $code): array => ['status' => 'down', 'http_code' => $code, 'error' => "HTTP status kód: {$code}"];
+    $cm_cp_good = bk_cpanel_details($cm_cp, ['cpanel_stats_error' => ['error' => 'x', 'since' => 'dřív']], $cm_cp_at);
+    check('cPanel: odpověď uloží hodnoty, jejich čas a chybu smaže', [$cm_cp_good['cpanel_stats']['processes'], $cm_cp_good['cpanel_stats_at'], $cm_cp_good['cpanel_stats_error']], [12, $cm_cp_at, null]);
+    $cm_cp_first = bk_cpanel_details($cm_cp_no(403), $cm_cp_good, $cm_cp_at + 60);
+    check('cPanel: odmítnutí uloží důvod, radu a začátek a čerstvé hodnoty nechá', $cm_cp_first,
+        ['cpanel_stats_error' => ['error' => 'HTTP status kód: 403', 'hint' => t('cpanel_hint_403'), 'since' => date('c', $cm_cp_at + 60)]]);
+    $cm_cp_limit = bk_agent_figures_max_age();
+    check('cPanel: začátek drží přes další pokusy a hodnoty mizí, až když jsou staré jako u mlčícího stroje', array_map(function (int $age) use ($cm_cp_no, $cm_cp_first, $cm_cp_good, $cm_cp_at): array {
+        $kept = bk_cpanel_details($cm_cp_no(404), $cm_cp_first + $cm_cp_good, $cm_cp_at + $age);
+        return [$kept['cpanel_stats_error']['since'], $kept['cpanel_stats_error']['hint'], array_key_exists('cpanel_stats', $kept)];
+    }, [$cm_cp_limit, $cm_cp_limit + 1]), [[date('c', $cm_cp_at + 60), t('cpanel_hint_404'), false], [date('c', $cm_cp_at + 60), t('cpanel_hint_404'), true]]);
+    check('cPanel: hodnoty, u kterých se neví, z kdy jsou, nejsou současné', array_intersect_key(bk_cpanel_details($cm_cp_no(0), ['cpanel_stats' => ['disk' => 1]], $cm_cp_at), ['cpanel_stats' => 0]), ['cpanel_stats' => null]);
+    check('cPanel: bez adresy nezůstane nic, ani chyba', [bk_cpanel_details(null, $cm_cp_first + $cm_cp_good + ['scheme' => 'HTTPS'], $cm_cp_at), bk_cpanel_details(null, ['scheme' => 'HTTPS'], $cm_cp_at)],
+        [['cpanel_stats_error' => null, 'cpanel_stats' => null, 'cpanel_stats_at' => null], []]);
     bk_cpanel_metrics_insert($pdo, 953, $cm_cp);
     check('cron: a neměřené CPU je v historii NULL, ne nula',
         array_map(fn ($v) => $v === null ? null : (float)$v,
@@ -5274,9 +6070,7 @@ try {
     // checks and agent_service, not a heartbeat or a silent agent; a router
     // that goes quiet is one event, its monitor's 'down'.
     $cm_confirm = $pdo->query("SELECT key_value FROM settings WHERE key_name = 'alert_confirm_failures'")->fetchColumn();
-    $cm_incident = function (int $id) use ($pdo): void {
-        $pdo->prepare("INSERT INTO incidents (title, impact, status, monitor_id) VALUES ('Výpadek', 'major', 'investigating', ?)")->execute([$id]);
-    };
+    $cm_incident = fn (int $id) => bk_incident_lifecycle($pdo, ['id' => $id, 'name' => "monitor {$id}"], 'down');
     $cm_incidents = fn (int $id): array => $pdo->query("SELECT status FROM incidents WHERE monitor_id = {$id} ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
     $cm_sent = fn (int $id): int => (int)$pdo->query("SELECT COUNT(*) FROM notification_log WHERE monitor_id = {$id}")->fetchColumn();
     $cm_row = fn (int $id): array => $pdo->query("SELECT status, response_time, error_message, checked_from, source FROM monitor_logs WHERE monitor_id = {$id} ORDER BY id DESC LIMIT 1")->fetch() ?: [];
@@ -5375,6 +6169,28 @@ try {
         $pdo->exec("UPDATE monitors SET maintenance = 0 WHERE id = 957");
         $cm_run(957, null);
         check('mlčící server po údržbě: jedno oznámení (down), žádné agent_offline', [$cm_status(957), $cm_notes], ['down', [[957, 'down']]]);
+        // Reports the server refuses say nothing about the load, but a heartbeat next to them says the machine is up.
+        $cm_refused = ['agent_last_seen' => time() - 7200, 'report_unreadable' => ['at' => time() - 60, 'since' => time() - 7140, 'reason' => 'Syntax error', 'heartbeat_at' => time() - 60]];
+        $pdo->exec("UPDATE monitors SET status = 'up' WHERE id = 957");
+        $cm_set_details(957, $cm_refused);
+        $cm_run(957, null);
+        check('odmítaná hlášení se signálem života nejsou výpadek', [$cm_status(957), $cm_notes], ['up', []]);
+        $cm_set_details(957, array_replace_recursive($cm_refused, ['report_unreadable' => ['heartbeat_at' => time() - 3600]]));
+        $cm_run(957, null);
+        check('bez něj ano a text jmenuje poslední uložené hlášení', [$cm_status(957), $cm_notes,
+            str_contains((string)($cm_row(957)['error_message'] ?? ''), date('d.m.Y H:i', $cm_refused['agent_last_seen']))], ['down', [[957, 'down']], true]);
+
+        // A server nobody has installed the agent on is not down: it used to fall, and to tell everybody,
+        // ten minutes after it was added. It waits, as a heartbeat does, also after a window.
+        $pdo->exec("UPDATE monitors SET status = 'unknown', created_at = NOW() - INTERVAL 3 DAY, last_checked = NULL WHERE id = 963");
+        $cm_set_details(963, null);
+        $cm_first = $cm_rows(963);
+        $out = $cm_run(963, null);
+        check('server, jehož agent se ještě neohlásil, čeká a nic se nezapíše ani neposílá',
+            [$cm_status(963), $cm_notes, $cm_rows(963) - $cm_first, str_contains($out, 'ČEKÁ')], ['unknown', [], 0, true]);
+        $pdo->exec("UPDATE monitors SET status = 'maintenance' WHERE id = 963");
+        $cm_run(963, null);
+        check('po údržbě čeká dál, ne v údržbě', [$cm_status(963), $cm_notes, $cm_row(963)['source'] ?? null, $cm_checked(963)], ['unknown', [], 'cron', null]);
 
         // An agent-side service with no fresh result is unknown: nobody is
         // woken, and last_checked keeps the agent's last result.
@@ -5486,6 +6302,90 @@ try {
         ini_set('error_log', $ca_log_was === false ? '' : $ca_log_was);
         @unlink($ca_log);
     }
+    // Back from the archive. Reports and signals were refused there, so the
+    // silence says nothing yet: a restored monitor fell in the next run of
+    // cron and everybody was told about an outage.
+    $cm_ago = date('Y-m-d H:i:s', time() - 90 * 86400);
+    $pdo->exec("INSERT INTO monitors (id, name, type, target, status, category, archived_at, agent_key, heartbeat_interval, heartbeat_grace, last_heartbeat, heartbeat_last_result) VALUES
+        (965, 'Cron router z archivu', 'openwrt', 'cron-archiv.test', 'up', 'Test', '{$cm_ago}', 'cm-archive-key', NULL, NULL, NULL, NULL),
+        (966, 'Cron úloha z archivu', 'heartbeat', '', 'down', 'Test', '{$cm_ago}', NULL, 3600, 300, '{$cm_ago}', 'fail')");
+    $cm_set_details(965, ['agent_type' => 'openwrt', 'agent_last_seen' => time() - 90 * 86400, 'cpu' => 5]);
+    api_post($base, 'action=unarchive_monitor', ['id' => 965], $cookie_jar);
+    api_post($base, 'action=unarchive_monitor', ['id' => 966], $cookie_jar);
+    check('obnovení z archivu zapíše, kdy k němu došlo, a co monitor věděl, nechá',
+        [abs(time() - ($cm_details(965)['restored_at'] ?? 0)) < 60, $cm_details(965)['cpu'] ?? null, abs(time() - ($cm_details(966)['restored_at'] ?? 0)) < 60], [true, 5, true]);
+    /** Both statuses and everything that was sent, so many minutes after the return. */
+    $cm_after = function (int $minutes) use ($cm_set_details, $cm_details, $cm_run, $cm_status, &$cm_notes): array {
+        $said = [];
+        foreach ([965, 966] as $id) {
+            $cm_set_details($id, ['restored_at' => time() - $minutes * 60] + $cm_details($id));
+            $cm_run($id, null);
+            $said = array_merge($said, $cm_notes);
+        }
+        return [$cm_status(965), $cm_status(966), $said];
+    };
+    check('cron: monitor obnovený z archivu hned nespadne a nic se neposílá', $cm_after(1), ['unknown', 'unknown', []]);
+    [, $cm_hb] = api_get_auth($base, 'action=heartbeat_info&monitor_id=966', $cookie_jar);
+    check('a údaje úlohy říkají totéž', [$cm_hb['state'] ?? null, str_contains((string)($cm_hb['stateReason'] ?? ''), 'v archivu')], ['unknown', true]);
+    bk_update_reports_24h($pdo);
+    check_true('router z archivu dluží hlášení jen od návratu, ne za celý den', ($cm_details(965)['reports_24h']['expected'] ?? 1440) <= 2);
+    check('cron: když se nikdo neozve ani pak, je to výpadek', $cm_after(70), ['down', 'down', [[965, 'down'], [966, 'down']]]);
+    bk_monitor_type_changed($pdo, 966);
+    check('ani změna typu nezapomene, kdy byl monitor v archivu', count($cm_details(966)['unwatched'] ?? []), 1);
+
+    // The statistics as well. From the return on, the time in the archive was
+    // an outage of a server or a router, three days of it for this one. The
+    // rows of finished days are written while it is still in there. The other
+    // one was away for longer than any reading is kept.
+    [$cm_left, $cm_long] = [time() - 3 * 86400, time() - 40 * 86400];
+    $pdo->exec("INSERT INTO monitors (id, name, type, target, status, category, agent_key, created_at, archived_at) VALUES
+        (967, 'Cron server z archivu', 'vps', 'cron-statistika.test', 'up', 'Test', 'cm-stat-key', FROM_UNIXTIME({$cm_long}), FROM_UNIXTIME({$cm_left})),
+        (968, 'Cron router po letech', 'openwrt', 'cron-statistika.test', 'up', 'Test', NULL, FROM_UNIXTIME({$cm_long} - 86400), FROM_UNIXTIME({$cm_long}))");
+    $cm_set_details(967, ['agent_type' => 'linux', 'agent_last_seen' => $cm_left]);
+    $cm_set_details(968, ['agent_type' => 'openwrt', 'agent_last_seen' => $cm_long]);
+    $pdo->exec('INSERT INTO monitor_logs (monitor_id, status, source, checked_at) VALUES '
+        . implode(', ', array_map(fn (int $at): string => "(967, 'up', 'agent', FROM_UNIXTIME({$at}))", range($cm_left - 2 * 86400, $cm_left - 300, 300))));
+    /** Whole hours of each kind in so many last days, now. */
+    $cm_hours = function (int $id, int $days) use ($pdo): array {
+        $seen = bk_uptime_segments_for($pdo, time() - $days * 86400, time(), [$id])[$id];
+        $sum = bk_uptime_summary($seen['segments'], $seen['from'], $seen['to']);
+        return array_map(fn (string $kind): int => (int)round($sum[$kind] / 3600), ['up' => 'up', 'silent' => 'silent', 'unmeasured' => 'unmeasured']);
+    };
+    /** The same from the rows of the days before today, once cron has written them over these. */
+    $cm_day_hours = function (array $rows) use ($pdo): array {
+        $pdo->beginTransaction();
+        try {
+            foreach ($rows as $row) {
+                $pdo->prepare('INSERT INTO uptime_daily (' . implode(', ', array_keys($row)) . ') VALUES (' . implode(', ', array_fill(0, count($row), '?')) . ')')->execute(array_values($row));
+            }
+            bk_rollup_daily_uptime_time($pdo);
+            $rows = $pdo->query('SELECT * FROM uptime_daily WHERE monitor_id = 967 AND day < CURDATE()')->fetchAll();
+        } finally {
+            $pdo->rollBack();
+        }
+        return [$rows, (int)round(array_sum(array_column($rows, 'secs_up')) / 3600), (int)round(array_sum(array_column($rows, 'secs_silent')) / 3600)];
+    };
+    check('v archivu: měřilo se do odchodu', $cm_hours(967, 5), ['up' => 48, 'silent' => 0, 'unmeasured' => 0]);
+    [$cm_day_rows, $cm_day_up, $cm_day_silent] = $cm_day_hours([]);
+    check('a dny do odchodu jsou zapsané', [$cm_day_up, $cm_day_silent], [48, 0]);
+    api_post($base, 'action=unarchive_monitor', ['id' => 967], $cookie_jar);
+    api_post($base, 'action=unarchive_monitor', ['id' => 968], $cookie_jar);
+    check('po návratu: čas v archivu nikdo neměřil a výpadek to není', $cm_hours(967, 5), ['up' => 48, 'silent' => 0, 'unmeasured' => 72]);
+    check('ani v zapsaných dnech', array_slice($cm_day_hours($cm_day_rows), 1), [48, 0]);
+    check('ani když v něm byl déle, než se měření drží', $cm_hours(968, 29), ['up' => 0, 'silent' => 0, 'unmeasured' => 29 * 24]);
+    // What the agent itself says about it does not count, and a report leaves the note alone.
+    [$cm_code] = bk_raw_request($base . '/agent_api.php', ['Content-Type: application/json'],
+        (string)json_encode(['agent_key' => 'cm-stat-key', 'agent_type' => 'linux', 'cpu' => 5, 'unwatched' => 5, 'restored_at' => 5]));
+    check('hlášení agenta na tom nic nezmění', [$cm_code, count((array)($cm_details(967)['unwatched'] ?? []), COUNT_RECURSIVE), $cm_details(967)['restored_at'] > $cm_left],
+        [200, 3, true]);
+    $cm_set_details(968, ['restored_at' => time() - 5 * 3600, 'unwatched' => [[$cm_long, time() - 5 * 3600]]] + $cm_details(968));
+    check('kdo se neozval ani pět hodin po návratu, má pět hodin výpadku', $cm_hours(968, 1), ['up' => 0, 'silent' => 5, 'unmeasured' => 19]);
+
+    // After a pause of cron the days without it are counted, five days in any case.
+    $cm_rolled = 1790000000;
+    check('kolik dní zpátky se počítají denní hodnoty', array_map(fn (int|float $ago): int => bk_rollup_days(date('Y-m-d H:i:s', $cm_rolled - (int)($ago * 86400)), $cm_rolled), [0, 4, 5, 5.5, 12, 40]), [5, 5, 5, 6, 12, 29]);
+    check('a když se to ještě nestalo, všechny celé', bk_rollup_days('', $cm_rolled), 29);
+
     // Whether the run may tell the watchdog that data is being collected.
     check('cron: otisk běhu se píše, když prošel aspoň jeden monitor, a v prázdné instalaci', [
         bk_cron_run_collected(3, 0), bk_cron_run_collected(3, 2), bk_cron_run_collected(0, 0),
@@ -5798,6 +6698,10 @@ $mon_none = ['id' => 2, 'name' => 'R', 'status' => 'up', 'type' => 'openwrt'];
 $tips_none = bk_get_knowledge_tips($mon_none, $details_85, [], 'up', [], $pdo);
 check_true('bez prahu platí původní 80', count(array_filter($tips_none, fn($t) => $t['severity'] === 'critical')) > 0);
 
+// A server that has fallen keeps the TPS of its last good check.
+$tps_tips = fn (string $status): int => count(bk_get_knowledge_tips(['id' => 2, 'name' => 'Hra', 'type' => 'minecraft'], ['tps_1m' => 12.5], [], $status, [], $pdo));
+check('nízké TPS je nález běžícího serveru, ne spadlého', [$tps_tips('up'), $tps_tips('down')], [1, 0]);
+
 // R15: "DNS dotazů: 0" stood for a count nobody measured.
 $dns_details = ['cpu' => 85, 'top_cpu_processes' => [['name' => 'dnsmasq', 'cpu' => 72.0, 'ram_mb' => 4.0]]];
 $dns_tips = fn (array $extra): string => implode(' | ', array_column(bk_get_knowledge_tips($mon_high, $dns_details + $extra, [], 'up', [], $pdo), 'text'));
@@ -5823,8 +6727,8 @@ $ssl_tip = function (int $days, string $alert_days) use ($ssl_mon, $pdo): string
     return $ssl ? $ssl[0]['severity'] . ':' . (str_contains((string)$ssl[0]['text'], 'vypršel') ? 'expired' : 'expiring') : 'none';
 };
 check('tip SSL se řídí nastavením ssl_alert_days a prošlý certifikát nazve prošlým',
-    [$ssl_tip(20, '21'), $ssl_tip(20, '7'), $ssl_tip(40, '14'), $ssl_tip(0, '14'), $ssl_tip(-3, '14')],
-    ['critical:expiring', 'none', 'none', 'critical:expired', 'critical:expired']);
+    [$ssl_tip(20, '21'), $ssl_tip(20, '7'), $ssl_tip(40, '14'), $ssl_tip(0, '14'), $ssl_tip(-1, '14')],
+    ['critical:expiring', 'none', 'none', 'critical:expiring', 'critical:expired']);
 
 // R260: WireGuard's counters are totals since the tunnel came up, not
 // "Průchod", and a tunnel without them read "RX 0 MB / TX 0 MB".
@@ -5912,31 +6816,33 @@ check('mimo okno se nehádá', bk_top_process_in_window($pdo, 2, time() - 86400 
 //
 // The React page /app/set-password posts here. The token is consumed on first
 // success, and an invalid token gets the same answer as an expired one.
+// A browser of its own: a new password ends every sign-in of the account.
+$sp_jar = tempnam(sys_get_temp_dir(), 'bk_test_sp');
+$sp_hash_before = $pdo->query("SELECT password_hash FROM users WHERE id = 1")->fetchColumn();
 $invite_token = bin2hex(random_bytes(24));
 $pdo->prepare("UPDATE users SET password_reset_token_hash = ?, password_reset_expires = DATE_ADD(NOW(), INTERVAL 1 HOUR) WHERE id = 1")
     ->execute([hash('sha256', $invite_token)]);
 
-[$code] = api_post($base, 'action=set_password', ['token' => $invite_token, 'password' => 'kratke'], $cookie_jar);
+[$code] = api_post($base, 'action=set_password', ['token' => $invite_token, 'password' => 'kratke'], $sp_jar);
 check('krátké heslo vrací 400', $code, 400);
 
-[$code] = api_post($base, 'action=set_password', ['token' => 'neexistujici-token', 'password' => 'NoveHeslo123!'], $cookie_jar);
+[$code] = api_post($base, 'action=set_password', ['token' => 'neexistujici-token', 'password' => 'NoveHeslo123!'], $sp_jar);
 check('cizí token vrací 400', $code, 400);
 
-[$code, $sp_ok] = api_post($base, 'action=set_password', ['token' => $invite_token, 'password' => 'NoveHeslo123!'], $cookie_jar);
+[$code, $sp_ok] = api_post($base, 'action=set_password', ['token' => $invite_token, 'password' => 'NoveHeslo123!'], $sp_jar);
 check('platný token nastaví heslo', $code, 200);
 check_true('a hlásí úspěch', !empty($sp_ok['success']));
 
 // The token was consumed - a second use must fail.
-[$code] = api_post($base, 'action=set_password', ['token' => $invite_token, 'password' => 'JineHeslo123!'], $cookie_jar);
+[$code] = api_post($base, 'action=set_password', ['token' => $invite_token, 'password' => 'JineHeslo123!'], $sp_jar);
 check('spotřebovaný token vrací 400', $code, 400);
 
 // And the new password can log in (into a new session, so the admin's stays intact).
 $login_jar2 = tempnam(sys_get_temp_dir(), 'bk_test_c2');
 [$code, $relog] = api_post($base, 'action=login', ['username' => 'admin', 'password' => 'NoveHeslo123!'], $login_jar2);
 check_true('nové heslo funguje pro přihlášení', $code === 200 && !empty($relog['success']));
-// Vratit puvodni heslo, dalsi testy s nim pocitaji.
-$pdo->prepare("UPDATE users SET password_hash = ? WHERE id = 1")
-    ->execute([password_hash($bk_test_admin_password, PASSWORD_BCRYPT)]);
+// Back to the stored hash itself, so the suite's own session is of this password again.
+$pdo->prepare("UPDATE users SET password_hash = ? WHERE id = 1")->execute([$sp_hash_before]);
 @unlink($login_jar2);
 
 // --- update_profile: the e-mail asks for the password ---------------------
@@ -5949,6 +6855,7 @@ $pdo->prepare("UPDATE users SET password_hash = ? WHERE id = 1")
 $rs_session = function (?int $ago, int $uid = 1, string $username = 'admin', array $extra = [], string $role = 'admin') use ($root): array {
     $php = 'require ' . var_export($root . '/bootstrap.php', true) . ';'
         . '$_SESSION["admin_logged_in"] = true; $_SESSION["admin_id"] = ' . $uid . ';'
+        . 'bk_session_password_set(' . $uid . ', (string)$pdo->query("SELECT password_hash FROM users WHERE id = ' . $uid . '")->fetchColumn());'
         . '$_SESSION["admin_username"] = ' . var_export($username, true) . ';'
         . '$_SESSION["admin_role"] = ' . var_export($role, true) . ';'
         . ($ago !== null ? '$_SESSION["reauth_at"] = time() - ' . $ago . ';' : '')
@@ -5961,6 +6868,12 @@ $rs_session = function (?int $ago, int $uid = 1, string $username = 'admin', arr
     file_put_contents($jar, "127.0.0.1\tFALSE\t/\tFALSE\t0\tPHPSESSID\t" . (string)($res['sid'] ?? '') . "\n");
     return [$jar, (string)($res['csrf'] ?? '')];
 };
+// Nobody knows which password a session from before the mark was signed in
+// with, so it ends, also on the pages that ask for the session by themselves.
+$rs_sees = fn (string $jar): array => [(bool)(api_get_auth($base, 'action=session', $jar)[1]['authenticated'] ?? null),
+    $page_get('/health.php?format=json', $jar)[0], api_get_auth($base, 'action=install_cron', $jar)[0]];
+check('přihlášení, o kterém se neví, jakým heslem vzniklo, skončí',
+    [$rs_sees($rs_session(null)[0]), $rs_sees($rs_session(null, 1, 'admin', ['admin_password_mark' => null])[0])], [[true, 200, 200], [false, 403, 409]]);
 $up_row = $pdo->query("SELECT email, phone, sms_notifications, whatsapp_notifications, email_lang FROM users WHERE id = 1")->fetch();
 $up_email = fn (): string => (string)$pdo->query("SELECT email FROM users WHERE id = 1")->fetchColumn();
 $up_audits = fn (): int => (int)$pdo->query("SELECT COUNT(*) FROM audit_log WHERE action = 'email_changed' AND target_id = 1")->fetchColumn();
@@ -6025,9 +6938,20 @@ check('správný kód bez hesla 2FA nezapne a zeptá se na heslo',
     [$ts_closed[0], $ts_closed[1]['code'] ?? null, (int)$pdo->query("SELECT totp_enabled FROM users WHERE id = 1")->fetchColumn()],
     [403, 'reauth_required', 0]);
 @unlink($ts_cj);
+// 2FA was on before its recovery codes were stored: when that failed, the page
+// showed an error and the next sign-in wanted a code, with none to fall back on.
+$pdo->exec('RENAME TABLE totp_recovery_codes TO totp_recovery_codes_away');
+[$code] = api_post($base, 'action=totp_confirm', ['code' => $valid_code, 'password' => $bk_test_admin_password], $cookie_jar);
+$pdo->exec('RENAME TABLE totp_recovery_codes_away TO totp_recovery_codes');
+check('bez uložených záložních kódů se 2FA nezapne a kód zůstane nepoužitý',
+    [$code, $pdo->query('SELECT totp_enabled, totp_secret, totp_last_step FROM users WHERE id = 1')->fetch(PDO::FETCH_NUM)],
+    [500, [0, null, null]]);
 [$code, $tc] = api_post($base, 'action=totp_confirm', ['code' => $valid_code, 'password' => $bk_test_admin_password], $cookie_jar);
 check('správný kód 2FA zapne', $code, 200);
 check('v databázi je zapnuto', (int)$pdo->query("SELECT totp_enabled FROM users WHERE id = 1")->fetchColumn(), 1);
+check('a kód, kterým se aplikace potvrdila, je použitý',
+    bk_totp_code_step($ts['secret'], $valid_code) === null // the window has moved on meanwhile
+        || bk_totp_spend_step($pdo, 1, (int)bk_totp_code_step($ts['secret'], $valid_code)) === false, true);
 
 // With 2FA on nothing replaces it, password or not: only totp_disable leads there.
 $ts_state = fn (): array => [
@@ -6113,7 +7037,12 @@ $oa_ins->execute(['oauth_totp', 'oauth-totp@example.com', password_hash($oa_pass
 $oa_totp_id = (int)$pdo->lastInsertId();
 $oa_ins->execute(['oauth_plain', 'oauth-plain@example.com', password_hash($oa_password, PASSWORD_BCRYPT), '9000002', null, 0]);
 $oa_plain_id = (int)$pdo->lastInsertId();
-$oa_code = fn (): string => bk_totp_calculate($oa_secret, (int)floor(time() / 30));
+// A code that passes now. A code passes once, so what the account has used so
+// far is forgotten first: the tests here are quicker than the next code.
+$oa_code = function () use ($pdo, $oa_secret, $oa_totp_id): string {
+    $pdo->exec("UPDATE users SET totp_last_step = NULL WHERE id = {$oa_totp_id}");
+    return bk_totp_calculate($oa_secret, intdiv(time(), 30));
+};
 
 // bk_oauth_finish() in a child PHP that loads the app like a request to
 // $script does: where it sends the browser, what it left in the session, and
@@ -6124,7 +7053,8 @@ $oa_finish = function (string $oauth_id, ?int $link = null, ?int $as = null, str
     $as ??= $link;
     $php = 'require ' . var_export($root . '/bootstrap.php', true) . ';'
         . '$_SERVER["SCRIPT_NAME"] = ' . var_export($script, true) . ';'
-        . ($as ? '$_SESSION["admin_logged_in"] = true; $_SESSION["admin_id"] = ' . $as . '; $_SESSION["admin_username"] = "linker";' : '')
+        . ($as ? '$_SESSION["admin_logged_in"] = true; $_SESSION["admin_id"] = ' . $as . '; $_SESSION["admin_username"] = "linker";'
+            . 'bk_session_password_set(' . $as . ', (string)$pdo->query("SELECT password_hash FROM users WHERE id = ' . $as . '")->fetchColumn());' : '')
         . '$r = bk_oauth_finish($pdo, "github", ' . var_export($oauth_id, true) . ', ' . var_export($link, true) . ');'
         . 'echo json_encode(["result" => $r, "session" => $_SESSION, "sid" => session_id()]);';
     $out = [];
@@ -6172,7 +7102,7 @@ check('API tu session nebere jako přihlášenou, ale řekne, že čeká na kód
 
 $pa_clear();
 [$code, $oa_api] = $oa_l2($oa_cj, '000000');
-check('špatný kód nepřihlásí', [$code, $oa_api['message'] ?? null], [401, 'Invalid 2FA code.']);
+check('špatný kód nepřihlásí', [$code, $oa_api['code'] ?? null], [401, 'bad_code']);
 check('a zapíše se jako login_failed, který počítá zámek', $oa_fails(), 1);
 [, $oa_sess] = api_get_auth($base, 'action=session', $oa_cj);
 check('krok s kódem po špatném kódu trvá', [$oa_sess['authenticated'] ?? null, $oa_sess['pending2fa'] ?? null], [false, true]);
@@ -6426,8 +7356,91 @@ check('audit pak říká Password + 2FA', $oa_last_success($oa_totp_id), 'Passwo
 $oa_cj = tempnam(sys_get_temp_dir(), 'bk_test_oa');
 [$code, $oa_api] = $oa_l2($oa_cj, $oa_code());
 check('login_2fa bez čekajícího přihlášení nepřihlásí nikoho',
-    [$code, $oa_api['message'] ?? null], [401, 'No sign-in is waiting for a code. Sign in again.']);
+    [$code, $oa_api['code'] ?? null], [401, 'no_pending']);
 @unlink($oa_cj);
+
+// --- A code passes once -----------------------------------------------------
+//
+// RFC 6238 (5.2). A code is valid for about ninety seconds and nothing
+// remembered it, so whoever saw the password and the code typed could sign in
+// with both as well. A run that crosses into the next step is taken again.
+// A crash answers 200 here too, so a sign-in counts by its `success`.
+$tu_login = function (string $code) use ($base, $oa_password): array {
+    $jar = tempnam(sys_get_temp_dir(), 'bk_test_tu');
+    [$http, $answer] = api_post($base, 'action=login', ['username' => 'oauth_totp', 'password' => $oa_password, 'totp_code' => $code], $jar, '');
+    @unlink($jar);
+    return [$http, $answer['code'] ?? $answer['success'] ?? null];
+};
+do {
+    $pa_clear();
+    $oa_code();
+    $tu_step = intdiv(time(), 30);
+    $tu_got = [
+        'poprvé' => $tu_login(bk_totp_calculate($oa_secret, $tu_step)),
+        'podruhé' => $tu_login(bk_totp_calculate($oa_secret, $tu_step)),
+        'předchozí' => $tu_login(bk_totp_calculate($oa_secret, $tu_step - 1)),
+        'následující' => $tu_login(bk_totp_calculate($oa_secret, $tu_step + 1)),
+    ];
+} while (intdiv(time(), 30) !== $tu_step);
+check('kód z aplikace přihlásí jednou, podruhé ani starší už ne, následující ano', $tu_got,
+    ['poprvé' => [200, true], 'podruhé' => [401, 'totp_used'], 'předchozí' => [401, 'totp_used'], 'následující' => [200, true]]);
+check('druhé použití se počítá do zámku a audit řekne, co se stalo',
+    $pdo->query("SELECT description FROM audit_log WHERE action = 'login_failed' AND actor_username = 'oauth_totp'")->fetchAll(PDO::FETCH_COLUMN),
+    ['2FA code used a second time', '2FA code used a second time']);
+$pa_clear();
+// A clock that ran an hour ahead wrote a step of the future. Set right, it
+// would have kept the account out for that hour.
+$pdo->exec("UPDATE users SET totp_last_step = " . (intdiv(time(), 30) + 120) . " WHERE id = {$oa_totp_id}");
+$tu_code = bk_totp_calculate($oa_secret, intdiv(time(), 30));
+check('krok uložený podle hodin, které šly napřed, účet nezamkne a kód pak zase platí jednou',
+    [$tu_login($tu_code), $tu_login($tu_code)], [[200, true], [401, 'totp_used']]);
+// Where the migration failed, a sign-in works as it did before it.
+$pdo->exec('ALTER TABLE users DROP COLUMN totp_last_step');
+$tu_got = $tu_login(bk_totp_calculate($oa_secret, intdiv(time(), 30)));
+$pdo->exec('ALTER TABLE users ADD COLUMN totp_last_step INT UNSIGNED DEFAULT NULL AFTER totp_enabled');
+check('bez nového sloupce se dá přihlásit dál', $tu_got, [200, true]);
+$pa_clear();
+
+// The same for a recovery code: another request uses it up just before this
+// one writes that it did. Read first and written after, both signed in.
+$tu_codes = bk_totp_generate_recovery_codes($pdo, $oa_totp_id);
+$tu_pdo = new class ("mysql:host={$db_host};port={$db_port};dbname={$db_name};charset=utf8mb4", $db_user, $db_pass, [
+    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+]) extends PDO {
+    /** @var ?Closure(string): void */
+    public ?Closure $before = null;
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        if ($this->before !== null) {
+            ($this->before)($query);
+        }
+        return parent::prepare($query, $options);
+    }
+};
+$tu_pdo->before = function (string $query) use ($pdo, $oa_totp_id): void {
+    if (str_starts_with($query, 'UPDATE totp_recovery_codes')) {
+        $pdo->exec("UPDATE totp_recovery_codes SET used_at = NOW() WHERE user_id = {$oa_totp_id} AND used_at IS NULL");
+    }
+};
+check('záložní kód, který mezitím použil jiný požadavek, už nepřihlásí', bk_totp_try_recovery_code($tu_pdo, $oa_totp_id, $tu_codes[0]), null);
+$tu_pdo->before = null;
+// A new set replaces the old one whole or not at all.
+$tu_codes = bk_totp_generate_recovery_codes($pdo, $oa_totp_id);
+$tu_pdo->before = static function (string $query): void {
+    if (str_starts_with($query, 'INSERT INTO totp_recovery_codes')) {
+        throw new PDOException('the connection is gone');
+    }
+};
+$tu_error = null;
+try {
+    bk_totp_generate_recovery_codes($tu_pdo, $oa_totp_id);
+} catch (PDOException $e) {
+    $tu_error = $e->getMessage();
+}
+check('když se nová sada neuloží, platí dál ta stará',
+    [$tu_error, bk_totp_try_recovery_code($pdo, $oa_totp_id, $tu_codes[0])], ['the connection is gone', 9]);
+unset($tu_pdo);
 
 $pdo->exec("DELETE FROM totp_recovery_codes WHERE user_id IN ({$oa_totp_id}, {$oa_plain_id})");
 $pdo->exec("DELETE FROM users WHERE id IN ({$oa_totp_id}, {$oa_plain_id})");
@@ -7112,7 +8125,7 @@ if ($logged_in) {
     $nh_ins->execute(['down', 'whatsapp', '+420777123456', 0, 'alert', 'failed', 'CallMeBot 209', null, null, 1]);
     check('další selhání téhož kanálu už nehlásí', [bk_channel_notice_run($pdo, $cn_now + 7200, $cn_notify)['told'], count($cn_calls)], [[], 2]);
     check_false('uložený stav nenese číslo příjemce', str_contains((string)$pdo->query(
-        "SELECT key_value FROM settings WHERE key_name = 'channel_notice_state'")->fetchColumn(), '777'));
+        "SELECT key_value FROM settings WHERE key_name = 'channel_notice_state'")->fetchColumn(), '777123456'));
     $pdo->exec("DELETE FROM settings WHERE key_name = 'channel_notice_state'");
     $pdo->exec("DELETE FROM notification_log");
 
@@ -7326,13 +8339,13 @@ if (isset($cookie_jar)) {
                                  VALUES (NULL, ?, 'vps', 'monitor_added', 'test', ?)");
     $dg_tie_ins->execute(['Souběh A', $dg_tie]);
     $dg_tie_ins->execute(['Souběh B', $dg_tie]);
-    $dg_tie_names = array_values(array_filter(array_column(build_digest_data($pdo, 'weekly', false)['new_servers'], 'name'),
+    $dg_tie_names = array_values(array_filter(array_column(build_digest_data($pdo, 'weekly')['new_servers'], 'name'),
         fn ($n) => str_starts_with((string)$n, 'Souběh ')));
     check('nové servery ze stejné sekundy: pozdější řádek první, pokaždé stejně', $dg_tie_names, ['Souběh B', 'Souběh A']);
     $pdo->exec("DELETE FROM monitor_events WHERE monitor_name LIKE 'Souběh %'");
 
     // R151, R256: twenty 'down' rows of one outage were twenty incidents.
-    $dg151_base = build_digest_data($pdo, 'monthly', false);
+    $dg151_base = build_digest_data($pdo, 'monthly');
     $pdo->exec("INSERT INTO monitors (id, name, type, target, status, created_at) VALUES (9151, 'R151', 'web', 'https://r151.example.test', 'up', NOW() - INTERVAL 1 DAY)");
     $dg151_ins = $pdo->prepare("INSERT INTO monitor_logs (monitor_id, status, checked_at) VALUES (9151, ?, FROM_UNIXTIME(?))");
     $dg151_t0 = time() - 3600;
@@ -7341,7 +8354,7 @@ if (isset($cookie_jar)) {
         $dg151_ins->execute(['down', $dg151_t0 + $i * 60]);
     }
     $dg151_ins->execute(['up', $dg151_t0 + 1200]);
-    $dg151 = build_digest_data($pdo, 'monthly', false);
+    $dg151 = build_digest_data($pdo, 'monthly');
     check('dvacet řádků jednoho výpadku je jeden incident', $dg151['incident_count'] - $dg151_base['incident_count'], 1);
     check('mapa incidentů dá výpadku jedno políčko', array_sum($dg151['monthly']['incident_heatmap'] ?? []) - array_sum($dg151_base['monthly']['incident_heatmap'] ?? []), 1);
     $pdo->exec("DELETE FROM monitor_logs WHERE monitor_id = 9151");
@@ -7351,13 +8364,13 @@ if (isset($cookie_jar)) {
     $pdo->beginTransaction();
     $pdo->exec("DELETE FROM monitor_logs");
     $pdo->exec("DELETE FROM uptime_daily");
-    $dg250 = build_digest_data($pdo, 'weekly', false);
+    $dg250 = build_digest_data($pdo, 'weekly');
     $pdo->rollBack();
     check_true('bez měření digest netvrdí, že výpadek nebyl', !in_array(t('digest_summary_no_outages'), $dg250['executive_summary'], true));
 
     // R267: the header named eight dates over seven days of availability.
     check('hlavička souhrnu: tolik dat, kolik dní pokrývá dostupnost',
-        [build_digest_data($pdo, 'weekly', false)['range_from'], build_digest_data($pdo, 'monthly', false)['range_from']],
+        [build_digest_data($pdo, 'weekly')['range_from'], build_digest_data($pdo, 'monthly')['range_from']],
         [date('d.m.Y', strtotime('-6 day', strtotime('today'))), date('d.m.Y', strtotime('-29 day', strtotime('today')))]);
 
     // R202: the biggest incident came from the first 2000 'down' rows sorted
@@ -7382,7 +8395,7 @@ if (isset($cookie_jar)) {
         $dg202_rows[] = sprintf("(9203, '%s', %s, FROM_UNIXTIME(%d))", $i < 181 ? 'down' : 'up', $i === 0 ? "'HTTP 503'" : 'NULL', $dg202_t0 + $i * 60);
     }
     $pdo->exec("INSERT INTO monitor_logs (monitor_id, status, error_message, checked_at) VALUES " . implode(', ', $dg202_rows));
-    $dg202 = build_digest_data($pdo, 'weekly', false)['biggest_incident'] ?? [];
+    $dg202 = build_digest_data($pdo, 'weekly')['biggest_incident'] ?? [];
     $pdo->rollBack();
     check('největší incident je nejdelší výpadek, ne první podle id: kde, jak dlouho, proč, vyřešený',
         [$dg202['monitor'] ?? null, intdiv((int)($dg202['duration_sec'] ?? 0), 60), $dg202['reason'] ?? null, $dg202['resolved'] ?? null],
@@ -7399,7 +8412,7 @@ if (isset($cookie_jar)) {
         (9205, 'up', NOW() - INTERVAL 1 HOUR), (9206, 'down', NOW() - INTERVAL 1 HOUR), (9206, 'down', NOW() - INTERVAL 70 MINUTE)");
     // The archived ids are cached per process; this test changes them twice.
     bk_archived_monitor_ids($pdo, true);
-    $dg203 = build_digest_data($pdo, 'monthly', false)['monthly'] ?? [];
+    $dg203 = build_digest_data($pdo, 'monthly')['monthly'] ?? [];
     $pdo->rollBack();
     bk_archived_monitor_ids($pdo, true);
     check('měsíční nejhorší den nepočítá archivovaný monitor', (float)($dg203['worst_day']['uptime'] ?? 0), 100.0);
@@ -7418,13 +8431,80 @@ if (isset($cookie_jar)) {
         $dg266_rows[] = sprintf("(9266, '%s', FROM_UNIXTIME(%d))", $i < 30 ? 'down' : 'up', $dg266_t0 + $i * 60);
     }
     $pdo->exec("INSERT INTO monitor_logs (monitor_id, status, checked_at) VALUES " . implode(', ', $dg266_rows));
-    $dg266 = build_digest_data($pdo, 'weekly', false);
+    $dg266 = build_digest_data($pdo, 'weekly');
     $pdo->rollBack();
     $dg266_html = render_digest_html($dg266);
     check('největší incident bez místa kontroly nemá místo', is_array($dg266['biggest_incident'])
         && array_key_exists('location', $dg266['biggest_incident']) ? $dg266['biggest_incident']['location'] : 'chybí', null);
     check_true('souhrn ani karta neříkají Main Server ani ()', $dg266['biggest_incident'] !== null
         && !str_contains($dg266_html, 'Main Server') && !str_contains(implode(' ', $dg266['executive_summary']), '()'));
+
+    // An outage that ran already when the week began: its first day and its
+    // whole length are not in the data, and the mail printed the first day of
+    // the week and only what fell into it. A monitor added in the week and
+    // down since has a first day, though nothing was up before it.
+    $dg_first = strtotime('-6 day', strtotime('today'));
+    $dg_from_first = [];
+    foreach (['běžel už předtím' => [$dg_first - 600, 20 * 86400], 'přidaný a dole' => [$dg_first + 86400, 0]] as $dg_which => [$dg_t0, $dg_older]) {
+        $pdo->beginTransaction();
+        $pdo->exec("DELETE FROM monitor_logs");
+        $pdo->exec("UPDATE monitors SET archived_at = NOW() WHERE archived_at IS NULL");
+        $pdo->exec("INSERT INTO monitors (id, name, type, target, status, created_at) VALUES (9207, 'Od začátku', 'web', 'https://zacatek.example.test', 'up', FROM_UNIXTIME(" . ($dg_t0 - $dg_older) . "))");
+        $pdo->exec("INSERT INTO monitor_logs (monitor_id, status, checked_at) VALUES " . implode(', ', array_map(
+            fn (int $i): string => sprintf("(9207, '%s', FROM_UNIXTIME(%d))", $i < 100 ? 'down' : 'up', $dg_t0 + $i * 60), range(0, 101))));
+        $dg_from_first[$dg_which] = build_digest_data($pdo, 'weekly');
+        $dg_from_first["{$dg_which}, mapa"] = array_sum(build_digest_data($pdo, 'monthly')['monthly']['incident_heatmap']);
+        $pdo->rollBack();
+    }
+    $dg_biggest = fn (array $data): string => preg_match('~' . preg_quote(t('digest_section_biggest_incident'), '~') . '(.*?)' . preg_quote(t('digest_section_performance'), '~') . '~s', render_digest_html($data), $m)
+        ? trim((string)preg_replace('/\s+/', ' ', html_entity_decode(strip_tags(str_replace('</div>', ' ', $m[1]))))) : 'chybí';
+    check('výpadek z doby před týdnem: den i délka jen jako mez', $dg_biggest($dg_from_first['běžel už předtím']),
+        'Od začátku před ' . date('d.m.Y', $dg_first) . ' Nespecifikovaná chyba Trvání: více než ' . bk_format_duration(90) . ' · Vyřešeno');
+    check('monitor přidaný v týdnu a hned dole: jeho den a celá délka', $dg_biggest($dg_from_first['přidaný a dole']),
+        'Od začátku ' . date('d.m.Y', $dg_first + 86400) . ' Nespecifikovaná chyba Trvání: ' . bk_format_duration(100) . ' · Vyřešeno');
+    check('a má svůj den i v mapě měsíce', $dg_from_first['přidaný a dole, mapa'], 1);
+
+    // Ten servers down were "eight recommendations", and the list ended there.
+    $pdo->beginTransaction();
+    $pdo->exec("DELETE FROM monitor_logs");
+    $pdo->exec("UPDATE monitors SET archived_at = NOW() WHERE archived_at IS NULL");
+    $pdo->exec("UPDATE incidents SET status = 'resolved' WHERE status <> 'resolved'");
+    foreach (range(1, 10) as $dg_n) {
+        $pdo->exec("INSERT INTO monitors (name, type, target, status, last_status_change, created_at) VALUES ('Mimo {$dg_n}', 'web', 'https://mimo.example.test', 'down', NOW() - INTERVAL 2 DAY, NOW() - INTERVAL 3 DAY)");
+    }
+    bk_archived_monitor_ids($pdo, true);
+    $dg_many = build_digest_data($pdo, 'weekly');
+    // And with nothing measured and nothing wrong there is no verdict at all.
+    $pdo->exec("UPDATE monitors SET archived_at = NOW() WHERE name LIKE 'Mimo %'");
+    $pdo->exec("INSERT INTO monitors (name, type, target, status) VALUES ('Ještě bez kontroly', 'web', 'https://nova.example.test', 'unknown')");
+    $pdo->exec("DELETE FROM uptime_daily");
+    bk_archived_monitor_ids($pdo, true);
+    $dg_none = build_digest_data($pdo, 'weekly');
+    $pdo->rollBack();
+    bk_archived_monitor_ids($pdo, true);
+    $dg_many_text = html_entity_decode(strip_tags(render_digest_html($dg_many)));
+    check('deset věcí: osm v seznamu, deset v počtu a řádek o zbytku', [substr_count($dg_many_text, 'je mimo provoz od') - 1, $dg_many['warning_count'], str_contains($dg_many_text, sprintf(t('digest_router_more_items'), 2))],
+        [8, 10, true]);
+    $dg_none_text = html_entity_decode(strip_tags(render_digest_html($dg_none)));
+    check('nic nezměřeno: žádné „vše v pořádku“ a místo doporučení, že dat je málo', [
+        array_values(array_filter([t('digest_no_recommendations'), t('digest_summary_no_critical_action'), t('digest_summary_no_outages'), t('digest_summary_healthy')], fn (string $w): bool => str_contains($dg_none_text, $w))),
+        $dg_none['executive_summary'], substr_count($dg_none_text, t('digest_not_enough_data')),
+    ], [[], [t('digest_summary_no_data')], 2]);
+
+    // 0 days are the last 24 hours in which a certificate still holds.
+    $pdo->beginTransaction();
+    $pdo->exec("DELETE FROM monitor_logs");
+    $pdo->exec("UPDATE monitors SET archived_at = NOW() WHERE archived_at IS NULL");
+    foreach ([[9267, 'Obchod', 0], [9268, 'Fórum', -1]] as [$dg_id, $dg_name, $dg_days]) {
+        $pdo->exec("INSERT INTO monitors (id, name, type, target, status, created_at) VALUES ({$dg_id}, '{$dg_name}', 'web', 'https://cert.example.test', 'up', NOW() - INTERVAL 1 DAY)");
+        $pdo->prepare("INSERT INTO monitor_logs (monitor_id, status, response_time, check_stages) VALUES (?, 'up', 20, ?)")
+            ->execute([$dg_id, json_encode(['tls' => ['ok' => true, 'cert' => ['days_remaining' => $dg_days]]])]);
+    }
+    $dg_certs = build_digest_data($pdo, 'weekly');
+    $pdo->rollBack();
+    check('přehled: certifikát, kterému zbývá necelý den, není vypršelý', [$dg_certs['ssl']['expiring'], $dg_certs['ssl']['expired'],
+        array_values(array_filter($dg_certs['recommendations'], fn (string $r): bool => str_contains($r, 'TLS')))],
+        [1, 1, ['TLS certifikát pro Fórum již vypršel.', 'TLS certifikát pro Obchod vyprší do 24 hodin.']]);
 
     // R153: the rules that compare with the tariff never fired in the e-mail.
     $pdo->prepare("INSERT INTO monitors (id, name, type, target, status, wan_plan_down_mbit, last_details) VALUES (9153, 'R153 router', 'openwrt', 'r153.example.test', 'up', 1000, ?)")
@@ -7433,7 +8513,7 @@ if (isset($cookie_jar)) {
     foreach (bk_router_rec_window(date('Y-m-d'))['days'] as $dg153_day) {
         $dg153_md->execute([$dg153_day]);
     }
-    $dg153 = array_values(array_filter(build_digest_data($pdo, 'weekly', false)['routers'] ?? [], fn ($r) => (int)$r['id'] === 9153))[0] ?? [];
+    $dg153 = array_values(array_filter(build_digest_data($pdo, 'weekly')['routers'] ?? [], fn ($r) => (int)$r['id'] === 9153))[0] ?? [];
     check_true('pravidlo pod tarifem v digestu vystřelí', str_contains((string)json_encode($dg153), 'wan_link_below_plan'));
     $pdo->exec("DELETE FROM metrics_daily WHERE monitor_id = 9153");
     $pdo->exec("DELETE FROM monitors WHERE id = 9153");
@@ -7441,8 +8521,10 @@ if (isset($cookie_jar)) {
     $digest_en = $digest_preview('en');
     check_true('EN digest se vyrenderoval', str_contains($digest_en, 'Weekly Report'));
     // DB data stays in its original language - only the template translates.
-    // Monitor names are the user's own words, and /app's new monitors reach the digest.
-    $digest_names = $pdo->query("SELECT DISTINCT monitor_name FROM monitor_events WHERE monitor_name IS NOT NULL")->fetchAll(PDO::FETCH_COLUMN);
+    // Monitor names are the user's own words, and /app's new monitors reach the
+    // digest. So is the title of an incident, one the app opened is in Czech.
+    $digest_names = $pdo->query("SELECT DISTINCT monitor_name FROM monitor_events WHERE monitor_name IS NOT NULL
+        UNION SELECT name FROM monitors UNION SELECT title FROM incidents")->fetchAll(PDO::FETCH_COLUMN);
     $digest_en_clean = str_replace(array_merge(['Testovací web', 'Router bez metrik', 'Síť', 'Weby'], $digest_names), '', $digest_en);
     $digest_leaks = [];
     if (preg_match_all('/[^\s>]*[ěščřžýáíéúůťďňóĚŠČŘŽÝÁÍÉÚŮŤĎŇ][^\s<]*/u', $digest_en_clean, $m)) {
@@ -7481,6 +8563,149 @@ if (isset($cookie_jar)) {
     [$dp_anon_code, , $dp_anon_body] = api_get($base, 'action=digest_preview&period=weekly');
     check('náhled souhrnu bez přihlášení: 403', $dp_anon_code, 403);
     check_false('a bez kousku souhrnu', str_contains($dp_anon_body, 'report'));
+
+    // The mail said "Žádná doporučení - vše vypadá v pořádku." above a server
+    // that had been down for eleven days. Three devices that are fine, and a
+    // fourth one with one trouble at a time: whatever the findings call
+    // critical, neither report may call the fleet fine. The other half are
+    // troubles somebody was told of that the findings call a warning, or not at all.
+    $calm_kept = $pdo->query("SELECT id FROM monitors WHERE archived_at IS NULL")->fetchAll(PDO::FETCH_COLUMN);
+    $calm_open = $pdo->query("SELECT id, status FROM incidents WHERE status <> 'resolved'")->fetchAll(PDO::FETCH_KEY_PAIR);
+    $pdo->exec("UPDATE monitors SET archived_at = NOW() WHERE archived_at IS NULL");
+    $pdo->exec("UPDATE incidents SET status = 'resolved' WHERE status <> 'resolved'");
+    $calm_now = time();
+    /** One device with a row of the log for each of the last thirty minutes. */
+    $calm_put = function (int $id, string $name, string $type, array $columns = [], array $details = [], ?array $stages = null) use ($pdo, $calm_now): void {
+        $columns += ['status' => 'up', 'target' => 'https://klid.example.test', 'last_checked' => date('Y-m-d H:i:s', $calm_now),
+            'created_at' => date('Y-m-d H:i:s', $calm_now - 1800)];
+        $agent = in_array($type, ['vps', 'openwrt'], true) ? ['agent_version' => '0.1.17', 'agent_last_seen' => $calm_now, 'agent_type' => $type === 'vps' ? 'vps' : 'openwrt'] : [];
+        $columns = ['id' => $id, 'name' => $name, 'type' => $type, 'last_details' => json_encode($details + $agent)] + $columns;
+        $pdo->prepare('INSERT INTO monitors SET ' . implode(' = ?, ', array_keys($columns)) . ' = ?')->execute(array_values($columns));
+        $rows = [];
+        for ($i = 30; $i >= 0; $i--) {
+            $rows[] = sprintf('(%d, %s, %s, 20, %s, FROM_UNIXTIME(%d))', $id, $pdo->quote($columns['status']), $columns['status'] === 'down' ? "'HTTP 503'" : 'NULL',
+                $stages === null ? 'NULL' : $pdo->quote((string)json_encode($stages)), $calm_now - $i * 60);
+        }
+        $pdo->exec('INSERT INTO monitor_logs (monitor_id, status, error_message, response_time, check_stages, checked_at) VALUES ' . implode(', ', $rows));
+    };
+    /** The critical findings of one device, and the weekly and the monthly report as text. */
+    $calm_said = function (int $id) use ($digest_fetch): array {
+        $feed = json_decode($digest_fetch('/api.php?action=findings&limit=500')[2], true);
+        $text = fn (string $period): string => html_entity_decode(strip_tags($digest_fetch("/api.php?action=digest_preview&period={$period}")[2]), ENT_QUOTES);
+        return [array_column(array_filter($feed['findings'] ?? [], fn (array $f): bool => $f['severity'] === 'critical' && ($id === 0 || $f['monitorId'] === $id)), 'kind'),
+            $text('weekly'), $text('monthly')];
+    };
+    $calm_words = ['Infrastruktura je ve výborném stavu.', 'Infrastruktura je celkově zdravá', 'Žádná kritická akce není momentálně potřeba.', 'Žádná doporučení - vše vypadá v pořádku.'];
+    $calm_found = fn (string $mail): array => array_values(array_filter($calm_words, fn (string $w): bool => str_contains($mail, $w)));
+    $calm_ok = ['dns' => ['ok' => true], 'tcp' => ['ok' => true], 'tls' => ['ok' => true, 'cert' => ['days_remaining' => 80]], 'http' => ['ok' => true]];
+    $digest_preview('cs');
+    try {
+        $calm_put(9710, 'Klidný web', 'web', stages: $calm_ok);
+        $calm_put(9711, 'Klidný server', 'vps', details: ['cpu' => 5, 'ram' => 20, 'hdd' => 30, 'wan_up' => null]);
+        $calm_put(9712, 'Klidný router', 'openwrt', details: ['wan_up' => true]);
+        [$calm_feed, $calm_week, $calm_month] = $calm_said(0);
+        check('souhrn klidné sítě: aplikace nemá nic kritického', $calm_feed, []);
+        foreach (['týdenní' => $calm_week, 'měsíční' => $calm_month] as $calm_which => $calm_mail) {
+            check("souhrn klidné sítě, {$calm_which}: říká, že je vše v pořádku", $calm_found($calm_mail), [$calm_words[0], $calm_words[2], $calm_words[3]]);
+            check_true("souhrn klidné sítě, {$calm_which}: ani výpadek", str_contains($calm_mail, 'Za sledované období nedošlo k žádnému výpadku.'));
+        }
+
+        $calm_ago = fn (int $secs): string => date('Y-m-d H:i:s', $calm_now - $secs);
+        $calm_asset = bk_asset_create($pdo, 'Zkoumané zařízení');
+        $pdo->exec("INSERT INTO domains (name, ends_on, answered_at, registry) VALUES ('prosla.cz', CURDATE() - INTERVAL 3 DAY, NOW(), 'ok')");
+        foreach ([
+            // name => [type, columns, details, stages, what the findings call critical, what the mail says]
+            'služba mimo provoz' => ['web', ['status' => 'down', 'last_status_change' => $calm_ago(11 * 86400)], [], null, 'status_down',
+                'Zkoumaný je mimo provoz od ' . date('d.m.Y H:i', $calm_now - 11 * 86400) . '.'],
+            'doména skončila' => ['web', ['target' => 'https://www.prosla.cz'], [], $calm_ok, 'domain_expired', 'Registrace domény prosla.cz skončila'],
+            'certifikát vypršel' => ['web', [], ['ssl_days_remaining' => -2], ['tls' => ['ok' => true, 'cert' => ['days_remaining' => -2]]], 'ssl_expired',
+                'TLS certifikát pro Zkoumaný již vypršel.'],
+            'služba serveru selhala' => ['vps', [], ['restart_services' => [['name' => 'nginx', 'state' => 'failed']]], null, 'knowledge_tip_service_failed',
+                'Zkoumaný: Služba "nginx" skončila chybou'],
+            'na oddíl nejde zapisovat' => ['vps', [], ['fs_readonly' => ['/data' => $calm_now]], null, 'knowledge_tip_fs_readonly', 'Zkoumaný: Na oddíl /data nejde zapisovat.'],
+            'SMART varuje' => ['vps', [], ['smart' => 'WARNING'], null, 'knowledge_tip_smart_warning', 'Zkoumaný: SMART hlásí varování'],
+            'procesor se přehřívá' => ['vps', [], ['temperature' => 85], null, 'knowledge_tip_temperature_high', 'Zkoumaný: Vysoká teplota CPU'],
+            'sledovaný proces neběží' => ['vps', ['monitored_processes' => 'mysqld'], ['missing_processes' => ['mysqld']], null, 'knowledge_tip_process_missing',
+                'Zkoumaný: Sledovaný proces "mysqld" neběží'],
+            'Minecraft se seká' => ['minecraft', [], ['tps_1m' => 9.5], null, 'knowledge_tip_mc_tps_low', 'Zkoumaný: Minecraft server TPS je nízké'],
+            'ServerQuery neodpovídá' => ['teamspeak', [], [], ['query' => ['ok' => false]], 'knowledge_tip_ts3_serverquery', 'Zkoumaný: ServerQuery neodpovídá'],
+            'router bez firewallu' => ['openwrt', [], ['wan_up' => true, 'firewall_off_since' => $calm_now - 3600], null, 'firewall_off',
+                'Zkoumaný: Pravidla firewallu nejsou načtená'],
+            'oddíl routeru je plný' => ['openwrt', [], ['wan_up' => true, 'filesystems' => [['mount' => '/srv', 'fstype' => 'ext4', 'total_kb' => 1048576, 'used_pct' => 99.0, 'avail_kb' => 10485]]],
+                null, 'fs_nearly_full', 'Zkoumaný: Plný oddíl'],
+            'WAN bez internetu' => ['openwrt', [], ['wan_up' => true, 'wan_alert_sent' => true], null, null, 'Zkoumaný: Primární WAN bez internetu'],
+            'agent mlčí pod běžící službou' => ['teamspeak', [], ['agent_last_seen' => $calm_now - 3 * 3600], null, null, 'Zkoumaný: Agent nehlásí data už 180 minut'],
+            'procesor nad limitem' => ['vps', [], ['cpu' => 97], null, null, 'Server Zkoumaný má vysoké vytížení CPU'],
+            'restart, který by nic neudělal' => ['vps', ['restart_service' => 'nginx'], ['restart_services' => []], null, null,
+                'Zkoumaný: Automatický restart služby nginx teď nefunguje'],
+            'zapnutí serveru, které by nevyšlo' => ['vps', ['asset_id' => $calm_asset], [], null, null, 'Zkoumané zařízení: Automatické zapnutí serveru teď nefunguje'],
+            'převzatý incident' => ['web', [], [], $calm_ok, null, 'Incident „Výměna switche“ je otevřený od'],
+        ] as $calm_case => [$calm_type, $calm_columns, $calm_details, $calm_stages, $calm_critical, $calm_needle]) {
+            $calm_put(9719, 'Zkoumaný', $calm_type, $calm_columns, $calm_details, $calm_stages);
+            if (isset($calm_details['cpu'])) {
+                $pdo->exec('INSERT INTO vps_metrics (monitor_id, cpu_usage, ram_usage, hdd_usage) VALUES (9719, 97, 20, 30)');
+            } elseif (isset($calm_columns['asset_id'])) {
+                $pdo->exec("INSERT INTO hosting_links (asset_id, panel_origin, api_key, api_hash, error, checked_at, auto_start) VALUES ({$calm_asset}, 'https://panel.example.test', 'x', 'x', 'refused', NOW(), 1)");
+            } elseif ($calm_case === 'převzatý incident') {
+                $pdo->exec("INSERT INTO incidents (title, status, acknowledged_by, acknowledged_at) VALUES ('Výměna switche', 'investigating', 'admin', NOW())");
+            }
+            [$calm_feed, $calm_week, $calm_month] = $calm_said(9719);
+            if ($calm_critical !== null) {
+                check_true("souhrn, {$calm_case}: aplikace to má za kritické", array_filter($calm_feed, fn (string $kind): bool => str_starts_with($kind, $calm_critical)) !== []);
+            }
+            check("souhrn, {$calm_case}: ani týdenní, ani měsíční neříká, že je vše v pořádku", [$calm_found($calm_week), $calm_found($calm_month)], [[], []]);
+            check("souhrn, {$calm_case}: oba řeknou, co se děje", [str_contains($calm_week, $calm_needle), str_contains($calm_month, $calm_needle)], [true, true]);
+            foreach (['monitor_logs', 'vps_metrics', 'monitor_events'] as $calm_table) {
+                $pdo->exec("DELETE FROM {$calm_table} WHERE monitor_id = 9719");
+            }
+            $pdo->exec("DELETE FROM monitors WHERE id = 9719");
+        }
+
+        // One failed request of a remote probe and a router ten minutes late
+        // with its report were two outages in the mail and none in Reporty.
+        // They cost some availability, and nobody was told of either.
+        $pdo->exec("DELETE FROM incidents WHERE title = 'Výměna switche'");
+        $calm_put(9716, 'Web se sondou', 'web', stages: $calm_ok);
+        $pdo->exec('INSERT INTO monitor_logs (monitor_id, status, error_message, source, checked_from, checked_at) VALUES (9716, \'down\', \'timeout\', \'probe\', \'Frankfurt\', FROM_UNIXTIME(' . ($calm_now - 605) . '))');
+        $calm_put(9717, 'Router po odmlce', 'openwrt', details: ['wan_up' => true]);
+        $pdo->exec('DELETE FROM monitor_logs WHERE monitor_id = 9717 AND checked_at BETWEEN FROM_UNIXTIME(' . ($calm_now - 1500) . ') AND FROM_UNIXTIME(' . ($calm_now - 900) . ')');
+        /** What a report counts: outages, those of the map, who lost availability, and the same outages by Reporty. */
+        $calm_count = function (string $period) use ($pdo, $digest_fetch): array {
+            bk_archived_monitor_ids($pdo, true);
+            $data = build_digest_data($pdo, $period);
+            $page = json_decode($digest_fetch('/api.php?action=sla_report&days=' . $data['days'])[2], true);
+            $lost = array_column($data['worst_monitors'], 'name');
+            sort($lost);
+            return [$data['incident_count'], array_sum($data['monthly']['incident_heatmap'] ?? []), $lost,
+                array_sum(array_column($page['monitors'] ?? [], 'incidentCount'))];
+        };
+        check('týdenní: selhání sondy a krátká odmlka nejsou výpadek, dostupnost ano', $calm_count('weekly'), [0, 0, ['Router po odmlce', 'Web se sondou'], 0]);
+        check('měsíční stejně, i v mapě dnů', $calm_count('monthly'), [0, 0, ['Router po odmlce', 'Web se sondou'], 0]);
+        [, $calm_week, $calm_month] = $calm_said(0);
+        check('nad monitorem, který přišel o dostupnost, nestojí, že výpadek nebyl',
+            [str_contains($calm_week, 'nedošlo k žádnému výpadku'), str_contains($calm_month, 'nedošlo k žádnému výpadku')], [false, false]);
+        check('ani jako největší výpadek', [str_contains($calm_week, 'Největší incident'), str_contains($calm_month, 'Největší incident')], [false, false]);
+
+        // The same router silent for the whole limit: cron put it down and
+        // told of it, with one row and one incident.
+        $pdo->exec('DELETE FROM monitor_logs WHERE monitor_id = 9717');
+        $calm_put(9718, 'Router mimo provoz', 'openwrt', details: ['wan_up' => true]);
+        $pdo->exec('INSERT INTO monitor_logs (monitor_id, status, error_message, checked_at) VALUES (9718, \'up\', NULL, FROM_UNIXTIME(' . ($calm_now - 5400) . ')),
+            (9718, \'down\', \'Agent nehlásí data\', FROM_UNIXTIME(' . ($calm_now - 2400) . '))');
+        $pdo->exec('INSERT INTO incidents (monitor_id, title, status, created_at, resolved_at) VALUES (9718, \'Výpadek: Router mimo provoz\', \'resolved\', FROM_UNIXTIME(' . ($calm_now - 2400) . '), FROM_UNIXTIME(' . ($calm_now - 1800) . '))');
+        check('odmlka, o které přišla zpráva, je jeden výpadek v obou i v Reportech', [array_diff_key($calm_count('weekly'), [2 => 0]), array_diff_key($calm_count('monthly'), [2 => 0])],
+            [[0 => 1, 1 => 0, 3 => 1], [0 => 1, 1 => 1, 3 => 1]]);
+    } finally {
+        $pdo->exec("DELETE FROM incidents WHERE title IN ('Výměna switche', 'Výpadek: Router mimo provoz')");
+        $pdo->exec("DELETE FROM domains WHERE name = 'prosla.cz'");
+        $pdo->exec("DELETE FROM assets WHERE name = 'Zkoumané zařízení'");
+        $pdo->exec("DELETE FROM monitor_logs WHERE monitor_id BETWEEN 9710 AND 9719");
+        $pdo->exec("DELETE FROM monitors WHERE id BETWEEN 9710 AND 9719");
+        $pdo->exec('UPDATE monitors SET archived_at = NULL WHERE id IN (' . implode(',', array_map('intval', $calm_kept)) . ')');
+        foreach ($calm_open as $calm_id => $calm_status) {
+            $pdo->prepare("UPDATE incidents SET status = ? WHERE id = ?")->execute([$calm_status, $calm_id]);
+        }
+    }
 
     // Cleanup: the admin back to the global language.
     $digest_preview('');
@@ -7861,6 +9086,9 @@ $omd = $omnia_details();
 check('příjem: přerostlý klíč se nezapíše a je vidět v ingest_issues',
     [array_key_exists('obri_klic', $omd), $omd['ingest_issues'][0]['type'] ?? null, $omd['ingest_issues'][0]['key'] ?? null, $omd['ingest_issues'][0]['bytes'] ?? null],
     [false, 'passthrough_too_large', 'obri_klic', 9000]);
+check('příjem: seznam, který se vešel minule a teď ne, se za dnešní nevydává', [$post_agent($omnia_now(['uptime' => 300130, 'dlouhy_seznam' => ['a', 'b']])),
+    $omnia_details()['dlouhy_seznam'] ?? null, $post_agent($omnia_now(['uptime' => 300140, 'dlouhy_seznam' => array_fill(0, 900, 'dvanact znaku')])),
+    $omnia_details()['dlouhy_seznam'] ?? null], [200, ['a', 'b'], 200, null]);
 check('příjem: čisté hlášení seznam problémů vynuluje', [$post_agent($omnia_now(['uptime' => 300180])), $omnia_details()['ingest_issues'] ?? null], [200, []]);
 
 // X15: a light run that stepped aside for the router's own speed test measured
@@ -8587,7 +9815,7 @@ check('Digest: ztlumení přežije zápis snímku',
 $pdo->prepare("DELETE FROM router_rec_state WHERE monitor_id = 2")->execute();
 
 // 5. The whole section, against the routers the suite really has.
-$dg = bk_digest_routers($pdo, false);
+$dg = bk_digest_routers($pdo);
 $dg_by_id = [];
 foreach ($dg['routers'] as $r) {
     $dg_by_id[(int)$r['id']] = $r;
@@ -8606,12 +9834,25 @@ foreach ($dg['routers'] as $r) {
         !array_filter($r['items_full'], fn ($i) => !empty($i['page_only'])));
 }
 
+// A router the week has no advice for may be down now or over a limit, so the
+// line promises nothing about it. The measured facts above it are left out
+// here: that a disk's SMART is fine is one of them.
+$dg_calm = ['routers' => [['applicable' => true, 'items_full' => [], 'items_open' => [], 'more' => 0, 'days_with_data' => 7, 'facts' => []] + $dg_by_id[2]]]
+    + build_digest_data($pdo, 'weekly');
+$dg_said = [];
+foreach (['cs' => ['není co doporučit', 'v pořádku'], 'en' => ['Nothing to recommend', 'fine']] as $dg_lang => $dg_words) {
+    [$dg_title, $dg_mail] = bk_with_email_lang($dg_lang, fn (): array => [t('digest_section_routers'), render_digest_html($dg_calm)]);
+    $dg_part = explode('margin-bottom:26px', explode('>' . $dg_title . '<', $dg_mail)[1] ?? '')[0];
+    $dg_said[$dg_lang] = array_map(fn (string $word): bool => str_contains($dg_part, $word), $dg_words);
+}
+check('Digest: router bez rad neslibuje, že je vše v pořádku', $dg_said, ['cs' => [true, false], 'en' => [true, false]]);
+
 // A router whose agent is older than 0.1.7 says so instead of looking healthy.
 $dg_old = json_decode((string)$pdo->query("SELECT last_details FROM monitors WHERE id = 2")->fetchColumn(), true) ?: [];
 $dg_keep = $dg_old['agent_version'] ?? null;
 $dg_old['agent_version'] = '0.1.6';
 $pdo->prepare("UPDATE monitors SET last_details = ? WHERE id = 2")->execute([json_encode($dg_old)]);
-$dg2 = bk_digest_routers($pdo, false);
+$dg2 = bk_digest_routers($pdo);
 foreach ($dg2['routers'] as $r) {
     if ((int)$r['id'] === 2) {
         check('Digest: starší agent se nehodnotí a řekne proč', [$r['applicable'], $r['reason']], [false, 'agent_old']);
@@ -8621,12 +9862,12 @@ foreach ($dg2['routers'] as $r) {
 $dg_old['agent_version'] = $dg_keep;
 $pdo->prepare("UPDATE monitors SET last_details = ? WHERE id = 2")->execute([json_encode($dg_old)]);
 
-// 6. The snapshot really is written when the build is not a preview.
-//    The fixture's filesystems are a fifth full, so the monitor's own
-//    threshold is lowered to make a real rule fire through the real path.
+// 6. What was told is stored once the digest has reached somebody. The
+//    fixture's filesystems are a fifth full, so the monitor's own threshold is
+//    lowered to make a real rule fire through the real path.
 $dg_thr = $pdo->query("SELECT hdd_threshold FROM monitors WHERE id = 2")->fetchColumn();
 $pdo->prepare("UPDATE monitors SET hdd_threshold = 5 WHERE id = 2")->execute();
-$dg3 = bk_digest_routers($pdo, true);
+$dg3 = bk_digest_routers($pdo);
 $dg_fired = [];
 foreach ($dg3['routers'] as $r) {
     if ((int)$r['id'] === 2) {
@@ -8637,11 +9878,20 @@ foreach ($dg3['routers'] as $r) {
 }
 sort($dg_fired);
 check_true('Digest: plný oddíl se do sekce dostane', count($dg_fired) >= 1);
-$dg_saved = $pdo->query("SELECT rec_key FROM router_rec_state WHERE monitor_id = 2 AND active = 1 ORDER BY rec_key")->fetchAll(PDO::FETCH_COLUMN);
-check('Digest: ostré sestavení uloží právě to, co hoří', $dg_saved, $dg_fired);
+$dg_saved = fn (): array => $pdo->query("SELECT rec_key FROM router_rec_state WHERE monitor_id = 2 AND active = 1 ORDER BY rec_key")->fetchAll(PDO::FETCH_COLUMN);
+check('Digest: samotné sestavení nic neuloží', $dg_saved(), []);
+bk_digest_remember($pdo, ['period' => 'weekly', 'routers_told' => $dg3['told'], 'snapshot' => []], false);
+check('Digest: odeslaný uloží právě to, co hoří', $dg_saved(), $dg_fired);
 check('Digest: a označí to za novinku tohoto týdne',
     $pdo->query("SELECT DISTINCT first_digest_week FROM router_rec_state WHERE monitor_id = 2 AND active = 1")->fetchAll(PDO::FETCH_COLUMN),
     [$dg_week]);
+// The section is about a week, so the monthly digest has none and marks
+// nothing as told. A critical item is wrong now in either of them.
+$dg_both = array_map(fn (string $period): array => build_digest_data($pdo, $period), ['týdenní' => 'weekly', 'měsíční' => 'monthly']);
+check('Digest: sekci Routery má jen týdenní', array_map(fn (array $d): array => [in_array(2, array_column($d['routers'], 'id')), $d['routers_told'] !== []], $dg_both),
+    ['týdenní' => [true, true], 'měsíční' => [false, false]]);
+check('Digest: co je kritické, vědí oba', array_map(fn (array $d): array => array_column($d['router_critical'], 'key'), $dg_both),
+    array_fill_keys(['týdenní', 'měsíční'], array_column($dg3['critical'], 'key')));
 
 // 7. And the same thing as HTML: the preview renders with the very
 //    template the e-mail uses, so this is the only place where a fatal in
@@ -8810,6 +10060,7 @@ $wk_old = date('Y-m-d', (int)strtotime(date('Y-m-d') . ' -20 days'));
 $wk_keep = (string)$pdo->query("SELECT last_details FROM monitors WHERE id = 2")->fetchColumn();
 $wk_details = json_decode($wk_keep, true) ?: [];
 $wk_details['wifi_radios'] = [['radio' => 'phy0-ap0', 'mode' => 'ap', 'band' => '5GHz', 'channel' => 36]];
+$wk_details['storage_disks'] = [['name' => 'sda', 'smart' => ['state' => 'stuck', 'passed' => true, 'exit_bits' => 0x10]]];
 $pdo->prepare("UPDATE monitors SET last_details = ? WHERE id = 2")->execute([json_encode($wk_details)]);
 $pdo->prepare("DELETE FROM metrics_daily WHERE monitor_id = 2 AND metric_key IN ('wifi_noise_5g', 'wifi_busy_5g')")->execute();
 $wk_ins = $pdo->prepare("INSERT INTO metrics_daily (monitor_id, day, metric_key, min_val, avg_val, max_val, samples) VALUES (2, ?, ?, ?, ?, ?, 1440)");
@@ -8817,7 +10068,10 @@ $wk_ins->execute([$wk_days[2], 'wifi_noise_5g', -92, -92, -92]);
 $wk_ins->execute([$wk_old, 'wifi_noise_5g', -60, -60, -60]);
 $wk_ins->execute([$wk_days[2], 'wifi_busy_5g', 10, 10, 10]);
 $wk_ins->execute([$wk_old, 'wifi_busy_5g', 90, 90, 90]);
-$wk_radio = bk_digest_router_facts($pdo, [['id' => 2, 'applicable' => true]])[0]['facts']['radios'][0] ?? [];
+$wk_facts = bk_digest_router_facts($pdo, [['id' => 2, 'applicable' => true]])[0]['facts'] ?? [];
+$wk_radio = $wk_facts['radios'][0] ?? [];
+check('Digest: disk, který selhával a přestal odpovídat, je v reportu dál jako vadný',
+    [$wk_facts['disks'][0]['smart_state'] ?? null, $wk_facts['disks'][0]['smart_fails'] ?? null], ['stuck', true]);
 check('Digest: šum a vytížení kanálu za týden jsou jen ze sedmi dní',
     [$wk_radio['noise_week'] ?? null, $wk_radio['busy_week'] ?? null], [-92.0, 10.0]);
 $pdo->prepare("DELETE FROM metrics_daily WHERE monitor_id = 2 AND metric_key IN ('wifi_noise_5g', 'wifi_busy_5g')")->execute();
@@ -8904,6 +10158,22 @@ $rp_ins = $pdo->prepare("INSERT INTO monitor_interface_traffic (monitor_id, ifac
 $rp_ins->execute([$rp_id, 'eth2', $rp_days[0], 1000]);
 $rp_ins->execute([$rp_id, 'br-lan', $rp_days[0], 500]);
 $rp_ins->execute([$rp_id, 'br-lan', $rp_days[1], 70]);
+// The alert goes by the limit of the preset, the recommendation knew only the router's own.
+$pdo->exec("INSERT INTO metric_presets (id, name, service_type, metrics, hdd_threshold) VALUES (9501, 'Router s malým diskem', 'openwrt', '[]', 80)");
+$pdo->prepare("UPDATE monitors SET last_details = ? WHERE id = ?")->execute([json_encode(['agent_last_seen' => time(), 'agent_version' => '0.1.7',
+    'filesystems' => [['mount' => '/srv', 'fstype' => 'ext4', 'total_kb' => 2097152, 'used_pct' => 85.0, 'avail_kb' => 300000]]]), $rp_id]);
+$rp_full = function () use ($pdo, $base, $cookie_jar, $rp_id): array {
+    $about = fn (array $items, string $key): bool => array_filter($items, fn (array $i): bool => str_starts_with((string)($i[$key] ?? ''), 'fs_nearly_full')) !== [];
+    $digest = array_values(array_filter(bk_digest_routers($pdo)['routers'], fn (array $r): bool => (int)$r['id'] === $rp_id))[0] ?? [];
+    return [$about(api_get_auth($base, 'action=router_recommendations&monitor_id=' . $rp_id, $cookie_jar)[1]['items'] ?? [], 'key'),
+        $about(array_filter(api_get_auth($base, 'action=findings&monitor_id=' . $rp_id, $cookie_jar)[1]['findings'] ?? [], fn (array $f): bool => $f['source'] === 'router'), 'kind'),
+        str_contains((string)json_encode($digest), 'fs_nearly_full')];
+};
+check('plný disk routeru: bez předvolby platí jeho limit 90 % (stránka, nálezy, e-mail)', $rp_full(), [false, false, false]);
+$pdo->exec("UPDATE monitors SET preset_id = 9501 WHERE id = {$rp_id}");
+check('s předvolbou její, 80 %, jako u upozornění', $rp_full(), [true, true, true]);
+$pdo->exec("UPDATE monitors SET preset_id = NULL, last_details = '{}' WHERE id = {$rp_id}");
+$pdo->exec('DELETE FROM metric_presets WHERE id = 9501');
 $rp_in = bk_router_rec_inputs_batch($pdo, [$rp_id], date('Y-m-d'))[$rp_id] ?? [];
 $rp_rx = $rp_in['rx_packets'] ?? [];
 ksort($rp_rx);
@@ -9098,7 +10368,7 @@ for ($i = 0; $i < 120; $i++) {
 // The counter also sees the two SHOW statements themselves; they are not
 // SELECTs, so nothing has to be subtracted.
 $cost_before = $selects();
-$cost_data = bk_digest_routers($pdo, false);
+$cost_data = bk_digest_routers($pdo);
 $cost_used = $selects() - $cost_before;
 check_true('Cena digestu: 120 routerů se sestaví ve třech dávkách', count($cost_data['routers']) === 10 && $cost_data['more'] >= 110);
 // 1 list + 3 chunks x at most 7 (X13) + the second fetch of facts, which
@@ -10037,6 +11307,18 @@ api_post($base, 'action=save_monitor', $g3_payload + ['id' => $g3_id, 'is_public
 check_false('null vrátí rozhodnutí typu (server zase skrytý)', in_array($g3_id, $g3_ids($g3_l4), true));
 [$g3_bad_code, $g3_bad] = api_post($base, 'action=save_monitor', $g3_payload + ['id' => $g3_id, 'is_public' => 'false'], $cookie_jar);
 check('"false" jako text se odmítne', [$g3_bad_code, $g3_bad['error'] ?? null, $g3_bad['invalidKeys'] ?? null], [400, 'invalid_switch', ['is_public']]);
+// A change of the type is no choice about the public page. Nobody had made
+// one, so the column was empty and the default of the NEW type took over.
+$g3_change = function (string $from, string $to, array $more = []) use ($pdo, $base, $cookie_jar, $g3_id, $g3_ids): array {
+    $pdo->prepare('UPDATE monitors SET type = ?, is_public = NULL WHERE id = ?')->execute([$from, $g3_id]);
+    [$code] = api_post($base, 'action=save_monitor', ['id' => $g3_id, 'name' => 'G3 veřejný server', 'type' => $to, 'target' => 'example.com', 'port' => 443, 'category' => 'Test'] + $more, $cookie_jar);
+    return [$code, in_array($g3_id, $g3_ids(api_get($base, 'action=monitors&scope=public')[1]), true),
+        $pdo->query("SELECT is_public FROM monitors WHERE id = {$g3_id}")->fetchColumn()];
+};
+check('skrytý server se změnou typu nezveřejní', $g3_change('vps', 'port'), [200, false, 0]);
+check('a veřejný port změnou typu nezmizí', $g3_change('port', 'vps'), [200, true, 1]);
+check('co s typem přijde, platí', [$g3_change('port', 'vps', ['is_public' => false]), $g3_change('vps', 'port', ['is_public' => null])], [[200, false, 0], [200, true, null]]);
+check('bez změny typu zůstává volba na typu', $g3_change('vps', 'vps'), [200, false, null]);
 $pdo->prepare("DELETE FROM monitors WHERE id = ?")->execute([$g3_id]);
 
 // Every other public read covers the same set.
@@ -10049,6 +11331,18 @@ try {
     check('veřejné události skrytého routeru jsou prázdné', $g3_ev['events'] ?? null, []);
     [, $g3_ev_admin] = api_get_auth($base, 'action=events&monitor_id=2&limit=50', $cookie_jar);
     check_true('admin je vidí', count($g3_ev_admin['events'] ?? []) > 0);
+    // The list was empty and beside it stood the last change of the state: a
+    // visitor could read whether the home router runs, since when and how fast.
+    $g3_was = $pdo->query('SELECT status, last_status_change FROM monitors WHERE id = 2')->fetch();
+    $pdo->exec("UPDATE monitors m JOIN monitor_logs l ON l.id = {$g3_log} SET m.status = l.status, m.last_status_change = l.checked_at WHERE m.id = 2");
+    [, $g3_sc] = api_get($base, 'action=events&monitor_id=2&limit=50');
+    [, $g3_sc_public] = api_get_auth($base, 'action=events&monitor_id=2&limit=50&scope=public', $cookie_jar);
+    [, $g3_sc_admin] = api_get_auth($base, 'action=events&monitor_id=2&limit=50', $cookie_jar);
+    $pdo->prepare('UPDATE monitors SET status = ?, last_status_change = ? WHERE id = 2')->execute([$g3_was['status'], $g3_was['last_status_change']]);
+    check('ani poslední změnu stavu skrytého routeru veřejný pohled neřekne, správci ano',
+        [array_key_exists('statusChange', $g3_sc ?? []) ? $g3_sc['statusChange'] : 'chybí',
+            array_key_exists('statusChange', $g3_sc_public ?? []) ? $g3_sc_public['statusChange'] : 'chybí', $g3_sc_admin['statusChange']['status'] ?? null],
+        [null, null, 'down']);
     [, $g3_du] = api_get($base, 'action=daily_uptime&days=7&scope=public');
     check_false('veřejné denní pásy router nemají', isset($g3_du['series']['2']) || isset($g3_du['series'][2]));
     $g3_inc_mids = fn (?array $p): array => array_map(fn ($r) => (int)($r['monitor_id'] ?? $r['monitorId'] ?? 0), array_merge($p['incidents'] ?? [], $p['manualIncidents'] ?? []));
@@ -10436,7 +11730,7 @@ try {
         array_values(array_intersect(['Agent', 'Heartbeat'], $r253_places($r253_public))),
     ], [true, [], []]);
     // The digest's table of places reads the same rows.
-    $r253_digest = array_column(build_digest_data($pdo, 'weekly', false)['regions'] ?? [], 'name');
+    $r253_digest = array_column(build_digest_data($pdo, 'weekly')['regions'] ?? [], 'name');
     check('souhrn e-mailem: agent ani heartbeat mezi místy měření nejsou',
         [in_array('R253 region', $r253_digest, true), array_values(array_intersect(['Agent', 'Heartbeat'], $r253_digest))], [true, []]);
 } finally {
@@ -10516,6 +11810,24 @@ try {
     check_false('odznak flotily s varováním netvrdí „vše online“', str_contains($b4_warn_svg, 'vše online'));
     check_true('ale „zhoršeno“', str_contains($b4_warn_svg, 'zhoršeno'));
 
+    // Work planned for tomorrow is no maintenance today: an outage before it
+    // read "údržba" in the headline, on the badges and in the list of servers.
+    $b4_was = $pdo->query('SELECT maintenance_start, maintenance_end FROM monitors WHERE id = 1')->fetch();
+    $b4_window = function (string $status, int $from) use ($pdo, $base): array {
+        $pdo->prepare('UPDATE monitors SET status = ?, maintenance = 1, maintenance_start = ?, maintenance_end = ? WHERE id = 1')
+            ->execute([$status, date('Y-m-d H:i:s', time() + $from), date('Y-m-d H:i:s', time() + $from + 86400)]);
+        [, $answer] = api_get($base, 'action=public_status');
+        [, , $one] = api_get($base, 'action=badge&monitor_id=1');
+        [, , $all] = api_get($base, 'action=badge');
+        $word = fn (string $svg): ?string => preg_match_all('~<text[^>]*>([^<]*)</text>~', $svg, $m) ? end($m[1]) : null;
+        return [$answer['status'] ?? null, $answer['downMonitors'] ?? null, $answer['maintenanceMonitors'] ?? null, $word($one), $word($all)];
+    };
+    check('výpadek před naplánovanou údržbou je výpadek, v souhrnu i na odznacích', $b4_window('down', 86400), ['down', 1, 0, 'výpadek', 'výpadek (1)']);
+    check('běžící služba před ní běží', $b4_window('up', 86400), ['healthy', 0, 0, 'online', 'vše online']);
+    check('jakmile začne, je to údržba', $b4_window('down', -60), ['maintenance', 0, 1, 'údržba', 'údržba']);
+    $pdo->prepare('UPDATE monitors SET maintenance = 0, maintenance_start = ?, maintenance_end = ? WHERE id = 1')
+        ->execute([$b4_was['maintenance_start'], $b4_was['maintenance_end']]);
+
     $pdo->exec("UPDATE monitors SET status = 'up' WHERE id = 1");
     $b4_set_cron(7200);
     [, $b4_stale] = api_get($base, 'action=public_status');
@@ -10539,6 +11851,9 @@ try {
     [, $b4_nodes] = api_get($base, 'action=public_status');
     $b4_node = array_values(array_filter($b4_nodes['nodes'] ?? [], fn ($n) => $n['name'] === 'B4 uzel'))[0] ?? [];
     check('uzel v údržbě je maintenance, ne offline', $b4_node['status'] ?? null, 'maintenance');
+    $pdo->prepare("UPDATE monitors SET status = 'up', maintenance = 1, maintenance_start = ? WHERE id = 171")->execute([date('Y-m-d H:i:s', time() + 86400)]);
+    [, $b4_nodes] = api_get($base, 'action=public_status');
+    check('uzel s údržbou naplánovanou na zítra je dnes online', array_column($b4_nodes['nodes'] ?? [], 'status', 'name')['B4 uzel'] ?? null, 'online');
     check_false('web mezi uzly není (dřív tam byl kvůli last_details)', in_array('Testovací web', array_column($b4_nodes['nodes'] ?? [], 'name'), true));
 } finally {
     $pdo->exec("DELETE FROM monitors WHERE id = 171");
@@ -11533,7 +12848,7 @@ try {
     foreach ($w2_mons["monitors"] ?? [] as $w2_mon) {
         $w2_key[(int)($w2_mon['id'] ?? 0)] = $w2_mon['statusKey'] ?? null;
     }
-    check('C-11: nikdy nehlásil = čeká na první data, zmlkl = agent mlčí', [$w2_key[191] ?? null, $w2_key[192] ?? null, $w2_key[195] ?? null], ['unknown_new', 'unknown_stale', 'maintenance']);
+    check('C-11: nikdy nehlásil = čeká na data, zmlkl = agent mlčí', [$w2_key[191] ?? null, $w2_key[192] ?? null, $w2_key[195] ?? null], ['unknown_new', 'unknown_stale', 'maintenance']);
     [, $w2_sum] = api_get_auth($base, 'action=monitor_insights&monitor_id=195', $cookie_jar);
     check_false('C-11: souhrn údržby neříká „nedostupný“', str_contains((string)($w2_sum['summary'] ?? ''), 'nedostupný'));
     check('C-11: souhrn nese stav ve sdíleném slovníku', $w2_sum['status']['key'] ?? null, 'maintenance');
@@ -11541,7 +12856,7 @@ try {
         is_string($w2_sum['statusSentence'] ?? null) && ($w2_sum['statusSentence'] ?? '') !== '');
     [, $w2_sum_new] = api_get_auth($base, 'action=monitor_insights&monitor_id=191', $cookie_jar);
     check_true('C-11: nový monitor čeká na data (dostal ' . json_encode($w2_sum_new['summary'] ?? null, JSON_UNESCAPED_UNICODE) . ')',
-        str_contains((string)($w2_sum_new['summary'] ?? ''), 'čeká na první data'));
+        str_contains((string)($w2_sum_new['summary'] ?? ''), 'čeká na data'));
 
     // --- charts-06/15: counters as increments, nothing across a gap -------
     // fw_accepted is a lifetime counter. Readings a minute apart, a reboot
@@ -11650,7 +12965,7 @@ try {
     check_true('C-12: a od kdy', is_string($w2_down['since'] ?? null));
     check('C-12: certifikát za 3 dny je varování', [$w2_by_key['certificate:194:ssl_expiring']['severity'] ?? null, $w2_by_key['certificate:194:ssl_expiring']['detail'] ?? null], ['warning', 'Zbývá dní: 3.']);
     check_true('C-12: agent mlčí je nález', isset($w2_by_key['status:192:status_unknown_stale']));
-    check_false('C-12: čekání na první data ani údržba nálezem nejsou', isset($w2_by_key['status:191:status_unknown_stale']) || count(array_filter(array_keys($w2_by_key), fn ($k) => str_contains($k, ':195:'))) > 0);
+    check_false('C-12: čekání na data ani údržba nálezem nejsou', isset($w2_by_key['status:191:status_unknown_stale']) || count(array_filter(array_keys($w2_by_key), fn ($k) => str_contains($k, ':195:'))) > 0);
     check('C-12: kritické první', $w2_f['findings'][0]['severity'] ?? null, 'critical');
     check('C-12: zdroj se nerozbil', $w2_f['sourceErrors'] ?? null, []);
     $w2_dev = array_values(array_filter($w2_f['devices'] ?? [], fn ($d) => ($d['monitorId'] ?? 0) === 194))[0] ?? [];
@@ -11686,6 +13001,34 @@ try {
     check('C-3: dva vzorky jsou málo, null', $s3_avg($s3_b, 'ts_process_cpu'), null);
     check('C-3: nic neměřeno = null, ne nula', $s3_avg($s3_b, 'entropy'), null);
     check('C-3: každá řada nese previousAvg', array_keys(array_filter($s3_b['series'] ?? [], fn ($s) => !array_key_exists('previousAvg', $s))), []);
+    // columns=1 is what the app asks for: the times once, the values beside
+    // them. Put together again they are the points of the older form.
+    $sc_points = static function (array $answer): array {
+        foreach ($answer['series'] as $key => $of) {
+            $times = $of['times'] ?? $answer['times'];
+            $points = [];
+            foreach ($of['values'] as $i => $value) {
+                if ($value !== null) {
+                    $points[] = [$times[$i], $value];
+                }
+            }
+            unset($of['values'], $of['times']);
+            $answer['series'][$key] = $of + ['points' => $points];
+        }
+        unset($answer['times']);
+        return $answer;
+    };
+    $sc_same = [];
+    foreach ([[193, '24h'], [193, '7d'], [2, '24h'], [1, '24h']] as [$sc_id, $sc_period]) {
+        [, $sc_old] = api_get_auth($base, "action=metric_series_batch&monitor_id={$sc_id}&period={$sc_period}&lang=cs", $cookie_jar);
+        [$sc_code, $sc_new] = api_get_auth($base, "action=metric_series_batch&monitor_id={$sc_id}&period={$sc_period}&lang=cs&columns=1", $cookie_jar);
+        $sc_same["{$sc_id} {$sc_period}"] = [$sc_code, count($sc_old['series'] ?? []) > 50, $sc_points($sc_new) == $sc_old];
+    }
+    check('se společnými časy (columns=1) vyjdou tytéž body, jednotky i průměry', $sc_same, array_fill_keys(['193 24h', '193 7d', '2 24h', '1 24h'], [200, true, true]));
+    [, $sc_new] = api_get_auth($base, 'action=metric_series_batch&monitor_id=193&period=24h&columns=1', $cookie_jar);
+    check('časy jsou v odpovědi jednou a řada, kterou nikdo neměří, je prázdná',
+        [count($sc_new['times']) === count($sc_new['series']['cpu']['values']), $sc_new['series']['hdd']['values'], isset($sc_new['series']['cpu']['times']), isset($sc_new['series']['response_time']['times'])],
+        [true, [], false, true]);
     // Several series share ts_clients_online; its SQL alias must not slide
     // onto the next column and hand TeamSpeak clients the TS3 CPU mean.
     $pdo->exec("INSERT INTO monitors (id, name, type, target, status, category, created_at, last_checked) VALUES
@@ -11811,6 +13154,21 @@ try {
     check('N-3: počty souhlasí s plným seznamem', [$w2m_s['counts'] ?? null, $w2m_s['total'] ?? null], [$w2m_full['counts'] ?? -1, $w2m_full['total'] ?? -1]);
     [, $w2m_s2] = api_get_auth($base, 'action=findings&summary=1', $cookie_jar);
     check_true('N-3: druhý dotaz do minuty je z uložených počtů a přizná to', is_string($w2m_s2['cachedAt'] ?? null) && ($w2m_s2['counts'] ?? null) === ($w2m_s['counts'] ?? -1));
+    // The counts may be a minute old, whether cron runs is always asked now:
+    // otherwise the bell of a stopped collection would say that all is well.
+    $w2m_ran = $pdo->query("SELECT key_value FROM settings WHERE key_name = 'last_cron_run'")->fetchColumn();
+    $w2m_fresh = function (string $ran) use ($base, $cookie_jar, $set_setting): array {
+        $set_setting('last_cron_run', $ran);
+        [, $kept] = api_get_auth($base, 'action=findings&summary=1', $cookie_jar);
+        [, $full] = api_get_auth($base, 'action=findings&limit=1', $cookie_jar);
+        return [is_string($kept['cachedAt'] ?? null), $kept['collectionFresh'] ?? null, $full['collectionFresh'] ?? null];
+    };
+    check('N-3: cron běží: řeknou to i uložené počty', $w2m_fresh(date('Y-m-d H:i:s')), [true, true, true]);
+    check('N-3: cron stojí: řeknou to i uložené počty', $w2m_fresh(date('Y-m-d H:i:s', time() - 3600)), [true, false, false]);
+    $pdo->exec("DELETE FROM settings WHERE key_name LIKE 'findings\\_summary\\_%'");
+    [, $w2m_s3] = api_get_auth($base, 'action=findings&summary=1', $cookie_jar);
+    check('N-3: a souhrn počítaný teď také', [$w2m_s3['cachedAt'] ?? null, $w2m_s3['collectionFresh'] ?? null], [null, false]);
+    $w2m_ran === false ? $pdo->exec("DELETE FROM settings WHERE key_name = 'last_cron_run'") : $set_setting('last_cron_run', (string)$w2m_ran);
     // The public health score is kept for a minute as well, and the archive's
     // own list of keys used to leave it out.
     api_get($base, 'action=health&scope=public&lang=cs');
@@ -12311,7 +13669,7 @@ try {
     check('updates: hlášení bez bloku projde', $up_report(['version' => $up_latest]), 200);
     $up_d = $ac_details(9361);
     check('updates: a nic netvrdí', [$up_d['updates'] ?? 'nic', $up_d['reboot_required_since'] ?? 'nic', $up_findings('cs')['items']], ['nic', 'nic', []]);
-    $up_quiet = build_digest_data($pdo, 'weekly', false);
+    $up_quiet = build_digest_data($pdo, 'weekly');
     check('updates: v přehledu proto není', isset(array_column($up_quiet['updates'], 'reasons', 'name')['Čekající server']), false);
 
     $up_t = time();
@@ -12342,7 +13700,7 @@ try {
     check('updates: veřejná stránka server zná, ale o aktualizacích mlčí',
         [str_contains($up_public, 'ekající server') || str_contains($up_public, 'ekaj\u00edc\u00ed server'), (bool)preg_match('/security_since|reboot_required|"updates"/', $up_public)], [true, false]);
 
-    $up_loud = build_digest_data($pdo, 'weekly', false);
+    $up_loud = build_digest_data($pdo, 'weekly');
     $up_rows = array_column($up_loud['updates'], 'reasons', 'name');
     check('updates: přehled má restart, aktualizace i starého agenta', array_column($up_rows['Čekající server'] ?? [], 'kind'), ['reboot_pending', 'os_security_stuck', 'agent_update']);
     check_false('updates: server, který se dva dny neozval, v přehledu není', isset($up_rows['Tichý server']));
@@ -12350,6 +13708,21 @@ try {
     $up_html = fn (string $lang): string => bk_with_email_lang($lang, fn () => render_digest_html($up_loud));
     check_true('updates: přehled to řekne česky i s datem', str_contains($up_html('cs'), 'Čekající server: Server čeká na restart (od ' . date('d.m.Y', $up_t - 3 * 86400) . ')'));
     check_true('updates: a anglicky', str_contains($up_html('en'), 'Čekající server: The server is waiting for a restart (since ' . date('d.m.Y', $up_t - 3 * 86400) . ')'));
+
+    // An agent that updates itself and could not says why, of the version that is offered now.
+    $up_tried = function (string $version) use ($up_report, $base, $cookie_jar, $pdo): array {
+        $up_report(['auto_update' => 1, 'update_failed' => ['version' => $version, 'why' => 'space', 'need_kb' => 424, 'free_kb' => 60]]);
+        [, $f] = api_get_auth($base, 'action=findings&monitor_id=9361&lang=cs', $cookie_jar);
+        [, $m] = api_get_auth($base, 'action=monitors', $cookie_jar);
+        $row = array_column($m['monitors'] ?? [], null, 'id')[9361] ?? [];
+        return [str_contains((string)(array_column($f['findings'] ?? [], 'detail', 'kind')['agent_update'] ?? ''), 'je potřeba 424 kB a volných je 60 kB'),
+            isset($row['agentUpdateAvailable']), $row['agentUpdateFailed'] ?? null,
+            str_contains(bk_with_email_lang('cs', fn () => render_digest_html(build_digest_data($pdo, 'weekly'))), 'je potřeba 424 kB a volných je 60 kB')];
+    };
+    check('updates: proč se agent neaktualizoval, je v nálezu, u monitoru i v přehledu', $up_tried((string)$up_latest), [true, true, true, true]);
+    check('updates: co platilo o jiné verzi, se neříká', $up_tried('0.0.1.9'), [false, true, null, false]);
+    [, , $up_public] = api_get($base, 'action=monitors&scope=public');
+    check_false('updates: ani tohle na veřejnou stránku nejde', str_contains($up_public, 'update_failed') || str_contains($up_public, 'agentUpdate'));
 
     // A new machine can say all of it in its very first report.
     $pdo->exec("UPDATE monitors SET last_details = NULL, status = 'unknown' WHERE id = 9361");
@@ -12447,6 +13820,9 @@ try {
     [, $rt_stages] = api_get_auth($base, 'action=check_stages&monitor_id=261', $cookie_jar);
     check('R2: rozpad kontroly u výpadku neukazuje 0 ms',
         [$rt_stages['status'] ?? 'chybí', array_key_exists('responseMs', $rt_stages ?? []) ? $rt_stages['responseMs'] : 'chybí'], ['down', null]);
+    // The TeamSpeak card tells by it whether its figures are old, and a bare
+    // time is another moment in every other zone.
+    check_true('rozpad kontroly nese čas i s posunem', preg_match('/T\d\d:\d\d:\d\d[+-]\d\d:\d\d$/', (string)($rt_stages['checkedAt'] ?? '')) === 1);
 
     [, $rt_ps] = api_get_auth($base, 'action=public_status', $cookie_jar);
     $rt_node = array_values(array_filter($rt_ps['nodes'] ?? [], fn ($n) => ($n['name'] ?? '') === 'R2 TeamSpeak'))[0] ?? null;
@@ -12552,6 +13928,9 @@ try {
     ksort($rt_spell_lat);
     check('R2: uzel po výpadku nemá na mapě odezvu z doby před ním, jen naměřenou od změny stavu',
         $rt_spell_lat, ['R2 TeamSpeak po návratu' => ['online', 25], 'R2 TeamSpeak po výpadku' => ['online', null]]);
+    [, $rt_spell_list] = api_get_auth($base, 'action=monitors', $cookie_jar);
+    $rt_spell_ms = array_column($rt_spell_list['monitors'] ?? [], 'responseMs', 'id');
+    check('R2: a v seznamu monitorů to samé', [$rt_spell_ms[264] ?? null, $rt_spell_ms[265] ?? null], [null, 25]);
 } finally {
     $pdo->exec("DELETE FROM monitor_logs WHERE monitor_id IN (261, 262, 264, 265)");
     $pdo->exec("DELETE FROM monitors WHERE id IN (261, 262, 264, 265)");
@@ -13002,12 +14381,16 @@ try {
             array_fill(0, 4, 'server_start_failed')],
         'vypnuto, a přitom něco odpovídá: jedna zpráva za výpadek a nic se nezapíná' => [[...range(0, 7), ...range(19, 23), ...range(39, 46)], $hp_says_off,
             fn (int $m): array => $m < 1 || ($m > 20 && $m < 40) ? [] : ['down' => $m < 40 ? 1 : 40],
-            ['6 hosting_still_answers', '45 hosting_still_answers'], 14, ['server_start_failed', 'server_start_failed']],
+            ['6 hosting_still_answers', '44 hosting_still_answers'], 14, ['server_start_failed', 'server_start_failed']],
         'zablokovaný server se nezapíná' => [[0, 1, 2, 6, 10, 11, 12, 16, 40, 41, 42], fn (int $m): string => 'disabled', $hp_off,
             ['1 hosting_disabled!'], 3, ['server_start_failed']],
         'panel neodpovídá, po půlhodině se probere' => [[0, 1, 2, 5, 6, 10, 11, 12, 15, 16, 20, 21, 25, 26, 27, ...range(30, 37)],
             fn (int $m): string => $m < 30 ? 'timeout' : 'offline', $hp_off,
             ['26 hosting_no_answer!', '36 boot', '36 hosting_start'], 13, ['server_start_failed', 'server_start']],
+        'jediná ztracená odpověď uprostřed výpadku: bez zprávy, že monitoring nic nezapne, protože zapíná dál' => [[...range(0, 7), ...range(20, 22), 30, ...range(35, 37)],
+            fn (int $m): string => $m === 30 ? 'timeout' : 'offline', $hp_off, ['6 boot', '6 hosting_start', '21 boot', '36 boot'], 14, array_fill(0, 3, 'server_start')],
+        'monitoring to vzdal a pak přestal odpovídat i panel: další zpráva už není' => [[...$hp_tries, 82, 112, 142], fn (int $m): string => $m > 60 ? 'timeout' : 'offline', $hp_off,
+            ['6 boot', '6 hosting_start', '21 boot', '36 boot', '51 hosting_gave_up!'], 18, [...array_fill(0, 3, 'server_start'), 'server_start_failed']],
         'jedna nezodpovězená otázka pět minut „vypnuto“ nepřeruší' => [range(0, 9), fn (int $m): string => $m === 3 ? 'timeout' : 'offline', $hp_off,
             ['8 boot', '8 hosting_start'], 5, ['server_start']],
         'panel mezitím řekl „zapnuto“: pět minut začíná znovu' => [[...range(0, 4), ...range(10, 16)], fn (int $m): string => $m === 3 ? 'online' : 'offline', $hp_off,
@@ -13058,6 +14441,24 @@ try {
     check('a když se vypne podruhé ještě týž den, řekne se to taky znovu', $hp_play([...range(0, 12), 40, 70, 99, ...range(100, 112)],
         fn (int $m): string => $m <= 6 || $m >= 100 ? 'offline' : 'online', $hp_broken)[0],
         ['5 boot', '5 hosting_start', '9 hosting_back', '105 boot', '105 hosting_start']);
+
+    // Two commands before it came up. The first one used to say for good that
+    // the server had not been heard within an hour.
+    $hp_fresh();
+    $hp_play(range(0, 24), $hp_says_off, fn (int $m): array => $m < 23 ? $hp_off($m) : $hp_fine($m));
+    check('server naběhl až po druhém příkazu: ozval se po obou', $pdo->query("SELECT requested_at, back_at FROM hosting_starts WHERE asset_id = {$hp_vm_id} ORDER BY id")->fetchAll(PDO::FETCH_NUM),
+        [[$hp_at(6), $hp_at(23)], [$hp_at(21), $hp_at(23)]]);
+
+    // One monitor of the device has been down for months. What is told of a
+    // silent machine used to be told in the first outage only.
+    $hp_months = fn (int $m): array => ['type' => 'vps', 'down' => -90000, 'agent' => match (true) { $m < 1 => $m, $m < 40 => -1, $m < 10000 => $m, default => 9999 }];
+    $hp_twice = [...range(0, 35, 5), 40, 70, 9999, ...range(10000, 10035, 5)];
+    $hp_fresh();
+    check('jeden monitor je dole měsíce: mlčící panel se řekne v každém dalším výpadku znovu',
+        $hp_play($hp_twice, fn (int $m): string => $m < 40 || $m >= 10000 ? 'timeout' : 'online', $hp_months)[0], ['25 hosting_no_answer!', '10025 hosting_no_answer!']);
+    $hp_fresh();
+    check('a že server podle panelu běží, je v historii taky u obou', [$hp_play($hp_twice, fn (int $m): string => 'online', $hp_months)[0], array_column($hp_history(), 1)],
+        [[], ['server_online', 'server_online']]);
 
     // It goes off again minutes after each start, and nothing on it is heard.
     $hp_fresh();
@@ -13191,7 +14592,8 @@ try {
     // --- What the findings say about the link ---
     $hp_found = function (string $more = '') use ($base, $cookie_jar): array {
         $findings = api_get_auth($base, "action=findings{$more}", $cookie_jar)[1]['findings'] ?? null;
-        return array_map(fn (array $f): array => [$f['monitorId'], $f['source'], $f['kind'], $f['severity'], $f['detail']],
+        // Since when stays open: it was the time of the last question.
+        return array_map(fn (array $f): array => [$f['monitorId'], $f['source'], $f['kind'], $f['severity'], $f['detail'], $f['since']],
             array_values(array_filter((array)$findings, fn (array $f): bool => str_starts_with((string)$f['kind'], 'hosting_'))));
     };
     $hp_status = fn (string $status) => $pdo->exec("UPDATE monitors SET status = '{$status}', last_checked = NOW(), last_status_change = NOW()
@@ -13201,15 +14603,17 @@ try {
     $hp_post('test', $hp_id);
     check('odmítnutý klíč bez automatického zapínání nálezem není', $hp_found(), []);
     $pdo->exec("UPDATE hosting_links SET auto_start = 1 WHERE asset_id = {$hp_id}");
-    $hp_expected = ['check', 'hosting_link_broken', 'warning', 'Kdyby se server vypnul, monitoring ho nezapne, protože panel odmítl uložený klíč nebo příkaz.'];
+    $hp_expected = ['check', 'hosting_link_broken', 'warning', 'Kdyby se server vypnul, monitoring ho nezapne, protože panel odmítl uložený klíč nebo příkaz.', null];
     check('s ním ano, jednou za zařízení a bez slov panelu', $hp_found(), [[$hp_vps['id'], ...$hp_expected]]);
     check('na stránce druhého monitoru taky', $hp_found("&monitor_id={$hp_web['id']}"), [[$hp_web['id'], ...$hp_expected]]);
     $hp_key_is('K-offline');
     $hp_post('test', $hp_id);
     check('panel říká vypnuto a od té doby se nic neozvalo: server se mohl vypnout právě teď', $hp_found(), []);
-    $pdo->exec("UPDATE hosting_links SET checked_at = checked_at - INTERVAL 1 MINUTE WHERE asset_id = {$hp_id}");
-    check('ozval se až po té odpovědi: klíč patří jinam', $hp_found(),
-        [[$hp_vps['id'], 'check', 'hosting_link_mismatch', 'warning', 'Klíč v nastavení monitoru nejspíš patří k jinému serveru.']]);
+    $pdo->exec("UPDATE hosting_links SET checked_at = checked_at - INTERVAL 1 MINUTE, offline_since = offline_since - INTERVAL 1 MINUTE WHERE asset_id = {$hp_id}");
+    check('ozval se až po té odpovědi: jedno „vypnuto“ o klíči nic neříká, server mohl být vypnutý', $hp_found(), []);
+    $pdo->exec("UPDATE hosting_links SET offline_since = offline_since - INTERVAL 5 MINUTE WHERE asset_id = {$hp_id}");
+    check('řekl to dvakrát a server se ozývá: klíč patří jinam', $hp_found(),
+        [[$hp_vps['id'], 'check', 'hosting_link_mismatch', 'warning', 'Klíč v nastavení monitoru nejspíš patří k jinému serveru.', null]]);
     $pdo->exec("UPDATE monitors SET status = 'down' WHERE id = {$hp_vps['id']}");
     check('když jedna služba nejde, řeší to cron a nález není potřeba', $hp_found(), []);
     $hp_status('down');
@@ -13472,38 +14876,38 @@ try {
     };
     $hp_messages = [];
     $hp_fresh(0);
-    check('kdo dovolení nemá, kvůli tomu se panelu nikdo neptá', $hp_clicks([1], $hp_says_off), [[], 0, ['forbidden']]);
+    check('kdo dovolení nemá, kvůli tomu se panelu nikdo neptá', $hp_clicks([5], $hp_says_off), [[], 0, ['forbidden']]);
     $hp_can();
     check('kdo kliká každou minutu celý den, pošle tři příkazy, správci dostanou tři zprávy a panel tři otázky', $hp_clicks(range(1, 1440), $hp_says_off),
-        [['1 boot', '1 hosting_user', '16 boot', '16 hosting_user', '31 boot', '31 hosting_user'], 3, [null, 'wait', 'gave_up']]);
-    check('po dni zase může', $hp_clicks([1440, 1441], $hp_says_off)[0], ['1441 boot', '1441 hosting_user']);
+        [['5 boot', '5 hosting_user', '20 boot', '20 hosting_user', '35 boot', '35 hosting_user'], 3, ['answers', null, 'wait', 'gave_up']]);
+    check('po dni zase může', $hp_clicks([1444, 1445], $hp_says_off)[0], ['1445 boot', '1445 hosting_user']);
     [$hp_subject, $hp_html, $hp_text] = array_slice($hp_messages['hosting_user'], 1);
     check('jméno účtu je jen v těle e-mailu', [$hp_subject, $hp_text, substr_count($hp_html, 'zapina_test'), str_contains($hp_html, "<p style=\"font-size:14px;\">{$hp_said_on}</p><p style=\"font-size:14px;\">Účet: zapina_test</p>")],
         ['🟠 Server Donald <test> byl vypnutý, zapíná ho uživatel', "🟠 Server Donald <test> byl vypnutý, zapíná ho uživatel\n{$hp_said_on}", 1, true]);
     check('v týdenním přehledu jsou jen zásahy monitoringu', bk_digest_repairs($pdo, $hp_zero), []);
     $hp_fresh(0);
     $hp_can();
-    check('panel příkaz odmítne: zpráva spěchá a neříká, co panel napsal', [$hp_clicks([1], fn (int $m): string => 'locked'), str_contains(implode(' ', $hp_messages['hosting_user_failed']), 'staff')],
-        [[['1 boot', '1 hosting_user_failed!'], 1, [null]], false]);
+    check('panel příkaz odmítne: zpráva spěchá a neříká, co panel napsal', [$hp_clicks([5], fn (int $m): string => 'locked'), str_contains(implode(' ', $hp_messages['hosting_user_failed']), 'staff')],
+        [[['5 boot', '5 hosting_user_failed!'], 1, [null]], false]);
     check('co panel nepotvrdí jako vypnuté, se nezapíná a za minutu se ptá znovu', array_map(function (string $says) use ($hp_fresh, $hp_can, $hp_clicks): array {
         $hp_fresh(0);
         $hp_can();
-        return $hp_clicks([1, 1, 2], fn (int $m): string => $says);
+        return $hp_clicks([5, 5, 6], fn (int $m): string => $says);
     }, ['online', 'disabled', 'timeout', 'refused']), array_fill(0, 4, [[], 2, [null]]));
 
     // The panel thinks for long, and the world does not wait.
     foreach ([
-        'se server ozval' => [fn () => $hp_checked(1, []), 'fine'],
+        'se server ozval' => [fn () => $hp_checked(5, []), 'fine'],
         'někdo zapnul údržbu' => [fn () => $pdo->exec("UPDATE monitors SET maintenance = 1 WHERE id = {$hp_vm['id']}"), 'maintenance'],
         'správce dovolení vzal' => [fn () => $pdo->exec("DELETE FROM hosting_starters WHERE asset_id = {$hp_vm_id}"), 'forbidden'],
         'monitor šel do archivu' => [fn () => $pdo->exec("UPDATE monitors SET archived_at = NOW() WHERE id = {$hp_vm['id']}"), 'forbidden'],
         'někdo propojení odebral' => [fn () => $pdo->exec("DELETE FROM hosting_links WHERE asset_id = {$hp_vm_id}"), 'forbidden'],
-        'server zapnul někdo jiný' => [fn () => $pdo->exec("INSERT INTO hosting_starts (asset_id, automatic, requested_at) VALUES ({$hp_vm_id}, 1, '{$hp_at(1)}')"), 'wait'],
+        'server zapnul někdo jiný' => [fn () => $pdo->exec("INSERT INTO hosting_starts (asset_id, automatic, requested_at) VALUES ({$hp_vm_id}, 1, '{$hp_at(5)}')"), 'wait'],
     ] as $hp_label => [$hp_meanwhile, $hp_expected]) {
         $hp_fresh(0);
         $hp_can();
-        check("než panel odpověděl uživateli, {$hp_label}: nic se nezapíná", $hp_clicks([1], $hp_says_off, $hp_meanwhile), [[], 1, [$hp_expected]]);
-        $hp_checked(1, []);
+        check("než panel odpověděl uživateli, {$hp_label}: nic se nezapíná", $hp_clicks([5], $hp_says_off, $hp_meanwhile), [[], 1, [$hp_expected]]);
+        $hp_checked(5, []);
     }
 
     // The same between the last look and the lock. The click ends there, and nobody is told that the command failed.
@@ -13518,26 +14922,26 @@ try {
         }
     };
     foreach ([
-        'někdo ho zapnul' => ["INSERT INTO hosting_starts (asset_id, automatic, requested_at) VALUES ({$hp_vm_id}, 1, '{$hp_at(1)}')", 'wait'],
+        'někdo ho zapnul' => ["INSERT INTO hosting_starts (asset_id, automatic, requested_at) VALUES ({$hp_vm_id}, 1, '{$hp_at(5)}')", 'wait'],
         'správce dovolení vzal' => ["DELETE FROM hosting_starters WHERE asset_id = {$hp_vm_id}", 'forbidden'],
     ] as $hp_label => [$hp_meanwhile, $hp_expected]) {
         $hp_fresh(0);
         $hp_can();
         $hp_slow->meanwhile = fn () => $pdo->exec($hp_meanwhile);
-        check("těsně před příkazem uživatele {$hp_label}: neodejde a nikomu se nepíše, že selhal", $hp_clicks([1], $hp_says_off, null, $hp_slow), [[], 1, [$hp_expected]]);
+        check("těsně před příkazem uživatele {$hp_label}: neodejde a nikomu se nepíše, že selhal", $hp_clicks([5], $hp_says_off, null, $hp_slow), [[], 1, [$hp_expected]]);
     }
 
     // With the automatic start on: the two leave each other their quarter of an hour, and count apart.
     $hp_fresh();
     $hp_can();
-    $hp_play([1, 2, 3], $hp_says_off, $hp_off);
-    check('po zapnutí uživatelem cron čtvrt hodiny čeká, pak zkusí svůj první pokus ze tří', [$hp_clicks([3], $hp_says_off)[0], $hp_play([4, 17, 18], $hp_says_off, $hp_off)[0],
-        str_contains((string)$hp_messages['hosting_start'][3], 'pokus 1 ze 3')], [['3 boot', '3 hosting_user'], ['18 boot', '18 hosting_start'], true]);
+    $hp_play(range(1, 5), $hp_says_off, $hp_off);
+    check('po zapnutí uživatelem cron čtvrt hodiny čeká, pak zkusí svůj první pokus ze tří', [$hp_clicks([5], $hp_says_off)[0], $hp_play([6, 19, 20], $hp_says_off, $hp_off)[0],
+        str_contains((string)$hp_messages['hosting_start'][3], 'pokus 1 ze 3')], [['5 boot', '5 hosting_user'], ['20 boot', '20 hosting_start'], true]);
     $hp_fresh();
     $hp_can();
-    $hp_play([1, 2, 3], $hp_says_off, $hp_off);
-    $hp_clicks([3], $hp_says_off);
-    check('že se server po zapnutí uživatelem vrátil, správci dostanou, protože u toho nebyli', $hp_play([4, 5, 6], fn (int $m): string => 'online', $hp_fine)[0], ['4 hosting_back']);
+    $hp_play(range(1, 5), $hp_says_off, $hp_off);
+    $hp_clicks([5], $hp_says_off);
+    check('že se server po zapnutí uživatelem vrátil, správci dostanou, protože u toho nebyli', $hp_play([6, 7, 8], fn (int $m): string => 'online', $hp_fine)[0], ['6 hosting_back']);
 
     // --- A deleted account ---
     $hp_down();
@@ -13814,6 +15218,13 @@ try {
         'server právě naběhl a služby teprve startují' => [range(0, 8), fn (int $m): array => ['uptime' => $m * 60], ['5 teamspeak', '5 restart_failed'], ['service_restart_failed' => 2]],
         'dva monitory jedné služby: jeden restart, i když druhý spadl později' => [range(0, 3), fn (int $m): array => $m < 1 ? [] : ['second_down' => 1, 'second_rule' => 'teamspeak'],
             ['2 teamspeak', '2 restart_failed'], ['service_restart_failed' => 2]],
+        'druhý monitor téže služby spadl, když už to monitoring vzdal: v historii to má, zpráva už nechodí a zítra se to nezkouší znovu' => [[...range(0, 80), 1500, 1515, 3000],
+            fn (int $m): array => $m < 60 ? [] : ['second_down' => 60, 'second_rule' => 'teamspeak'], $sr_failed, ['service_restart_failed' => 6, 'service_restart_gave_up' => 2]],
+        'nový výpadek téhož dne po třech pokusech: řekne se, že se zase nerestartuje' => [range(0, 80), fn (int $m): array => $m >= 50 && $m < 60 ? ['down' => null, 'state' => 'active'] : ['down' => $m < 50 ? 0 : 60],
+            [...$sr_failed, '62 restart_gave_up!'], ['service_restart_failed' => 6, 'service_restart_gave_up' => 2]],
+        'správce ve výpadku přepnul monitor na správnou službu: ta má svoje tři pokusy' => [range(0, 110), fn (int $m): array => $m < 60 ? [] : ['rule' => 'ts3server', 'more' => [['name' => 'ts3server', 'state' => 'failed']]],
+            [...$sr_failed, '60 ts3server', '60 restart_failed', '75 ts3server', '75 restart_failed', '90 ts3server', '90 restart_failed', '105 restart_gave_up!'],
+            ['service_restart_failed' => 12, 'service_restart_gave_up' => 2]],
         'dvě služby: jedna v každém hlášení' => [range(0, 4), fn (int $m): array => ['second_down' => 0, 'second_rule' => 'nginx', 'more' => [['name' => 'nginx', 'state' => 'inactive']]],
             ['2 nginx', '2 restart_failed', '3 teamspeak', '3 restart_failed'], ['service_restart_failed' => 3]],
         'dva výpadky za sebou mají dohromady tři pokusy za den' => [range(0, 70), fn (int $m): array => $m >= 18 && $m < 20 ? ['down' => null, 'state' => 'active'] : ['down' => $m < 18 ? 0 : 20],
@@ -13838,7 +15249,7 @@ try {
     $sr_forget();
     $sr_play([2], fn (int $m): array => ['answer' => 'executed']);
     check('zprávy: předmět, text a priorita', array_map(fn (array $m): array => [$m[0], $m[1], $m[3]], $sr_messages), [
-        'restart_failed' => [0, '🔴 Služba teamspeak na serveru Donald <test> neběží a restart nepomohl', "🔴 Služba teamspeak na serveru Donald <test> neběží a restart nepomohl\n"
+        'restart_failed' => [0, '🔴 Služba teamspeak na serveru Donald <test> neběží a restart se nepovedl', "🔴 Služba teamspeak na serveru Donald <test> neběží a restart se nepovedl\n"
             . 'Pokus 3 ze 3 za 24 hodin. Co na něj server odpověděl, najdete v nastavení monitoru na záložce Rozšíření a agent.'],
         'restart_gave_up' => [1, '🔴 Služba teamspeak na serveru Donald <test> neběží a monitoring ji už sám nerestartuje', "🔴 Služba teamspeak na serveru Donald <test> neběží a monitoring ji už sám nerestartuje\n"
             . 'Za posledních 24 hodin to zkusil 3×. Podívejte se do logu služby na serveru, proč neběží.'],
@@ -13846,6 +15257,43 @@ try {
             . 'Restart proběhl bez chyby, pokus 1 ze 3 za 24 hodin. Proč služba neběžela, zjistíte v jejím logu na serveru.'],
     ]);
     check_true('jméno zařízení je v e-mailu text, ne HTML', str_contains($sr_messages['restart_done'][2], '&lt;test&gt;') && !str_contains($sr_messages['restart_done'][2], '<test>'));
+
+    // The agent sends its answer once. When that one is lost, the restart
+    // cut people off and neither the history nor a message said why.
+    $pdo->exec("UPDATE monitors SET restart_service = 'teamspeak' WHERE id = {$sr_ts_id}");
+    $sr_order = function (int $sent_ago, array $with = []) use ($pdo, $sr_id, $sr_zero): int {
+        $with += ['action' => 'restart_service', 'automatic' => 1, 'status' => 'sent'];
+        $pdo->prepare('INSERT INTO agent_actions (monitor_id, action_type, service_name, automatic, status, created_at, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$sr_id, $with['action'], 'teamspeak', $with['automatic'], $with['status'], ...array_fill(0, 2, date('Y-m-d H:i:s', $sr_zero - $sent_ago))]);
+        return (int)$pdo->lastInsertId();
+    };
+    $sr_looks = function () use ($pdo, $sr_zero): array {
+        $log = [];
+        $count = bk_restart_unanswered($pdo, $sr_zero, function (string $status, callable $render, int $priority) use (&$log): void {
+            $log[] = [$status, $priority, $render()[2]];
+        });
+        return [$count, $log];
+    };
+    foreach ([
+        'agent má na odpověď pět minut' => [299, []],
+        'pokyn od správce má odpověď v aplikaci' => [400, ['automatic' => 0]],
+        'WAN má v historii už odeslání' => [400, ['action' => 'restart_wan']],
+        'na tenhle agent odpověděl' => [400, ['status' => 'executed']],
+        'co je starší než hodina, není novinka' => [3600, []],
+    ] as $sr_label => [$sr_ago, $sr_with]) {
+        $sr_forget();
+        $sr_order($sr_ago, $sr_with);
+        check("restart bez odpovědi: {$sr_label}", [$sr_looks(), $sr_events()], [[0, []], []]);
+    }
+    $sr_forget();
+    $sr_unanswered = $sr_order(300);
+    check('restart bez odpovědi: správcům se to řekne jednou a je to v historii obou monitorů', [$sr_looks(), $sr_looks(), $sr_told()[0], $sr_seen()], [
+        [1, [['restart_silent', 0, "🟠 Služba teamspeak na serveru Donald <test> neběžela a jak dopadl její restart, se neví\n"
+            . 'Agent na serveru si vyzvedl pokyn k restartu, ale do pěti minut na něj neodpověděl, pokus 1 ze 3 za 24 hodin. Podívejte se, jestli služba běží.']]],
+        [0, []], [[$sr_id, 'service_restart'], [$sr_ts_id, 'service_restart']], []]);
+    $sr_answer(['action_id' => $sr_unanswered], 'executed', 'přišlo pozdě');
+    check('odpověď, která přece jen přijde, platí', $pdo->query("SELECT status, result_message FROM agent_actions WHERE id = {$sr_unanswered}")->fetch(PDO::FETCH_NUM),
+        ['executed', 'přišlo pozdě']);
 
     // --- What the findings and the backup of the settings say ---
     $sr_forget();
@@ -14123,7 +15571,7 @@ try {
     $pdo->exec("UPDATE monitors SET archived_at = NOW() WHERE id = {$wr_web['id']}");
     check('zařízení, které je celé v archivu, taky ne', $wr_repairs(), []);
     $pdo->exec("UPDATE monitors SET archived_at = NULL WHERE id IN ({$wr_id}, {$wr_web['id']})");
-    $wr_digest = build_digest_data($pdo, 'weekly', false);
+    $wr_digest = build_digest_data($pdo, 'weekly');
     check('týden, ve kterém se nic neopravovalo, tu část nemá', [$wr_digest['repairs'], str_contains(bk_with_email_lang('cs', fn () => render_digest_html($wr_digest)), 'Automatické opravy')], [[], false]);
     // From the first second of the days in its header, and not from the one before.
     $wr_first = strtotime('-6 day', strtotime('today'));
@@ -14131,7 +15579,7 @@ try {
         $wr_acted->execute([$wr_id, $wr_type, $wr_service, 1, $wr_status, date('Y-m-d H:i:s', $wr_when)]);
     }
     $wr_switched_on->execute([$wr_same['asset_id'], 1, null, date('Y-m-d H:i:s')]);
-    $wr_digest = build_digest_data($pdo, 'weekly', false);
+    $wr_digest = build_digest_data($pdo, 'weekly');
     /** The section as text, one line a row. */
     $wr_section = function (string $lang, string $title) use ($wr_digest): array {
         $html = explode($title, bk_with_email_lang($lang, fn () => render_digest_html($wr_digest)))[1] ?? '';
@@ -14209,6 +15657,15 @@ try {
     check('disk a služba jsou zase v pořádku', $ma_report(['uptime' => 1020, 'oom_kills' => 2, 'ups_status' => 'OL CHRG'] + $ma_fine),
         [200, ['disk_smart_ok', 'service_restored'], ['storage_recovered' => 'Disky serveru už žádné selhání nehlásí.', 'service_restored' => 'Služba nginx zase běží.']]);
     check('a napájení, když se vrátilo na déle', $ma_report(['uptime' => 1320, 'oom_kills' => 2] + $ma_fine), [200, ['ups_power_back'], ['ups_power_back' => 'Server je zase napájený ze sítě.']]);
+    // A disk that is only too hot: the state is kept, so it is told once, and the tip does not speak of a replacement.
+    $ma_disk_tips = fn (): array => array_values(array_map(fn (array $f): array => [$f['severity'], $f['title']], array_filter(
+        (array)(api_get_auth($base, 'action=findings&lang=cs', $cookie_jar)[1]['findings'] ?? null), fn (array $f): bool => $f['monitorId'] === $ma_id && str_starts_with((string)$f['kind'], 'knowledge_tip_smart'))));
+    $ma_warm = ['smart' => 'WARNING (Disk /dev/nvme0n1 hlásí teplotu mimo své meze)', 'oom_kills' => 2] + $ma_fine;
+    check('přehřátý disk serveru se řekne jednou', [$ma_report(['uptime' => 1380] + $ma_warm, 60), $ma_report(['uptime' => 1440] + $ma_warm, 60)],
+        [[200, ['disk_temp_critical'], ['storage_warning' => 'Disk /dev/nvme0n1 hlásí teplotu mimo své meze. Zkontrolujte chlazení.']], [200, [], []]]);
+    check('a nález mluví o chlazení, ne o výměně', $ma_disk_tips(), [['warning', 'Disk /dev/nvme0n1 hlásí teplotu mimo své meze - zkontrolujte chlazení.']]);
+    check('konec přehřátí', [$ma_report(['uptime' => 1500, 'oom_kills' => 2] + $ma_fine, 60), $ma_disk_tips()],
+        [[200, ['disk_temp_normal'], ['storage_recovered' => 'Disky serveru už teplotu mimo své meze nehlásí.']], []]);
     check('nález zmizí', $ma_finds(), []);
 
     // The units of systemd, a disk that turned read-only and the clock.
@@ -14954,13 +16411,13 @@ try {
     check('data od registrů ne, ty se zjistí znovu, a že se na doménu nemá upozorňovat, ano', [$dm_backup(), $pdo->exec("UPDATE domains SET watched = 0 WHERE name = 'blog-test.com'"), $dm_backup()],
         [[], 1, [['name' => 'blog-test.com', 'ends_on' => null, 'watched' => 0]]]);
     $pdo->exec("UPDATE domains SET answered_at = NULL, watched = 1");
-    $dm_digest = build_digest_data($pdo, 'weekly', false);
+    $dm_digest = build_digest_data($pdo, 'weekly');
     $dm_report = fn (string $lang, array $digest): string => (string)preg_replace('/\s+/', ' ', strip_tags(str_replace('<', ' <', bk_with_email_lang($lang, fn () => render_digest_html($digest)))));
     check('přehled má jen tu, která končí', array_column($dm_digest['domains'], 'name'), ['konec-test.cz']);
     check('a píše o ní česky i anglicky', [str_contains($dm_report('cs', $dm_digest), 'Domény konec-test.cz končí ' . date('j. n. Y', (int)strtotime('+30 day')) . ', zbývá dní: 30'),
         str_contains($dm_report('en', $dm_digest), 'Domains konec-test.cz ends on ' . date('j. n. Y', (int)strtotime('+30 day')) . ', days left: 30')], [true, true]);
     $dm_save(['name' => 'konec-test.cz', 'endsOn' => '', 'watched' => '1'], $cookie_jar);
-    $dm_digest = build_digest_data($pdo, 'weekly', false);
+    $dm_digest = build_digest_data($pdo, 'weekly');
     check('bez končící domény ta část není', [$dm_digest['domains'], str_contains($dm_report('cs', $dm_digest), ' Domény '), $dm_row('konec-test.cz')], [[], false, [null, 1, null, null]]);
 } finally {
     $GLOBALS['system_settings'] = $dm_settings;
@@ -14973,6 +16430,143 @@ try {
     @unlink($dm_jar);
     $pdo->exec('DELETE FROM domains');
     $pdo->exec("DELETE FROM settings WHERE key_name = 'domain_registries'");
+}
+
+// =======================================================================
+// A newer release of the monitoring (update_notice.php).
+//
+// GitHub, the clock and the mailer are the test's. Which copy asks at all and
+// how an answer is read is in run_tests.php.
+// =======================================================================
+require_once $root . '/update_notice.php';
+$un_settings = $GLOBALS['system_settings'];
+$un_version = $root . '/version.php';
+try {
+    $un_at = fn (int $day, string $time): int => (int)strtotime("2027-03-{$day} {$time}");
+    // The newest release, or the code GitHub answers with, or an exception.
+    $un_out = 'v0.1.8-alpha';
+    $un_asked = 0;
+    $un_head = function (string $address) use (&$un_out, &$un_asked): array {
+        $un_asked++;
+        if ($un_out === null) {
+            throw new RuntimeException('běh skončil');
+        }
+        $file = BK_RELEASES . "/download/{$un_out}/" . BK_RELEASE_ZIP;
+        return is_int($un_out) ? ['code' => $un_out, 'to' => '', 'errno' => 0] : ['code' => 302, 'to' => $address === $file ? 'https://objects.test/x' : $file, 'errno' => 0];
+    };
+    /** Cron's turn with the question: how many times GitHub was asked and what is known then. */
+    $un_ask = function (?string $running, int $now) use ($pdo, $un_head, &$un_asked): array {
+        $un_asked = 0;
+        bk_release_ask($pdo, $running, $now, $un_head);
+        $row = json_decode((string)$pdo->query("SELECT key_value FROM settings WHERE key_name = 'update_state'")->fetchColumn(), true);
+        return [$un_asked, $row['newest'] ?? null, $row['problem'] ?? null];
+    };
+    $un_forget = function () use ($pdo): void {
+        bk_setting_set($pdo, 'update_state', null);
+    };
+    $un_forget();
+
+    // --- The question ---
+    check('kopie bez značky vydání se nikoho neptá', $un_ask(null, $un_at(1, '10:00')), [0, null, null]);
+    check('první běh se zeptá na vydání a na jeho balíček', $un_ask('v0.1.7-alpha', $un_at(1, '10:00')), [2, 'v0.1.8-alpha', null]);
+    $un_out = 'v0.1.9-alpha';
+    check('znovu až za den', [$un_ask('v0.1.7-alpha', $un_at(1, '10:01')), $un_ask('v0.1.7-alpha', $un_at(2, '09:59')), $un_ask('v0.1.7-alpha', $un_at(2, '10:00'))],
+        [[0, 'v0.1.8-alpha', null], [0, 'v0.1.8-alpha', null], [2, 'v0.1.9-alpha', null]]);
+    $un_out = 429;
+    check('odmítnutá otázka: co se vědělo, platí dál', $un_ask('v0.1.7-alpha', $un_at(3, '10:00')), [1, 'v0.1.9-alpha', 'refused']);
+    $un_out = 'v0.2.0';
+    check('a zkusí se za šest hodin', [$un_ask('v0.1.7-alpha', $un_at(3, '15:59')), $un_ask('v0.1.7-alpha', $un_at(3, '16:00'))], [[0, 'v0.1.9-alpha', 'refused'], [2, 'v0.2.0', null]]);
+    $un_out = null;
+    $un_broke = null;
+    try {
+        $un_ask('v0.1.7-alpha', $un_at(4, '16:00'));
+    } catch (RuntimeException $un_broke) {
+        // The run ended in the middle of the question.
+    }
+    $un_out = 'v0.2.0';
+    check('otázka, která běh ukončí, se nevrací každou minutu, ale za šest hodin ano', [$un_broke?->getMessage(), $un_ask('v0.1.7-alpha', $un_at(4, '16:01')), $un_ask('v0.1.7-alpha', $un_at(4, '22:00'))],
+        ['běh skončil', [0, 'v0.2.0', 'no_answer'], [2, 'v0.2.0', null]]);
+    bk_setting_set($pdo, 'update_state', (string)json_encode(['askedAt' => (int)strtotime('2031-01-01')]));
+    check('hodiny, které šly jeden den napřed, otázku nezastaví', $un_ask('v0.1.7-alpha', $un_at(5, '10:00')), [2, 'v0.2.0', null]);
+    $GLOBALS['system_settings']['update_notice'] = '0';
+    check('vypnuto v nastavení = žádná otázka', $un_ask('v0.1.7-alpha', $un_at(9, '10:00'))[0], 0);
+    unset($GLOBALS['system_settings']['update_notice']);
+
+    // --- The e-mail ---
+    $un_forget();
+    $un_mail = [];
+    $un_answer = ['attempted' => 1, 'sent' => 1, 'unknown' => 0, 'failed' => 0];
+    /** Cron's turn with the e-mail: what it was about, and how many went out. */
+    $un_tell = function (?string $running, int $now) use ($pdo, &$un_mail, &$un_answer): array {
+        $un_mail = [];
+        $told = bk_release_tell($pdo, $running, $now, function (string $status, callable $render, int $priority) use (&$un_mail, &$un_answer): array {
+            $un_mail[] = [$status, $priority, ...bk_with_email_lang('cs', $render)];
+            return $un_answer ?? throw new RuntimeException('e-mail spadl');
+        });
+        return [$told, count($un_mail)];
+    };
+    $un_out = 'v0.1.8-alpha';
+    check('bez odpovědi GitHubu se nepíše', $un_tell('v0.1.7-alpha', $un_at(10, '09:00')), [null, 0]);
+    $un_ask('v0.1.7-alpha', $un_at(10, '03:00'));
+    check('o vydání, které běží, a o kopii bez značky se nepíše', [$un_tell('v0.1.8-alpha', $un_at(10, '09:00')), $un_tell(null, $un_at(10, '09:00'))], [[null, 0], [null, 0]]);
+    check('v noci ne, od osmi jednou', [$un_tell('v0.1.7-alpha', $un_at(10, '07:59')), $un_tell('v0.1.7-alpha', $un_at(10, '08:00'))], [[null, 0], ['v0.1.8-alpha', 1]]);
+    check('stav a priorita, předmět a text', $un_mail[0] === [] ? [] : [$un_mail[0][0], $un_mail[0][1], $un_mail[0][2], $un_mail[0][4]], ['update_available', 0, '📦 Vyšla nová verze monitoringu: v0.1.8-alpha',
+        "📦 Vyšla nová verze monitoringu: v0.1.8-alpha\nNa vašem serveru běží v0.1.7-alpha.\nCo je v ní nového: https://github.com/BKPepe/monitoring/releases/tag/v0.1.8-alpha\nJak ji nahrát, najdete v aplikaci v Nastavení. Tam se dá tahle zpráva i vypnout."]);
+    check('odkaz na popis vydání jde v mailu otevřít', substr_count($un_mail[0][3], '<a href="https://github.com/BKPepe/monitoring/releases/tag/v0.1.8-alpha"'), 1);
+    check('ani druhý den znovu', [$un_tell('v0.1.7-alpha', $un_at(10, '08:01')), $un_tell('v0.1.7-alpha', $un_at(11, '08:00')), $un_tell('v0.1.7-alpha', $un_at(20, '12:00'))], [[null, 0], [null, 0], [null, 0]]);
+    $un_out = 'v0.1.9-alpha';
+    $un_ask('v0.1.7-alpha', $un_at(21, '09:00'));
+    check('o dalším vydání zase jednou', [$un_tell('v0.1.7-alpha', $un_at(21, '09:01')), $un_tell('v0.1.7-alpha', $un_at(21, '09:02'))], [['v0.1.9-alpha', 1], [null, 0]]);
+    $un_out = 'v0.1.10-alpha';
+    $un_ask('v0.1.7-alpha', $un_at(22, '09:00'));
+    bk_setting_set($pdo, 'update_state', (string)json_encode(['triedOn' => '2027-03-22'] + bk_release_state()));
+    check('dvě vydání za den = druhý e-mail až zítra', [$un_tell('v0.1.7-alpha', $un_at(22, '20:00')), $un_tell('v0.1.7-alpha', $un_at(23, '08:00'))], [[null, 0], ['v0.1.10-alpha', 1]]);
+    $un_out = 'v0.1.11-alpha';
+    $un_ask('v0.1.7-alpha', $un_at(24, '09:00'));
+    $un_answer = ['attempted' => 1, 'sent' => 0, 'unknown' => 0, 'failed' => 1];
+    check('e-mail, který nikdo nevzal, se zkusí druhý den', [$un_tell('v0.1.7-alpha', $un_at(24, '09:00')), $un_tell('v0.1.7-alpha', $un_at(24, '15:00')), $un_tell('v0.1.7-alpha', $un_at(25, '08:00'))], [[null, 1], [null, 0], [null, 1]]);
+    $un_answer = null;
+    $un_broke = 0;
+    foreach (['08:00', '08:01', '20:00'] as $un_time) {
+        try {
+            $un_tell('v0.1.7-alpha', $un_at(26, $un_time));
+        } catch (RuntimeException) {
+            // The cron step around it writes it to the log.
+            $un_broke++;
+        }
+    }
+    check('ani po pádu se nezkouší každou minutu', $un_broke, 1);
+    $un_answer = ['attempted' => 1, 'sent' => 0, 'unknown' => 1, 'failed' => 0];
+    $GLOBALS['system_settings'] = ['quiet_hours_enabled' => '1', 'quiet_hours_from' => '22', 'quiet_hours_to' => '10', 'update_notice' => '0'] + $GLOBALS['system_settings'];
+    check('vypnuto v nastavení = žádný e-mail', $un_tell('v0.1.7-alpha', $un_at(27, '12:00')), [null, 0]);
+    $GLOBALS['system_settings']['update_notice'] = '1';
+    check('tiché hodiny se dodrží a e-mail bez potvrzení se počítá', [$un_tell('v0.1.7-alpha', $un_at(27, '09:59')), $un_tell('v0.1.7-alpha', $un_at(27, '10:00')), $un_tell('v0.1.7-alpha', $un_at(29, '10:00'))],
+        [[null, 0], ['v0.1.11-alpha', 1], [null, 0]]);
+    check('anglicky', explode("\n", bk_with_email_lang('en', fn (): string => bk_release_message('v0.1.7-alpha', 'v0.1.8-alpha')[2])), [
+        '📦 A new version of the monitoring is out: v0.1.8-alpha', 'Your server runs v0.1.7-alpha.', 'What is new in it: https://github.com/BKPepe/monitoring/releases/tag/v0.1.8-alpha',
+        'How to install it is in the app under Settings. This message can be switched off there too.']);
+
+    // --- What /app reads ---
+    $GLOBALS['system_settings'] = $un_settings;
+    $un_read = fn (): array => array_slice(api_get_auth($base, 'action=update_status', $cookie_jar), 0, 2);
+    $un_state = ['newest' => 'v0.1.8-alpha', 'askedAt' => $un_at(10, '16:00'), 'answeredAt' => $un_at(10, '10:00'), 'problem' => 'refused', 'told' => 'v0.1.8-alpha', 'triedOn' => '2027-03-10'];
+    bk_setting_set($pdo, 'update_state', (string)json_encode($un_state));
+    check('kopie bez version.php: žádná verze a nikdo se neptá', array_diff_key($un_read()[1], ['askedAt' => 1, 'answeredAt' => 1]),
+        ['running' => null, 'build' => null, 'watched' => false, 'newer' => null, 'problem' => 'refused']);
+    file_put_contents($un_version, "<?php define('APP_VERSION_LABEL', '2027-03-10 · abc1234');");
+    check('kopie z nasazení řekne, z čeho je', array_intersect_key($un_read()[1], ['running' => 1, 'build' => 1, 'watched' => 1, 'newer' => 1]),
+        ['running' => null, 'build' => '2027-03-10 · abc1234', 'watched' => false, 'newer' => null]);
+    file_put_contents($un_version, "<?php define('APP_VERSION_LABEL', 'v0.1.7-alpha · abc1234');\ndefine('APP_RELEASE', 'v0.1.7-alpha');");
+    check('kopie ze ZIPu řekne, co běží a co vyšlo', $un_read(), [200, ['running' => 'v0.1.7-alpha', 'build' => null, 'watched' => true, 'newer' => 'v0.1.8-alpha',
+        'askedAt' => date('c', $un_state['askedAt']), 'answeredAt' => date('c', $un_state['answeredAt']), 'problem' => 'refused']]);
+    [$un_code] = api_post($base, 'action=save_settings', ['settings' => ['update_notice' => '0']], $cookie_jar);
+    check('přepínač v Nastavení jde uložit a po vypnutí se o nové verzi mlčí', [$un_code, array_intersect_key($un_read()[1], ['running' => 1, 'watched' => 1, 'newer' => 1])],
+        [200, ['running' => 'v0.1.7-alpha', 'watched' => false, 'newer' => null]]);
+    check('prázdná hodnota přepínač nepřepne', api_post($base, 'action=save_settings', ['settings' => ['update_notice' => '']], $cookie_jar)[0], 400);
+} finally {
+    @unlink($un_version);
+    $pdo->exec("DELETE FROM settings WHERE key_name IN ('update_state', 'update_notice')");
+    $GLOBALS['system_settings'] = $un_settings;
 }
 
 // =======================================================================
@@ -15029,6 +16623,25 @@ try {
         $tls = bk_tls_stage(' . var_export([...$ws_silent, $ws_at('trusted', '')], true) . ', true, 1.0);
         return [$tls["state"], $tls["cert"]["cn"] ?? null, microtime(true) - $from < 2.0];')[0], [null, 'localhost', true]);
 
+    // --- How far a check got, and what the app says about it ---
+    check('kontrola ukáže na jediné místo, a to tam, kde skončila', $ws_run('return array_map(function (string $url) use ($pdo): array {
+            $said = check_http($url, 1);
+            $tips = bk_get_knowledge_tips(["id" => 0, "type" => "web"], [], $said["check_stages"], $said["status"], null, $pdo);
+            return [$said["status"], array_map(fn (array $stage): bool => $stage["ok"], array_filter($said["check_stages"], "is_array")), array_column($tips, "kind")];
+        }, ' . var_export(['jménem' => $ws_at('plain'), 'adresou' => $ws_at('plain', '/page', '127.0.0.1'), 'zavřený port' => 'http://127.0.0.1:1/',
+            'přijme spojení a mlčí' => str_replace('https', 'http', $ws_silent[0]), 'chybová stránka' => $ws_at('plain', '/error', '127.0.0.1'),
+            'přesměrování dokola' => $ws_at('plain', '/circle', '127.0.0.1'), 'šifrování na obyčejném portu' => 'https://127.0.0.1:' . $ws_sites['plain'][1] . '/page'], true) . ');')[0], [
+        'jménem' => ['up', ['dns' => true, 'tcp' => true, 'http' => true], []],
+        'adresou' => ['up', ['tcp' => true, 'http' => true], []],
+        'zavřený port' => ['down', ['tcp' => false], ['knowledge_tip_web_tcp_fail']],
+        'přijme spojení a mlčí' => ['down', ['tcp' => true, 'http' => false], ['knowledge_tip_web_no_page']],
+        'chybová stránka' => ['down', ['tcp' => true, 'http' => false], ['knowledge_tip_web_http_fail']],
+        'přesměrování dokola' => ['down', ['tcp' => true, 'http' => false], ['knowledge_tip_web_no_page']],
+        'šifrování na obyčejném portu' => ['down', ['tcp' => true, 'tls' => false], ['knowledge_tip_web_tls_fail']]]);
+    // Stored before the update, when everything behind the first fault failed with it.
+    check('i ve starším rozpadu platí jen první chyba', array_column(bk_get_knowledge_tips(['id' => 0, 'type' => 'web'], [],
+        ['dns' => ['ok' => true], 'tcp' => ['ok' => false], 'http' => ['ok' => false, 'status_code' => 0]], 'down', null, $pdo), 'kind'), ['knowledge_tip_web_tcp_fail']);
+
     // --- What cron does with it ---
     /** Runs of cron over the website: the messages of each, and what is known afterwards. */
     $ws_cron = function (int $runs, bool $verify = true) use ($pdo, $ws_run, $ws_id): mixed {
@@ -15062,6 +16675,25 @@ try {
     check('neznámý vydavatel je jen v aplikaci, zprávu neposílá', [$ws_cron(3), $ws_finding()['severity'] ?? null], [[[[], [], []], 'up', 'issuer', 59], 'warning']);
     $pdo->exec("UPDATE monitors SET target = '" . $ws_at('plain') . "' WHERE id = {$ws_id}");
     check('web, který přešel na http, už žádný certifikát nemá', [$ws_cron(1), $ws_finding()], [[[[]], 'up', null, null], null]);
+
+    // --- The figures of its hosting ---
+    /** One run of cron: the state of the website, the disk, whether that is from now, what fails in the collection, and the rows of history. */
+    $ws_panel = function (string $page, ?string $exporter, int $age = 0) use ($pdo, $ws_run, $ws_at, $ws_id): array {
+        $pdo->prepare("UPDATE monitors SET status = 'up', target = ?, cpanel_stats_url = ?, last_details = JSON_SET(last_details, '$.cpanel_stats_at', ?) WHERE id = ?")
+            ->execute([$ws_at('plain', $page), $exporter === null ? null : $ws_at('plain', $exporter), time() - $age, $ws_id]);
+        $ws_run('bk_cron_check_all($pdo, $pdo->query("SELECT * FROM monitors WHERE id = ' . $ws_id . '")->fetchAll(), null, fn () => null);');
+        $row = $pdo->query("SELECT * FROM monitors WHERE id = {$ws_id}")->fetch();
+        $details = bk_monitor_details($row);
+        return [$row['status'], $details['cpanel_stats']['disk']['percent'] ?? null, time() - (int)$details['cpanel_stats_at'] < 60,
+            array_column(bk_get_collection_issues($row, $details), 'message'), (int)$pdo->query("SELECT COUNT(*) FROM vps_metrics WHERE monitor_id = {$ws_id}")->fetchColumn()];
+    };
+    check('hodnoty hostingu jdou s kontrolou webu', $ws_panel('/page', '/exporter', 1000), ['up', 41.5, true, [], 1]);
+    check('a jdou dál, i když web neodpovídá', $ws_panel('/error', '/exporter', 1000), ['down', 41.5, true, [], 2]);
+    check('ve výpadku se napíše, že stroj běží', str_contains((string)$pdo->query("SELECT error_message FROM monitor_logs WHERE monitor_id = {$ws_id} ORDER BY id DESC LIMIT 1")->fetchColumn(), 'cPanel exporter odpovídá'), true);
+    check('když mlčí obojí, je to jeden výpadek', $ws_panel('/error', '/error', 1000), ['down', 41.5, false, [], 2]);
+    check('když mlčí jen hodnoty, je to vidět a poslední chvíli zůstanou', $ws_panel('/page', '/error', 1000), ['up', 41.5, false, ['HTTP status kód: 503'], 2]);
+    check('potom už ne', $ws_panel('/page', '/error', bk_agent_figures_max_age() + 60), ['up', null, false, ['HTTP status kód: 503'], 2]);
+    check('bez adresy není na co upozorňovat', array_slice($ws_panel('/page', null), 0, 4), ['up', null, false, []]);
 
     // --- The switch in the form ---
     $ws_save = fn (array $more): array => array_slice(api_post($base, 'action=save_monitor', ['id' => $ws_id, 'name' => 'Web <test>', 'type' => 'web',
@@ -15184,7 +16816,7 @@ function bk_test_load_alerts(string $root, array $entries): string {
     return $ns . '\\';
 }
 
-$pin_ns = bk_test_load_alerts($root, ['trigger_notifications', 'bk_alert_flush', 'bk_alerts_held']);
+$pin_ns = bk_test_load_alerts($root, ['trigger_notifications', 'bk_alert_flush', 'bk_alerts_held', 'send_digest_report', 'bk_release_tell']);
 $pin_settings = $GLOBALS['system_settings'];
 $pin_proxy = getenv('https_proxy');
 $pin_sql_mode = $pdo->query('SELECT @@SESSION.sql_mode')->fetchColumn();
@@ -15550,6 +17182,16 @@ try {
     check('spolu: incident má dál každý monitor svůj', $pdo->query("SELECT monitor_id FROM incidents WHERE monitor_id IN ({$shop['id']}, {$forum['id']}, {$router['id']}, {$game['id']}) ORDER BY monitor_id")->fetchAll(PDO::FETCH_COLUMN),
         array_column([$shop, $forum, $router, $game], 'id'));
 
+    // A newer release can wait, so it goes out by e-mail alone, whatever channels there are.
+    $GLOBALS['system_settings']['update_state'] = '{"newest":"v0.1.8-alpha"}';
+    $GLOBALS['bk_test_sent'] = [];
+    $un_last = (int)$pdo->query('SELECT MAX(id) FROM notification_log')->fetchColumn();
+    check('nová verze: jen e-mailem a jen správci', [($pin_ns . 'bk_release_tell')($pdo, 'v0.1.7-alpha', (int)strtotime('2027-03-04 09:00:00')),
+        array_map(fn (array $sent): array => array_map(fn (array $m): array => [$m[0], $m[1]], $sent), $GLOBALS['bk_test_sent']),
+        $pdo->query("SELECT CONCAT_WS(' ', status, channel, recipient, kind, ok, delivery) FROM notification_log WHERE id > {$un_last} ORDER BY id")->fetchAll(PDO::FETCH_COLUMN)],
+        ['v0.1.8-alpha', ['email' => [['spravce@example.test', '📦 Vyšla nová verze monitoringu: v0.1.8-alpha']]], ['update_available email spravce@example.test admin_notice 1 sent']]);
+    unset($GLOBALS['system_settings']['update_state']);
+
     // Two come back and two do not. Who hears about those as well is told,
     // or the message would read as "everything runs again".
     $together_say('up', [$shop, $forum]);
@@ -15603,7 +17245,14 @@ try {
     [$sent] = $pin_raise([[$router, 'storage_failing', 'Disk sda'], [$router, 'storage_failing', 'Disk sdb']]);
     check('dva disky jednoho routeru: dvě zprávy, každá se svým důvodem, jen správci', array_map(fn (array $m): array => [$m[0], $m[1], preg_match('/Disk sd./', $m[2], $disk) ? $disk[0] : null], $sent['email'] ?? []), [
         ['spravce@example.test', '💽 DISK SELHÁVÁ: Router_doma', 'Disk sda'], ['spravce@example.test', '💽 DISK SELHÁVÁ: Router_doma', 'Disk sdb']]);
-    check('agent, který zmlkl: také jen správci', array_column($pin_raise([[$router, 'agent_offline', '']])[0]['email'] ?? [], 0), ['spravce@example.test']);
+    // The name of the page at PagerDuty: of a game server the agent has its own, so that its return does not close an outage.
+    foreach ([['routeru', $router, ''], ['webu', $shop, '-agent']] as [$whose, $monitor, $own]) {
+        [$sent] = $pin_raise([[$monitor, 'agent_offline', ''], [$monitor, 'agent_online', '']]);
+        check("agent {$whose}, který zmlkl a vrátil se: dvě zprávy, také jen správci", [array_unique(array_column($sent['email'] ?? [], 0)), $subjects($sent)],
+            [['spravce@example.test'], ["🔴 VPS AGENT NEAKTIVNÍ: {$monitor['name']}", "🟢 VPS AGENT ZASE HLÁSÍ: {$monitor['name']}"]]);
+        check("a PagerDuty dostane u agenta {$whose} stránku, kterou zase zavře",
+            array_map(fn (array $m): array => [$m[1]['event_action'], $m[1]['dedup_key']], $sent['pagerduty'] ?? []), [['trigger', "bk-monitor-{$monitor['id']}{$own}"], ['resolve', "bk-monitor-{$monitor['id']}-agent"]]);
+    }
     // A router's response is what its agent measured, a website's is a check's.
     $slow_to = fn (array $monitor, string $status = 'latency_degraded'): array => array_column($pin_raise([[$monitor, $status, 'Odezva 2 s']])[0]['email'] ?? [], 0);
     check('pomalé připojení routeru také, pomalý web i uživateli', [$slow_to($router), $slow_to($shop)], [['spravce@example.test'], ['spravce@example.test', 'user@example.test']]);
@@ -15717,6 +17366,9 @@ try {
     $pdo->exec("DELETE FROM monitors WHERE id = {$gone['id']}");
     check('monitor mezitím v archivu nebo smazaný: žádná zpráva a prázdná fronta', [$pin_raise([]), $queued()], [[[], []], []]);
     $pdo->exec("UPDATE monitors SET archived_at = NULL WHERE id = {$forum['id']}");
+    bk_log_notification($pdo, $shop['id'], 'down', 'slack', null, false, str_repeat('Požadavek odmítnut ', 20));
+    $long = (string)$pdo->query('SELECT error_message FROM notification_log WHERE id = (SELECT MAX(id) FROM notification_log)')->fetchColumn();
+    check('důvod delší než sloupec se zkrátí na celé znaky, zpráva v protokolu nechybí', [mb_strlen($long), str_starts_with($long, 'Požadavek odmítnut Pož'), mb_substr($long, -1)], [255, true, '…']);
     bk_log_notification($pdo, [$shop['id'], $gone['id'], $forum['id']], 'down', 'slack', null, true);
     check('a v protokolu zprávy, která odešla, zbudou ostatní', $pdo->query('SELECT monitor_id FROM notification_log_monitors
         WHERE log_id = (SELECT MAX(id) FROM notification_log) ORDER BY monitor_id')->fetchAll(PDO::FETCH_COLUMN), [$shop['id'], $forum['id']]);
@@ -15742,7 +17394,22 @@ try {
         [['🔴 DOWN (Výpadek): Web 1, Web 2, Web 3, Web 4, Web 5'], ['🟢 ONLINE (Zpět v provozu): Web 1, Web 2, Web 3, Web 4, Web 5']]);
     check('cron: v běhu delším než minuta se na konec nečeká', $subjects($run('down', 3)), ['🔴 DOWN (Výpadek): Web 1, Web 2, Web 3', '🔴 DOWN (Výpadek): Web 4, Web 5']);
     $leave->execute([$router['id'], 'wan_lost', 'Po pádu', '2027-03-04 05:00:00', 3, null, null, 0]);
-    check('cron: na konci běhu odešle i to, co po sobě nechal jiný proces', $subjects($run('down')), ['🔌 PRIMÁRNÍ PŘIPOJENÍ (WAN) VÝPADEK: Router_doma']);
+    // Before the first check: a hosting that ends every long run after half a minute never lets one reach its end.
+    $first = null;
+    $GLOBALS['bk_test_sent'] = [];
+    ob_start();
+    bk_cron_check_all($pdo, [$hosting[0]], function () use (&$first, $subjects): array {
+        $first ??= $subjects($GLOBALS['bk_test_sent']);
+        return ['status' => 'down', 'response_time' => null, 'error' => 'Spojení odmítnuto'];
+    }, $pin_ns . 'trigger_notifications', $pin_ns . 'bk_alert_flush');
+    ob_end_clean();
+    check('cron: co po sobě nechal ukončený běh, odejde dřív, než ten další začne kontrolovat', $first, ['🔌 PRIMÁRNÍ PŘIPOJENÍ (WAN) VÝPADEK: Router_doma']);
+    $asked = [];
+    ob_start();
+    bk_cron_check_all($pdo, $hosting, fn (): array => ['status' => 'down', 'response_time' => null, 'error' => 'Spojení odmítnuto'],
+        fn () => null, function (PDO $p, int $after, bool $adopt = false) use (&$asked): void { $asked[] = [$after, $adopt]; });
+    ob_end_clean();
+    check('cron: cizí zprávy bere na začátku a na konci, mezi monitory posílá jen svoje, které čekají minutu', $asked, [[0, true], ...array_fill(0, 5, [60, false]), [0, true]]);
 
     // --- Quiet hours -----------------------------------------------------
     $late = strtotime('2027-03-04 23:00');
@@ -15771,7 +17438,7 @@ try {
     // A new status has to choose: here, or among those that wait.
     check('v tichých hodinách jde hned výpadek, návrat, agent, připojení, záloha, selhávající disk, firewall, napájení a spadlá služba',
         array_values(array_diff(array_keys(BK_ALERT_STATUSES), BK_ALERT_QUIET_STATUSES, ['quiet_hours'])),
-        ['down', 'up', 'agent_offline', 'lte_backup_lost', 'lte_backup_restored', 'wan_lost', 'wan_restored', 'storage_failing', 'firewall_disabled', 'firewall_restored',
+        ['down', 'up', 'agent_offline', 'agent_online', 'lte_backup_lost', 'lte_backup_restored', 'wan_lost', 'wan_restored', 'storage_failing', 'firewall_disabled', 'firewall_restored',
             'ups_on_battery', 'ups_power_back', 'service_failed', 'service_restored']);
     check('a nečeká nic, co volá člověka z PagerDuty, ani stav, který nikdo nezná', array_filter(BK_ALERT_QUIET_STATUSES,
         fn (string $status): bool => bk_pagerduty_action($status) !== null || !isset(BK_ALERT_STATUSES[$status])), []);
@@ -15979,6 +17646,96 @@ try {
 }
 
 // =======================================================================
+// Sending a digest, with the same replaced senders.
+//
+// Cron asks for it again in a minute while it hears that nobody got it, so a
+// failure behind a mail that went must not read that way. And the next digest
+// is compared with what this one stores, so this one has to have gone.
+// =======================================================================
+// A trigger ends a transaction, so it comes before it. It refuses only while
+// this connection asks for it.
+$pdo->exec("CREATE TRIGGER sd_store_fail BEFORE INSERT ON settings FOR EACH ROW
+            BEGIN IF @sd_fail = 1 AND NEW.key_name LIKE 'digest_snapshot_%' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'sd test'; END IF; END");
+$sd_log = (string)tempnam(sys_get_temp_dir(), 'bk-digest-');
+$sd_errors = (string)ini_get('error_log');
+$pdo->beginTransaction();
+try {
+    putenv('https_proxy=http://127.0.0.1:1');
+    ini_set('error_log', $sd_log);
+    $GLOBALS['system_settings'] = ['smtp_host' => '127.0.0.1', 'smtp_port' => '1', 'smtp_user' => 'sd@example.test', 'smtp_pass' => 'x', 'email_lang' => 'cs'];
+    $GLOBALS['bk_test_refused'] = false;
+    $pdo->exec("UPDATE users SET role = 'user'");
+    foreach (['cs', 'en'] as $sd_lang) {
+        $pdo->exec("INSERT INTO users (username, password_hash, email, role, email_lang) VALUES ('sd_{$sd_lang}', 'x', '{$sd_lang}@example.test', 'admin', '{$sd_lang}')");
+    }
+    $pdo->exec("UPDATE monitors SET archived_at = NOW() WHERE archived_at IS NULL");
+    $pdo->exec("UPDATE incidents SET status = 'resolved' WHERE status <> 'resolved'");
+    // The events of the other blocks are data, some of them in Czech.
+    $pdo->exec('DELETE FROM monitor_events');
+    $pdo->exec("INSERT INTO monitors (id, name, type, target, status, last_status_change, created_at) VALUES (9730, 'Forum', 'web', 'https://sd.example.test', 'down', NOW() - INTERVAL 2 DAY, NOW() - INTERVAL 3 DAY)");
+    $pdo->exec("INSERT INTO monitor_logs (monitor_id, status) VALUES (9730, 'down')");
+    $pdo->prepare("INSERT INTO monitors (id, name, type, target, status, last_details) VALUES (9731, 'Router', 'openwrt', 'sd.example.test', 'up', ?)")->execute([json_encode([
+        'agent_version' => '0.1.17', 'agent_last_seen' => time(), 'agent_type' => 'openwrt', 'wan_up' => true,
+        'filesystems' => [['mount' => '/srv', 'fstype' => 'ext4', 'total_kb' => 1048576, 'used_pct' => 99.0, 'avail_kb' => 10485]]])]);
+    bk_archived_monitor_ids($pdo, true);
+    /** Sends one as cron or the button does. What it says, how many of how many mails, and what is stored for the next: the base of comparison and the told items of the router. */
+    $sd_send = function (bool $scheduled, string $period = 'weekly') use ($pdo, $pin_ns): array {
+        $GLOBALS['bk_test_sent'] = [];
+        $GLOBALS['bk_test_now'] = time();
+        $pdo->exec("DELETE FROM settings WHERE key_name LIKE 'digest_snapshot_%'");
+        $pdo->exec('DELETE FROM router_rec_state WHERE monitor_id = 9731');
+        $counts = ['sent' => 0, 'total' => 0];
+        $went = ($pin_ns . 'send_digest_report')($pdo, $period, $counts, $scheduled);
+        return [$went, "{$counts['sent']}/{$counts['total']}", $pdo->query("SELECT key_name FROM settings WHERE key_name LIKE 'digest_snapshot_%'")->fetchAll(PDO::FETCH_COLUMN),
+            $pdo->query('SELECT rule_id FROM router_rec_state WHERE monitor_id = 9731 AND active = 1')->fetchAll(PDO::FETCH_COLUMN)];
+    };
+    check('týdenní z cronu: odešel, uloží základ srovnání i sdělené položky', $sd_send(true), [true, '2/2', ['digest_snapshot_weekly'], ['fs_nearly_full']]);
+    // The first digest after an update. Up to 0.1.5 a failed request of a
+    // probe was an incident in the score, so that base is no measure for this
+    // one. What else is in it means what it did.
+    $sd_base = static function (array $rules) use ($pdo): array {
+        bk_setting_set($pdo, 'digest_snapshot_weekly', (string)json_encode(['score' => 40, 'availability' => 90.5, 'regions' => []] + $rules));
+        // One closed day, so that there is a figure to compare.
+        $pdo->exec('INSERT INTO uptime_daily (monitor_id, day, checks_total, checks_up, secs_up) VALUES (9730, CURDATE() - INTERVAL 2 DAY, 288, 288, 86400)');
+        $data = build_digest_data($pdo, 'weekly');
+        $pdo->exec('DELETE FROM uptime_daily WHERE monitor_id = 9730');
+        return [$data['score_prev'], $data['trend_score'] !== null, $data['trend_availability'] !== null];
+    };
+    $sd_kept = (array)json_decode((string)$pdo->query("SELECT key_value FROM settings WHERE key_name = 'digest_snapshot_weekly'")->fetchColumn(), true);
+    check('základ od starší verze: skóre se s ním nesrovná, dostupnost ano', $sd_base([]), [null, false, true]);
+    check('základ od téhle verze: srovná se i skóre', $sd_base(array_intersect_key($sd_kept, ['score_rules' => 0])), [40, true, true]);
+    $sd_mails = array_map(fn (array $mail): array => [$mail[1], html_entity_decode(strip_tags($mail[2]))], array_column($GLOBALS['bk_test_sent']['email'], null, 0));
+    $sd_says = fn (string $to, array $words): array => array_map(fn (string $w): bool => str_contains(implode(' ', $sd_mails[$to] ?? []), $w), $words);
+    $sd_cs = ['Týdenní infrastrukturní report', 'Něco teď vyžaduje vaši pozornost.', 'Forum je mimo provoz od ', 'Infrastruktura vyžaduje pozornost'];
+    $sd_en = ['Weekly Infrastructure Report', 'Something needs your attention now.', 'Forum has been down since ', 'The infrastructure needs attention'];
+    check('český příjemce má celý e-mail česky', [$sd_says('cs@example.test', [$sd_cs[0], $sd_cs[2]]), array_filter($sd_says('cs@example.test', $sd_en))], [[true, true], []]);
+    check('anglický anglicky, i s větami z dat', [$sd_says('en@example.test', [$sd_en[0], $sd_en[2]]), array_filter($sd_says('en@example.test', $sd_cs)),
+        preg_match_all('/\S*[ěščřžýáíéúůťďňó]\S*/ui', implode(' ', $sd_mails['en@example.test'] ?? ['chybí']), $sd_words) ? $sd_words[0] : []], [[true, true], [], []]);
+    check('tlačítkem: odešel, ale příští se srovná s posledním z cronu', $sd_send(false), [true, '2/2', [], ['fs_nearly_full']]);
+    check('měsíční z cronu: svůj základ srovnání a routery nechá týdennímu', $sd_send(true, 'monthly'), [true, '2/2', ['digest_snapshot_monthly'], []]);
+    $GLOBALS['bk_test_refused'] = true;
+    check('nikdo ho nedostal: neodešel a nic neuloží', $sd_send(true), [false, '0/2', [], []]);
+    $GLOBALS['bk_test_refused'] = false;
+    $GLOBALS['bk_test_breaks'] = 'Weekly';
+    check('jeden e-mail skončí výjimkou: druhý odešel a souhrn se neposílá znovu', $sd_send(true), [true, '1/2', ['digest_snapshot_weekly'], ['fs_nearly_full']]);
+    unset($GLOBALS['bk_test_breaks']);
+    file_put_contents($sd_log, '');
+    $pdo->exec('SET @sd_fail = 1');
+    check('základ srovnání nejde uložit: e-maily odešly, takže odešel', $sd_send(true), [true, '2/2', [], ['fs_nearly_full']]);
+    check_true('a selhání je v logu', str_contains((string)file_get_contents($sd_log), 'The base of the next comparison was not stored'));
+} finally {
+    $pdo->rollBack();
+    $pdo->exec('SET @sd_fail = NULL');
+    $pdo->exec('DROP TRIGGER IF EXISTS sd_store_fail');
+    $GLOBALS['system_settings'] = $pin_settings;
+    putenv($pin_proxy === false ? 'https_proxy' : "https_proxy={$pin_proxy}");
+    ini_set('error_log', $sd_errors);
+    unlink($sd_log);
+    unset($GLOBALS['bk_test_sent'], $GLOBALS['bk_test_refused'], $GLOBALS['bk_test_breaks'], $GLOBALS['bk_test_now']);
+    bk_archived_monitor_ids($pdo, true);
+}
+
+// =======================================================================
 // First run: the installer (site W1-5).
 //
 // db.php used to copy config.sample.php over a missing config.php, so a fresh
@@ -16163,7 +17920,8 @@ try {
         $pdo->query("SELECT key_value FROM `{$in_db}`.settings WHERE key_name = 'schema_version'")->fetchColumn(), $schema_version_src);
     [$c, $cr] = api_get_auth($base, 'action=install_cron', $in_jar);
     check('cron řádek z __DIR__, každou minutu', [$c, $cr['script'] ?? null, $cr['schedule'] ?? null], [200, $root . '/cron.php', '* * * * *']);
-    check_true('crontab řádek = plán + příkaz pro cPanel', ($cr['crontabLine'] ?? '') === '* * * * * ' . ($cr['command'] ?? '-'));
+    check_true('crontab řádek = plán + příkaz', ($cr['crontabLine'] ?? '') === '* * * * * ' . ($cr['command'] ?? '-'));
+    check('adresa s klíčem se bez účtu nikomu neřekne', [array_key_exists('urlPath', (array)$cr), $cr['urlPath'] ?? null], [true, null]);
     [$c, $su] = api_post($base, 'action=setup', ['username' => 'installer', 'email' => 'installer@example.com', 'password' => 'Inst-' . bin2hex(random_bytes(6))], $in_jar, '');
     check('první účet po instalátoru', [$c, $su['id'] ?? null], [200, 1]);
 
@@ -16177,6 +17935,140 @@ try {
     check('příkaz z instalátoru doběhne', $in_cron_rc, 0);
     [, $ch] = api_get($base, 'action=collection_health');
     check_true('a první běh je vidět v collection_health', is_string($ch['lastRunAt'] ?? null) && ($ch['stale'] ?? null) === false);
+
+    // --- the same job as an address, called by somebody who does not wait --
+    // PHP ended such a run at its next line of output: nothing was checked and
+    // no finished run was stamped. The server here is its own, without output
+    // buffering, which only puts the end off by a few kilobytes.
+    check('správce dostane i adresu s klíčem', $cr['urlPath'] ?? null, '/cron.php?key=' . $in_key);
+    for ($in_i = 1; $in_i <= 5; $in_i++) {
+        $pdo->exec("INSERT INTO `{$in_db}`.monitors (id, name, type, target, agent_key) VALUES ({$in_i}, 'Úloha {$in_i}', 'heartbeat', '', 'zavesi-{$in_i}')");
+    }
+    $pdo->exec("DELETE FROM `{$in_db}`.settings WHERE key_name = 'last_cron_run'");
+    $in_free = stream_socket_server('tcp://127.0.0.1:0');
+    $in_cut_port = (int)substr((string)strrchr((string)stream_socket_get_name($in_free, false), ':'), 1);
+    fclose($in_free);
+    $in_cut = proc_open([PHP_BINARY, '-d', 'output_buffering=0', '-d', 'sendmail_path=cat >/dev/null', '-S', "127.0.0.1:{$in_cut_port}", '-t', $root],
+        [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $in_cut_pipes);
+    try {
+        $in_caller = false;
+        for ($in_i = 0; $in_i < 50 && !$in_caller; $in_i++) {
+            usleep(100000);
+            $in_caller = @fsockopen('127.0.0.1', $in_cut_port, $errno, $errstr, 0.5);
+        }
+        check_true('server pro volajícího, který nečeká, běží', $in_caller !== false);
+        if ($in_caller) {
+            fwrite($in_caller, 'GET ' . ($cr['urlPath'] ?? '/cron.php') . " HTTP/1.1\r\nHost: 127.0.0.1:{$in_cut_port}\r\nConnection: close\r\n\r\n");
+            fclose($in_caller);
+        }
+        $in_stamp = false;
+        for ($in_i = 0; $in_i < 60 && $in_stamp === false; $in_i++) {
+            usleep(250000);
+            $in_stamp = $pdo->query("SELECT key_value FROM `{$in_db}`.settings WHERE key_name = 'last_cron_run'")->fetchColumn();
+        }
+        check('cron přes adresu: volající zavěsí hned, běh přesto zkontroluje všechno a doběhne',
+            [(int)$pdo->query("SELECT COUNT(DISTINCT monitor_id) FROM `{$in_db}`.monitor_logs")->fetchColumn(), is_string($in_stamp)], [5, true]);
+    } finally {
+        proc_terminate($in_cut);
+        proc_close($in_cut);
+    }
+
+    // --- a run after two hours in which nobody could be heard ------------
+    // Everybody was heard just before them. The hosting stood, or its web was
+    // out of reach while cron went on: neither is an outage of the others.
+    $in_set = $pdo->prepare("REPLACE INTO `{$in_db}`.settings (key_name, key_value) VALUES (?, ?)");
+    foreach ([
+        'hosting monitoringu dvě hodiny stál' => [7200, 'ok', 60, ['up', 'unknown'], [[7200, 0]], 7230, null],
+        'web monitoringu nebyl dvě hodiny vidět' => [60, 'failed', 7260, ['up', 'unknown'], [[7230, 0]], 7230, null],
+        'monitoring běžel a slyšel, mlčí server i úloha' => [60, 'ok', 60, ['down', 'down'], [], 7230, null],
+        // Cron came ten minutes late while the web went on.
+        'opozdil se jen cron, úloha se dostala' => [600, 'ok', 60, ['down', 'up'], [], 300, null],
+        'opozdil se jen cron, regionální sonda se dostala' => [600, 'ok', 60, ['down', 'down'], [], 7230, 300],
+        'ta samá mezera a nikdo se nedostal' => [600, 'ok', 60, ['down', 'down'], [[600, 0]], 7230, null],
+    ] as $in_label => [$in_ran, $in_web, $in_web_ok, $in_expect, $in_stood, $in_job, $in_probe]) {
+        $in_now = time();
+        $pdo->exec("DELETE FROM `{$in_db}`.monitors");
+        $pdo->prepare("INSERT INTO `{$in_db}`.monitors (id, name, type, target, status, last_checked, last_details, agent_key) VALUES (1, 'Server', 'vps', '', 'up', FROM_UNIXTIME(?), ?, 'pauza-1')")
+            ->execute([$in_now - 7230, json_encode(['agent_last_seen' => $in_now - 7230])]);
+        $pdo->prepare("INSERT INTO `{$in_db}`.monitors (id, name, type, target, status, last_checked, last_heartbeat, heartbeat_interval, heartbeat_grace, agent_key) VALUES (2, 'Úloha', 'heartbeat', '', 'up', FROM_UNIXTIME(?), FROM_UNIXTIME(?), 300, 120, 'pauza-2')")
+            ->execute([$in_now - 60, $in_now - $in_job]);
+        if ($in_probe !== null) {
+            $pdo->prepare("INSERT INTO `{$in_db}`.monitor_logs (monitor_id, status, response_time, source, checked_at) VALUES (1, 'up', 20, 'probe', FROM_UNIXTIME(?))")
+                ->execute([$in_now - $in_probe]);
+        }
+        $in_set->execute(['collection_rhythm', json_encode(['at' => $in_now - $in_ran, 'step' => 60, 'standstills' => []])]);
+        $in_set->execute(['self_check_state', json_encode(['state' => $in_web, 'lastOkAt' => date('c', $in_now - $in_web_ok), 'failures' => 9, 'alerted' => true])]);
+        $in_cron_out = [];
+        exec((string)($cr['command'] ?? 'false'), $in_cron_out, $in_cron_rc);
+        $in_noted = json_decode((string)$pdo->query("SELECT key_value FROM `{$in_db}`.settings WHERE key_name = 'collection_rhythm'")->fetchColumn(), true)['standstills'] ?? null;
+        check("cron, {$in_label}: server, úloha, zapsaná pauza", [
+            $pdo->query("SELECT status FROM `{$in_db}`.monitors ORDER BY id")->fetchAll(PDO::FETCH_COLUMN),
+            // Whole minutes: the run itself takes a moment.
+            array_map(fn (array $s): array => array_map(fn (int $at): int => intdiv($in_now - $at + 30, 60) * 60, $s), $in_noted ?? []),
+        ], [$in_expect, array_map(fn (array $s): array => array_map(fn (int $at): int => intdiv($at + 30, 60) * 60, $s), $in_stood)]);
+    }
+
+    $pdo->exec("DELETE FROM `{$in_db}`.monitors");
+    foreach (['před minutou' => 60, 'před hodinou' => 3600, 'nikdy' => null] as $in_label => $in_ago) {
+        $pdo->prepare("INSERT INTO `{$in_db}`.monitors (name, type, target, last_checked, agent_key) VALUES (?, 'heartbeat', '', FROM_UNIXTIME(?), ?)")
+            ->execute([$in_label, $in_ago === null ? null : time() - $in_ago, "pořadí-{$in_label}"]);
+    }
+    exec((string)($cr['command'] ?? 'false'), $in_cron_out, $in_cron_rc);
+    check('cron začíná tím, co nejdéle nikdo nezkontroloval, takže ukončený běh nevynechává pořád tytéž',
+        $pdo->query("SELECT m.name FROM `{$in_db}`.monitor_logs l JOIN `{$in_db}`.monitors m ON m.id = l.monitor_id ORDER BY l.id")->fetchAll(PDO::FETCH_COLUMN), ['nikdy', 'před hodinou', 'před minutou']);
+
+    // --- a run after two weeks without one ------------------------------
+    // The agent reported all that time. Its readings go after a month, and the
+    // long history would never have got these days. A table that an upgrade
+    // could not make does not stop the clean-up behind it either.
+    $in_day = date('Y-m-d', strtotime('-10 day'));
+    $pdo->exec("INSERT INTO `{$in_db}`.monitors (id, name, type, target, status, created_at) VALUES (77, 'Server v pauze', 'vps', '', 'up', NOW() - INTERVAL 20 DAY)");
+    $pdo->exec("INSERT INTO `{$in_db}`.monitor_logs (monitor_id, status, source, checked_at) VALUES (77, 'up', 'agent', '{$in_day} 12:00:00'), (77, 'up', 'agent', '{$in_day} 12:05:00')");
+    $pdo->exec("INSERT INTO `{$in_db}`.vps_metrics (monitor_id, cpu_usage, checked_at) VALUES (77, 40, '{$in_day} 12:00:00'), (77, 60, '{$in_day} 12:05:00')");
+    $pdo->exec("INSERT INTO `{$in_db}`.notification_log (status, channel, created_at) VALUES ('down', 'email', NOW() - INTERVAL 200 DAY)");
+    foreach (['uptime_daily_backfilled', 'metrics_daily_backfilled', 'counter_days_backfilled', 'uptime_daily_time_backfilled'] as $in_flag) {
+        $in_set->execute([$in_flag, '1']);
+    }
+    foreach (['last_cron_run', 'last_metrics_rollup', 'last_uptime_time_rollup'] as $in_stamp) {
+        $in_set->execute([$in_stamp, date('Y-m-d H:i:s', strtotime('-14 day'))]);
+    }
+    $pdo->exec("RENAME TABLE `{$in_db}`.hosting_starts TO `{$in_db}`.hosting_starts_away");
+    try {
+        exec((string)($cr['command'] ?? 'false'), $in_cron_out, $in_cron_rc);
+    } finally {
+        $pdo->exec("RENAME TABLE `{$in_db}`.hosting_starts_away TO `{$in_db}`.hosting_starts");
+    }
+    check('dny, kdy cron stál, se dopočítají, dokud jsou měření', [
+        array_map('intval', $pdo->query("SELECT checks_up, secs_up > 0 FROM `{$in_db}`.uptime_daily WHERE monitor_id = 77 AND day = '{$in_day}'")->fetch(PDO::FETCH_NUM) ?: []),
+        (float)$pdo->query("SELECT avg_val FROM `{$in_db}`.metrics_daily WHERE monitor_id = 77 AND day = '{$in_day}' AND metric_key = 'cpu'")->fetchColumn(),
+    ], [[2, 1], 50.0]);
+    check('chybějící tabulka zastaví jen svou část úklidu', (int)$pdo->query("SELECT COUNT(*) FROM `{$in_db}`.notification_log WHERE created_at < NOW() - INTERVAL 199 DAY")->fetchColumn(), 0);
+    $pdo->exec("DELETE FROM `{$in_db}`.monitors WHERE id = 77");
+
+    // --- what a run says over HTTP: nothing about the monitors ----------
+    // Its lines name them with their addresses, and without a key they went to
+    // whoever asked.
+    $in_web_run = function (string $path) use ($base, $pdo, $in_db): array {
+        $pdo->exec("DELETE FROM `{$in_db}`.settings WHERE key_name = 'last_cron_run'");
+        [$c, , $b] = bk_raw_request($base . $path);
+        return [$c, $b];
+    };
+    check('cron přes adresu s klíčem řekne jen, jak běh skončil', $in_web_run((string)$cr['urlPath']), [200, "Kontrola dokončena.\n"]);
+    $in_bare = fsockopen((string)parse_url($base, PHP_URL_HOST), (int)parse_url($base, PHP_URL_PORT));
+    if ($in_bare !== false) {
+        fwrite($in_bare, "GET /cron.php HTTP/1.0\r\n\r\n");
+        check('požadavek beze jména serveru není příkazová řádka', str_contains((string)fgets($in_bare), '403'), true);
+        fclose($in_bare);
+    }
+    $in_set->execute(['cron_key', '']);
+    $pdo->exec("RENAME TABLE `{$in_db}`.monitor_logs TO `{$in_db}`.monitor_logs_away");
+    try {
+        check('když se nepodaří zkontrolovat nic, řekne to i stavem odpovědi', $in_web_run('/cron.php'), [500, "CHYBA: žádný monitor se nepodařilo zkontrolovat.\n"]);
+    } finally {
+        $pdo->exec("RENAME TABLE `{$in_db}`.monitor_logs_away TO `{$in_db}`.monitor_logs");
+    }
+    check('bez klíče je odpověď stejná', $in_web_run('/cron.php'), [200, "Kontrola dokončena.\n"]);
+    $in_set->execute(['cron_key', $in_key]);
 
     // --- the lock: a finished install refuses every step ----------------
     $in_before = md5_file($config_path);

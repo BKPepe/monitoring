@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
+import * as echarts from 'echarts';
 import type { ChartData } from '@/api/types';
 
 /**
@@ -131,6 +132,67 @@ describe('MetricChart option', () => {
     expect(summary).toContain('minimum 10 %');
     expect(summary).toContain('průměr 20 %');
     expect(summary).toContain('B: žádná data');
+  });
+});
+
+describe('two links in one stack', () => {
+  /** What ECharts makes of it: the top of the backup's band at each time, and where the band stands. */
+  function backupBand(wan: (number | null)[], lte: (number | null)[]) {
+    // As the server sends them: a report without a value of one link leaves it out.
+    const points = (values: (number | null)[]) =>
+      values.flatMap((v, i) => (v === null ? [] : [{ t: NOW - (values.length - i) * MIN, v }]));
+    const { option } = draw(
+      chart([], {
+        yMax: null,
+        stacked: true,
+        series: [
+          { key: 'net', label: 'WAN', unit: 'B', tone: 'cpu', points: points(wan) },
+          { key: 'net_lte', label: 'LTE', unit: 'B', tone: 'memory', points: points(lte) },
+        ],
+      })
+    );
+    const real = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 600, height: 200 }) as any;
+    real.setOption({ ...option, animation: false });
+    const band = real.getModel().getSeriesByIndex(1).getData();
+    const dims = ['stackResultDimension', 'stackedOverDimension'].map((d) => band.getCalculationInfo(d));
+    const byTime = new Map<number, (number | null)[]>();
+    for (let i = 0; i < band.count(); i++) {
+      byTime.set(
+        band.get(band.mapDimension('x'), i),
+        dims.map((d) => (Number.isNaN(band.get(d, i)) ? null : band.get(d, i)))
+      );
+    }
+    real.dispose();
+    return wan.map((_, i) => byTime.get(NOW - (wan.length - i) * MIN));
+  }
+
+  // ECharts adds the n-th point to the n-th point. Without the modem for three
+  // reports a download of the main line was drawn on the backup's band later.
+  it('the backup stands on what the main line carried at the same moment', () => {
+    const wan = [40, 40, 40, 40, 40, 900, 900, 40, 40, 40];
+    const lte = [1, null, null, null, 1, 1, 1, 1, 1, 1];
+    expect(backupBand(wan, lte)).toEqual([
+      [41, 40],
+      [null, null],
+      [null, null],
+      [null, null],
+      [41, 40],
+      [901, 900],
+      [901, 900],
+      [41, 40],
+      [41, 40],
+      [41, 40],
+    ]);
+  });
+
+  it('what the backup carried stays in sight while the main line has no value', () => {
+    expect(backupBand([40, null, null, null, 40], [1, 300, 310, 320, 1])).toEqual([
+      [41, 40],
+      [300, null],
+      [310, null],
+      [320, null],
+      [41, 40],
+    ]);
   });
 });
 

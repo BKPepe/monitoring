@@ -171,10 +171,16 @@ export function agentInstallSteps(platform: AgentPlatform, target: AgentInstallT
           // The `|| true` keeps the new line when there is no crontab yet and
           // the steps run under `set -e`: the subshell would stop at the failing
           // `crontab -l` / `grep -v` and install an EMPTY crontab without a word.
+          //
+          // On a fresh OpenWrt cron does not run: its service ends at once while
+          // /etc/crontabs is empty, and writing the crontab starts nothing. The
+          // agent reported once, by hand, and then not until the router was
+          // restarted. `start` leaves a running cron alone, also on a Turris.
           // The website's download page uses the same command.
           command:
             'mkdir -p "${HOME:-/root}/.cache/crontab" && ' +
-            "( crontab -l 2>/dev/null | grep -v agent_openwrt.sh || true; echo '* * * * * /usr/bin/agent_openwrt.sh >/dev/null 2>&1' ) | crontab -",
+            "( crontab -l 2>/dev/null | grep -v agent_openwrt.sh || true; echo '* * * * * /usr/bin/agent_openwrt.sh >/dev/null 2>&1' ) | crontab -\n" +
+            'if [ -x /etc/init.d/cron ]; then /etc/init.d/cron enable && /etc/init.d/cron start; fi',
         },
         {
           id: 'schedule_check',
@@ -185,7 +191,9 @@ export function agentInstallSteps(platform: AgentPlatform, target: AgentInstallT
         {
           id: 'wifi6e',
           title: say('agent_install.wifi6e'),
-          command: 'opkg update && opkg install hostapd-utils',
+          // OpenWrt 25.12 and newer has apk in place of opkg.
+          command:
+            'if command -v apk >/dev/null; then apk update && apk add hostapd-utils; else opkg update && opkg install hostapd-utils; fi',
           note: say('agent_install.wifi6e_note'),
         },
       ];
@@ -203,7 +211,10 @@ export function agentInstallSteps(platform: AgentPlatform, target: AgentInstallT
         {
           id: 'config',
           title: config,
-          command: `cat > /opt/bk-agent/agent.cfg <<'EOF'\n${cfg}\nEOF`,
+          // The key signs every report of this server, and a new file is
+          // readable for every account on it. `install` makes an empty one that
+          // only its owner reads, also over a readable one from an older guide.
+          command: `install -m 600 /dev/null /opt/bk-agent/agent.cfg && cat > /opt/bk-agent/agent.cfg <<'EOF'\n${cfg}\nEOF`,
           note: nextToScript,
         },
         { id: 'test', title: test, command: `${run} --verbose` },
@@ -257,7 +268,8 @@ export function agentInstallSteps(platform: AgentPlatform, target: AgentInstallT
         {
           id: 'config',
           title: say('agent_install.docker_env'),
-          command: `sed -i 's|STATUS_API_URL: .*|STATUS_API_URL: "${target.apiUrl}"|; s|STATUS_AGENT_KEY: .*|STATUS_AGENT_KEY: "${target.agentKey}"|' docker-compose.agent.yml`,
+          // Only its owner reads the file with the key, see agent.cfg above.
+          command: `chmod 600 docker-compose.agent.yml && sed -i 's|STATUS_API_URL: .*|STATUS_API_URL: "${target.apiUrl}"|; s|STATUS_AGENT_KEY: .*|STATUS_AGENT_KEY: "${target.agentKey}"|' docker-compose.agent.yml`,
         },
         {
           id: 'run',

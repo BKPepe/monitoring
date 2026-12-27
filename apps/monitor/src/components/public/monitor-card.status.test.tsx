@@ -78,7 +78,7 @@ describe('Veřejný řádek: stav mluví sdíleným slovníkem (PUB-11)', () => 
 
   it('první data čekají: šedá přerušovaná tečka, žádná žlutá', () => {
     renderCard({ status: 'unknown', lastCheck: null, statusKey: 'unknown_new' });
-    const waiting = rowState('Čeká na první data');
+    const waiting = rowState('Čeká na data');
     expect(waiting.dot.className).toContain('border-dashed');
     expect(waiting.word.getAttribute('data-tone')).toBe('neutral');
     expect(waiting.word.className).not.toContain('text-warning');
@@ -92,7 +92,7 @@ describe('Veřejný řádek: stav mluví sdíleným slovníkem (PUB-11)', () => 
 
     // No statusKey (older server) and never checked: waiting, not silent.
     renderCard({ status: 'unknown', lastCheck: null });
-    expect(rowState('Čeká na první data').word).toBeTruthy();
+    expect(rowState('Čeká na data').word).toBeTruthy();
   });
 
   it('jak dlouho to trvá, říká jen u toho, co není v pořádku', () => {

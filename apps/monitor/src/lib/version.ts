@@ -1,3 +1,5 @@
+const REPO = 'https://github.com/BKPepe/monitoring';
+
 /**
  * The GitHub link for a build version string ("0.1.0 (abc1234)").
  *
@@ -7,5 +9,13 @@
  */
 export function versionCommitUrl(version: string): string {
   const hash = version.match(/\(([0-9a-f]{7,40})\)/)?.[1];
-  return hash ? `https://github.com/BKPepe/monitoring/commit/${hash}` : 'https://github.com/BKPepe/monitoring';
+  return hash ? `${REPO}/commit/${hash}` : REPO;
+}
+
+/** What a release brought, and its package. The server lets only a plain version through as a tag. */
+export function releaseUrls(tag: string): { notes: string; zip: string } {
+  return {
+    notes: `${REPO}/releases/tag/${tag}`,
+    zip: `${REPO}/releases/download/${tag}/bloodkings-monitoring.zip`,
+  };
 }

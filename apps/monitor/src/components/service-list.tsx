@@ -13,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useLanguage } from '@/context/language-context';
 import type { DayUptime } from '@/data/model';
 import { formatDuration } from '@/lib/metric-format';
+import { atServerText } from '@/lib/monitor-server';
 import { monitorTypeLabel } from '@/lib/monitor-type';
 import {
   EVERY_SERVICE,
@@ -206,10 +207,14 @@ export function ServiceList({
 
 type Translate = ReturnType<typeof useLanguage>['t'];
 
-/** "TeamSpeak server · Donald": the kind of the service and, when it says more, its device. */
-function serviceKind({ monitor }: ServiceRow, t: Translate): string {
-  const device = monitor.assetName && monitor.assetName !== monitor.name ? ` · ${monitor.assetName}` : '';
-  return monitorTypeLabel(monitor.type, t) + device;
+/**
+ * The kind of the service, with its device when that says more. The server it
+ * runs on goes before the kind, for a narrow column cuts the end.
+ */
+function serviceKind({ monitor: { type, name, assetName, server } }: ServiceRow, t: Translate): string {
+  const kind = monitorTypeLabel(type, t);
+  if (server) return `${atServerText(server, t)} · ${kind}`;
+  return assetName && assetName !== name ? `${kind} · ${assetName}` : kind;
 }
 
 /**
@@ -406,6 +411,9 @@ function ServiceCard({ row, history }: { row: ServiceRow; history: ServiceHistor
         <div className="min-w-0 flex-1">
           {/* The name wraps: cut off, it would not say which service this is. */}
           <p className="text-sm leading-tight font-semibold break-words">{monitor.name}</p>
+          {monitor.server && (
+            <p className="text-muted-foreground mt-0.5 text-xs break-words">{atServerText(monitor.server, t)}</p>
+          )}
           <ServiceState row={row} className="mt-1.5" />
         </div>
         <ChevronRight aria-hidden="true" className="text-muted-foreground mt-0.5 size-4 shrink-0" />

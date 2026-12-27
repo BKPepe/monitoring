@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { AskDialog } from '@/components/ask-dialog';
 import { InfrastructurePage } from './infrastructure';
 
 /**
@@ -39,6 +40,8 @@ function heartbeat(extra: Record<string, unknown>) {
     agentLastSeen: null,
     hostname: null,
     os: null,
+    timeout: 5,
+    allowedActions: [],
     ...extra,
   };
 }
@@ -80,6 +83,7 @@ function renderPage() {
       <TooltipProvider>
         <MemoryRouter>
           <InfrastructurePage />
+          <AskDialog />
         </MemoryRouter>
       </TooltipProvider>
     </LanguageProvider>
@@ -199,5 +203,19 @@ describe('Heartbeat: úprava monitoru zachová uložený interval a toleranci', 
     fireEvent.click(screen.getByRole('button', { name: 'Uložit monitor a nastavení' }));
     await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
     expect(saves[0].heartbeat_grace).toBeNull();
+  });
+
+  it('když server nastavení neposlal, formulář se neotevře, řekne proč a seznam se načte znovu', async () => {
+    // Name, type and target came, the daily interval did not: the form would
+    // have held 60/5 and a save would have written it over the job's 1440.
+    stubApi(heartbeat({ timeout: undefined, allowedActions: undefined }));
+    renderPage();
+    expect(await screen.findByText(/^Server teď neposlal nastavení/, {}, { timeout: 3000 })).toBeTruthy();
+    expect(screen.queryByText('Úprava monitoru #6')).toBeNull();
+    const lists = vi
+      .mocked(fetch)
+      .mock.calls.map(([input]) => String(input))
+      .filter((url) => url.includes('action=monitors') && !url.includes('archived'));
+    expect(lists).toHaveLength(2);
   });
 });

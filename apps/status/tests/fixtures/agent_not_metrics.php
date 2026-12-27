@@ -17,6 +17,8 @@ return [
     'agent_key', 'nonce', 'signature', 'timestamp', 'action', 'action_id',
     'agent_type', 'monitor_id', 'version', 'latest_version', 'auto_update',
     'update_available', 'update_url', 'update_sha256', 'heavy_op_interval_hours',
+    // Why the last try of a newer agent failed (bk_agent_update_failed).
+    'update_failed', 'why', 'need_kb', 'free_kb',
     // The one-time registration token (--register, agent 0.1.10 sends the body
     // from a file, so the lint now sees the key) - a secret, never a series.
     'token',

@@ -141,6 +141,68 @@ describe('router overview', () => {
     expect(screen.getByText('Teplota')).toBeTruthy();
   });
 
+  /**
+   * A router silent for hours: the server blanks its CPU, RAM and disk and
+   * sends the rest of the last report as it was.
+   */
+  const silent = (over: Record<string, unknown> = {}) => ({
+    ...monitor,
+    status: 'down',
+    cpu: null,
+    ram: null,
+    hdd: null,
+    agentLastSeen: Math.floor(Date.now() / 1000) - 3 * 3600,
+    agentSilent: true,
+    reportOld: true,
+    details: {
+      ...details,
+      uptime: 40 * 86400,
+      wan_up: true,
+      wan_internet: true,
+      wan_uptime: 40 * 86400,
+      wifi_clients_count: 7,
+      wifi_radios: [{ radio: 'radio0', band: '5GHz', channel: 36, clients: 7 }],
+      missing_processes: ['kresd'],
+      ...over,
+    },
+  });
+  const tile = (label: string) =>
+    screen
+      .getAllByText(label)
+      .map((el) => el.closest('[data-slot="stat-block"]')?.textContent ?? '')
+      .find((text) => text !== '');
+
+  it('hodnoty z hlášení ztichlého routeru neukazuje jako současné', async () => {
+    served = silent() as unknown as typeof monitor;
+    renderDetail();
+    expect(await screen.findByText(/Poslední hlášení, není to živý stav/)).toBeTruthy();
+    expect(screen.queryByText('68 °C')).toBeNull();
+    expect(tile('Teplota')).toContain('—');
+    expect(tile('Uptime zařízení')).toContain('—');
+    expect(screen.queryByText(/Neběží hlídané procesy/)).toBeNull();
+    expect(screen.queryByText('40 d')).toBeNull();
+    // The state of the line is the last known one, without the green.
+    expect(screen.getByText('Naposledy: Online')).toBeTruthy();
+    // The line, the radios and the clients say where their figures are from.
+    expect(screen.getAllByText('Z posledního hlášení, není to živý stav').length).toBe(3);
+  });
+
+  it('dokud hlásí, je vidět všechno a žádná poznámka', async () => {
+    served = {
+      ...silent(),
+      status: 'up',
+      agentLastSeen: Math.floor(Date.now() / 1000) - 30,
+      agentSilent: false,
+      reportOld: false,
+    } as unknown as typeof monitor;
+    renderDetail();
+    expect(await screen.findByText('68 °C')).toBeTruthy();
+    expect(screen.getByText(/Neběží hlídané procesy/)).toBeTruthy();
+    expect(tile('Uptime zařízení')).not.toContain('—');
+    expect(screen.queryByText(/Naposledy:/)).toBeNull();
+    expect(screen.queryByText(/není to živý stav/)).toBeNull();
+  });
+
   it('says which core was busy while the average looked calm', async () => {
     renderDetail();
     expect(await screen.findByText('nejvytíženější jádro 1: 97 %')).toBeTruthy();

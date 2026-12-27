@@ -61,8 +61,8 @@ export function groupByDevice(data: FindingsResponse | null): DeviceGroup[] {
   return groups;
 }
 
-/** "Ostatní zařízení bez nálezů (N)": devices looked at that had nothing to report. */
+/** "Ostatní zařízení bez nálezů (N)": devices looked at that had nothing to report. With cron stopped nobody looks. */
 export function devicesWithoutFindings(data: FindingsResponse | null): number {
-  if (!data || typeof data.monitorsChecked !== 'number') return 0;
+  if (!data || data.collectionFresh === false || typeof data.monitorsChecked !== 'number') return 0;
   return Math.max(0, data.monitorsChecked - (Array.isArray(data.devices) ? data.devices.length : 0));
 }

@@ -1,4 +1,3 @@
-import { usePublicStatus } from '@/api/use-asset-charts';
 import { ErrorState } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
 
@@ -8,13 +7,12 @@ import { useLanguage } from '@/context/language-context';
  * computed from timestamps; the verdict strip that once stood here repeated
  * the KPI row and claimed liveness from a fixed string.
  *
- * It used to wait for a separate 12 s probe of the same public_status and
- * kept one failed probe for the page's life as "API not responding", while
- * the data on the page was live (R183).
+ * The error is the one of the page's own request, asked every minute. A
+ * request of the banner's own was asked once, and its failure stood above
+ * live figures for as long as the page was open (R183).
  */
-export function DataSourceBanner() {
+export function DataSourceBanner({ error, reload }: { error: Error | null; reload: () => void }) {
   const { t } = useLanguage();
-  const { error, reload } = usePublicStatus();
   if (!error) return null;
   return (
     <ErrorState

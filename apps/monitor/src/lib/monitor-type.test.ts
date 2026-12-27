@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  hasAgent,
   isProbeMonitor,
   isPublicByDefault,
   isTeamSpeakMonitor,
@@ -18,6 +19,17 @@ describe('normalizeMonitorType', () => {
     expect(normalizeMonitorType('AGENT_SERVICE')).toBe('agent_service');
     expect(normalizeMonitorType('  OpenWrt ')).toBe('openwrt');
     expect(normalizeMonitorType(null)).toBe('');
+  });
+});
+
+describe('hasAgent', () => {
+  it('is a server, a router, and any monitor an agent has reported into', () => {
+    // On the owner's voice server the agent reports into the TeamSpeak monitor.
+    expect(hasAgent({ type: 'VPS', agentLastSeen: null })).toBe(true);
+    expect(hasAgent({ type: 'openwrt' })).toBe(true);
+    expect(hasAgent({ type: 'teamspeak', agentLastSeen: 1_790_000_000 })).toBe(true);
+    expect(hasAgent({ type: 'teamspeak', agentLastSeen: null })).toBe(false);
+    expect(hasAgent({ type: 'agent_service' })).toBe(false);
   });
 });
 

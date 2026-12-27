@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
+import { Header } from '@/components/layout/header';
+import { ShellProvider, useShellChrome } from '@/components/layout/shell-context';
 import { WebsitesPage } from './websites';
 
 /**
@@ -104,7 +106,7 @@ describe('Weby: HTTP kód a stav bez výmyslů (W2-10)', () => {
     expect(within(forum).getByText('Výpadek')).toBeTruthy();
     expect(within(forum).getByText('503').className).toContain('text-down');
 
-    expect(within(card('Novy')).getByText('Čeká na první data')).toBeTruthy();
+    expect(within(card('Novy')).getByText('Čeká na data')).toBeTruthy();
     expect(document.body.textContent).not.toContain('OFFLINE');
   });
 
@@ -136,6 +138,19 @@ describe('Weby: HTTP kód a stav bez výmyslů (W2-10)', () => {
     expect(screen.getByText('Certifikáty, které neprošly ověřením').parentElement?.textContent).toContain('1/3');
   });
 
+  it('poslední den certifikát ještě platí, vypršelý je až ten po něm', async () => {
+    stubApi(
+      json({ slaGoal: 99.9, sslAlertDays: 14, monitors: {} }),
+      [-1, 0, 1].map((days, i) => web(i + 1, `Web${days + 2}`, 'up', { details: { ssl_days_remaining: days } }))
+    );
+    renderPage();
+    await screen.findByRole('heading', { name: 'Web1' }, { timeout: 3000 });
+    const says = (name: string, words: string) => within(card(name)).getByText(words).className;
+    expect(says('Web1', 'Vypršel!')).toContain('text-down');
+    expect(says('Web2', 'Vyprší do 24 hodin')).toContain('text-warning');
+    expect(card('Web3').textContent).toContain('Platný — vyprší za 1 den');
+  });
+
   it('když selže sám seznam webů, dlaždice ukážou pomlčky, ne vymyšlené nuly (V-06)', async () => {
     vi.stubGlobal(
       'fetch',
@@ -164,5 +179,100 @@ describe('Weby: HTTP kód a stav bez výmyslů (W2-10)', () => {
     expect(
       await screen.findByText(/SLA a HTTP kódy se nepodařilo načíst \(Databáze neodpovídá\)/, {}, { timeout: 3000 })
     ).toBeTruthy();
+  });
+});
+
+/**
+ * The code came with a request asked once: a repaired website stood beside a
+ * red 500, and one that fell beside a green 200, whatever was pressed.
+ */
+describe('Weby: stav a kód se čtou spolu', () => {
+  let state: string;
+  let code: number;
+  let overviewOk: boolean;
+  /** The list waits for this one. */
+  let held: Promise<unknown>;
+  const asked = (action: string) =>
+    vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(`action=${action}`)).length;
+
+  function Shell() {
+    const { onRefresh } = useShellChrome();
+    return (
+      <>
+        <Header onRefresh={onRefresh} />
+        <WebsitesPage />
+      </>
+    );
+  }
+
+  const open = async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('action=monitors')) return held.then(() => json({ monitors: [web(1, 'Eshop', state)] }));
+        if (url.includes('action=websites_overview'))
+          return Promise.resolve(
+            overviewOk
+              ? json({
+                  slaGoal: 99.9,
+                  monitors: { 1: { sla7: 98.7, sla30: 99.1, sla365: null, httpStatusCode: code } },
+                })
+              : json({ error: 'Databáze neodpovídá' }, 500)
+          );
+        return Promise.resolve(json({}));
+      })
+    );
+    render(
+      <LanguageProvider>
+        <MemoryRouter>
+          <ShellProvider>
+            <Shell />
+          </ShellProvider>
+        </MemoryRouter>
+      </LanguageProvider>
+    );
+    await waitFor(() => expect(card('Eshop').textContent).toContain(String(code)));
+  };
+
+  beforeEach(() => {
+    state = 'up';
+    code = 200;
+    overviewOk = true;
+    held = Promise.resolve();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('každou minutu samy, a seznam přitom neproblikne', async () => {
+    await open();
+    [state, code] = ['down', 500];
+    let arrive: (v: unknown) => void = () => {};
+    held = new Promise((resolve) => (arrive = resolve));
+    await act(() => vi.advanceTimersByTimeAsync(60_000).then(() => {}));
+    expect(screen.queryByText('Načítám seznam webů...')).toBeNull();
+    expect(card('Eshop')).toBeTruthy();
+    await act(async () => arrive(null));
+    expect(await within(card('Eshop')).findByText('Výpadek')).toBeTruthy();
+    expect(card('Eshop').textContent).toContain('500');
+    expect(card('Eshop').textContent).not.toContain('200');
+  });
+
+  it('i tlačítkem v hlavičce, a po selhání nestojí starý kód vedle nového stavu', async () => {
+    await open();
+    overviewOk = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Obnovit data' }));
+    expect(await screen.findByText(/SLA a HTTP kódy se nepodařilo načíst/)).toBeTruthy();
+    expect(card('Eshop').textContent).not.toMatch(/200|98[,.]7/);
+    overviewOk = true;
+    code = 204;
+    fireEvent.click(screen.getByRole('button', { name: 'Obnovit data' }));
+    await waitFor(() => expect(card('Eshop').textContent).toContain('204'));
+    expect(screen.queryByText(/SLA a HTTP kódy se nepodařilo načíst/)).toBeNull();
+    expect([asked('monitors'), asked('websites_overview'), asked('domains')]).toEqual([3, 3, 3]);
   });
 });

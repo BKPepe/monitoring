@@ -61,20 +61,20 @@ describe('RouterRecommendations', () => {
     renderCard();
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Doporučení se nepodařilo načíst.');
-    expect(screen.queryByText(/Žádné doporučení/)).toBeNull();
+    expect(screen.queryByText(/není co doporučit/)).toBeNull();
   });
 
   it('a 200 that is not the documented shape is an error too, not an empty list', async () => {
     stubApi(() => ({}));
     renderCard();
     expect((await screen.findByRole('alert')).textContent).toContain('Doporučení se nepodařilo načíst.');
-    expect(screen.queryByText(/Žádné doporučení/)).toBeNull();
+    expect(screen.queryByText(/není co doporučit/)).toBeNull();
   });
 
   it('says "no recommendations" only for an applicable router with an empty list', async () => {
     stubApi(() => ({ ...base, items: [], muted: [] }));
     renderCard();
-    expect(await screen.findByText(/Žádné doporučení – vše, co se měří, je v pořádku/)).toBeTruthy();
+    expect(await screen.findByText('Teď není co doporučit.')).toBeTruthy();
   });
 
   it('draws the row: severity, title, what was found, what to do and since when', async () => {
@@ -198,7 +198,7 @@ describe('RouterRecommendations', () => {
     stubApi(() => ({ ...base, applicable: false, reason: 'agent_old', window: null, items: [], muted: [] }));
     renderCard({ version: '0.1.6' });
     expect(await screen.findByText(/agent 0\.1\.7 a novější \(router hlásí 0\.1\.6\)/)).toBeTruthy();
-    expect(screen.queryByText(/Žádné doporučení/)).toBeNull();
+    expect(screen.queryByText(/není co doporučit/)).toBeNull();
     cleanup();
 
     stubApi(() => ({ ...base, applicable: false, reason: 'silent', window: null, items: [], muted: [] }));

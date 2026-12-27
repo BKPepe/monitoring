@@ -36,13 +36,22 @@ export function CorrelationPanel({
   showingAll?: boolean;
 }) {
   const { t } = useLanguage();
+  // The page of a year is compared over the last 30 days: older values are
+  // kept as daily averages only.
+  const days = data.cappedDays ?? null;
 
   if (data.correlations.length === 0) {
     return (
       <p className="text-muted-foreground text-xs">
-        {data.samples === 0
-          ? t('corr.no_samples', 'Za zvolené období nejsou od agenta žádná měření, ze kterých by šlo počítat.')
-          : t('corr.no_others', 'Toto zařízení nehlásí žádnou další metriku, se kterou by šlo porovnávat.')}
+        {data.samples > 0
+          ? t('corr.no_others', 'Toto zařízení nehlásí žádnou další metriku, se kterou by šlo porovnávat.')
+          : days !== null
+            ? t(
+                'corr.no_samples_days',
+                { days },
+                `Za posledních ${days} dní tu nejsou žádná měření, ze kterých by šlo počítat. Starší se ukládají jen jako denní průměry.`
+              )
+            : t('corr.no_samples', 'Za zvolené období nejsou od agenta žádná měření, ze kterých by šlo počítat.')}
       </p>
     );
   }
@@ -100,7 +109,7 @@ export function CorrelationPanel({
               {c.reason && (
                 <p className="text-muted-foreground -mt-0.5 px-2 pb-1 text-3xs">
                   {c.reason === 'constant'
-                    ? t('corr.reason_constant', 'hodnota se za celé období nezměnila, vztah nelze spočítat')
+                    ? t('corr.reason_constant', 'hodnota se za tu dobu nezměnila, vztah nelze spočítat')
                     : t(
                         'corr.reason_few',
                         { pairs: c.pairs },
@@ -114,10 +123,20 @@ export function CorrelationPanel({
       </ul>
 
       <p className="text-muted-foreground text-2xs leading-relaxed">
+        {days !== null
+          ? t(
+              'corr.from_days',
+              { samples: data.samples, days },
+              `Spočítáno z ${data.samples} měření, která agent poslal za posledních ${days} dní. Starší se ukládají jen jako denní průměry, a ty se porovnat nedají.`
+            )
+          : t(
+              'corr.from_period',
+              { samples: data.samples },
+              `Spočítáno z ${data.samples} měření, která agent poslal za zvolené období.`
+            )}{' '}
         {t(
           'corr.note',
-          { samples: data.samples },
-          `Spočítáno z ${data.samples} měření, která agent poslal za zvolené období. Číslo je míra souběhu od -1 do +1: kladné znamená, že metriky rostly společně, záporné, že šly proti sobě. Souběh ale neříká nic o příčině - obojí může mít společného původce, nebo jít o náhodu.`
+          'Číslo je míra souběhu od -1 do +1: kladné znamená, že metriky rostly společně, záporné, že šly proti sobě. Souběh ale neříká nic o příčině - obojí může mít společného původce, nebo jít o náhodu.'
         )}
       </p>
       {data.total > data.correlations.length && (

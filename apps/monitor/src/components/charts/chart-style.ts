@@ -178,7 +178,11 @@ export interface LineInput {
   dashed?: boolean;
   /** A past window draws dotted and dimmed: measured, but not of this window. */
   past?: boolean;
-  /** Stack id; stacked series always add the value beneath (dBm floors are negative). */
+  /**
+   * Stack id, for shares of one total. Their points come from onOneTimeline(),
+   * which has marked the holes already: a point added to one of them would
+   * move the rest of it onto values from another time.
+   */
   stack?: string;
   /** Mark the newest point - only when the caller verified it is fresh. */
   endDot?: boolean;
@@ -202,7 +206,7 @@ export interface LineInput {
  * range of the two samples it joins.
  */
 export function lineSeries(theme: ChartTheme, s: LineInput) {
-  const points = insertGaps(s.points);
+  const points = s.stack ? s.points : insertGaps(s.points);
   const dense = points.length > DENSE;
   const glow = dense || s.past ? 0 : theme.glow;
   const last = s.endDot ? summarizeSeries(points).last : null;
@@ -222,7 +226,9 @@ export function lineSeries(theme: ChartTheme, s: LineInput) {
     // LTTB keeps the extremes; 'average' would smooth away exactly the spike
     // the operator opened the chart for.
     sampling: 'lttb' as const,
-    ...(s.stack ? { stack: s.stack, stackStrategy: 'all' as const } : {}),
+    // Not stackStrategy 'all': over a missing value it draws nothing, so the
+    // backup's traffic vanished exactly while the main line was away.
+    ...(s.stack ? { stack: s.stack } : {}),
     lineStyle: {
       width: 2,
       color: s.color,

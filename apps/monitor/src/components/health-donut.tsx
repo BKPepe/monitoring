@@ -33,7 +33,7 @@ export interface HealthSegment {
 }
 
 // Colours from lib/status, the map the badges, the table and the server
-// share: waiting for the first data is a dashed neutral slice and never
+// share: waiting for data is a dashed neutral slice and never
 // passes for a problem, a silent agent keeps the warning colour (decision 5.10).
 const FILL: Record<ReturnType<typeof statusMeta>['variant'], string> = {
   up: 'bg-up',

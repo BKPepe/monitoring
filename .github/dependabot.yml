@@ -21,6 +21,22 @@ updates:
         patterns:
           - "*"
 
+  # PHPMailer, the one PHP library. It is not in the repository, so raising
+  # composer.lock is the whole update: scripts/assemble-php-lib.sh fetches it
+  # and the suites of the pull request send an e-mail with it.
+  - package-ecosystem: "composer"
+    directory: "/scripts/php-lib"
+    schedule:
+      interval: "monthly"
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "deps"
+    groups:
+      composer:
+        patterns:
+          - "*"
+
   # GitHub Actions
   - package-ecosystem: "github-actions"
     directory: "/"

@@ -41,6 +41,33 @@ describe('Prometheus token v Nastavení (W2-7)', () => {
     expect(onGenerated).toHaveBeenCalledWith('abcd1234');
   });
 
+  // "Kopírovat URL metrik" saved everything typed in the settings, and the
+  // form loaded again took the address away before anybody had it.
+  it('žádné z tlačítek neuloží formulář, ve kterém stojí', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ success: true, metricsToken: 'abcd1234' }))
+    );
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+    const submit = vi.fn((e: React.FormEvent) => e.preventDefault());
+    render(
+      <LanguageProvider>
+        <form onSubmit={submit}>
+          <MetricsTokenActions configured onGenerated={vi.fn()} />
+        </form>
+      </LanguageProvider>
+    );
+    const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    press('Vygenerovat nový token');
+    press('Zrušit');
+    press('Vygenerovat nový token');
+    press('Vygenerovat nový');
+    await screen.findByText(/token=abcd1234$/);
+    press('Kopírovat URL metrik');
+    expect(await screen.findByRole('button', { name: 'Zkopírováno!' })).toBeTruthy();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('bez tokenu se aktivuje jedním klikem; chyba serveru se řekne', async () => {
     vi.stubGlobal(
       'fetch',

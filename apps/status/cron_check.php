@@ -22,8 +22,10 @@ const BK_CHECK_AGENT_SILENT_SECS = 660;
  * as checks_stalled within 15 minutes.
  *
  * The alerts of the run go out together at its end, or after a minute when it
- * takes longer. The end also takes what a process that died has left in the
- * queue, with alert_grouping off as well.
+ * takes longer. What a process that died has left in the queue goes out at the
+ * beginning and at the end, with alert_grouping off as well. At the end alone
+ * was not enough: a hosting that ends a request after half a minute ends every
+ * run of an outage there, for dead monitors take the most time.
  *
  * @param ?callable(array, int): ?array $check
  * @param ?callable(PDO, array, string, ?string): mixed $notify
@@ -33,6 +35,7 @@ const BK_CHECK_AGENT_SILENT_SECS = 660;
 function bk_cron_check_all(PDO $pdo, array $monitors, ?callable $check = null, ?callable $notify = null, ?callable $flush = null): array {
     $flush ??= 'bk_alert_flush';
     $failed = [];
+    $flush($pdo, 0, true);
     foreach ($monitors as $monitor) {
         try {
             bk_cron_check_monitor($pdo, $monitor, $check, $notify);
@@ -60,6 +63,19 @@ function bk_cron_check_all(PDO $pdo, array $monitors, ?callable $check = null, ?
  */
 function bk_cron_run_collected(int $monitors, int $failed): bool {
     return $monitors === 0 || $failed < $monitors;
+}
+
+/**
+ * How many days back the daily figures are counted again when it was last done
+ * at $last. Five, because late reports still change them, and after a longer
+ * pause of cron all of it: agents went on reporting, their readings go after 30
+ * days, and the long history would never get the days of the pause. Not more
+ * than 29. The day before those has lost a part of its readings already, and
+ * would keep only the rest.
+ */
+function bk_rollup_days(string $last, int $now): int {
+    $at = $last !== '' ? strtotime($last) : false;
+    return $at === false ? 29 : max(5, min(29, (int)ceil(($now - $at) / 86400)));
 }
 
 /** Seconds between two runs over HTTP while no key is set. */
@@ -90,11 +106,15 @@ function bk_cron_open_wait(string $last_run, string $duration_ms, int $now): int
  * the active check with its retry, the agent and cPanel fallbacks, the
  * details, the log row, the confirmation, the state and the latency alert.
  *
+ * cron reads the monitor list once and checks one monitor after another, and a
+ * run with dead monitors takes most of its minute. So the row is read again at
+ * its turn: meanwhile somebody may have switched a maintenance on or made it
+ * longer, and a job may have reported.
+ *
  * last_details is shared with agent_api.php, which rewrites it on every agent
- * report. cron reads the monitor list once and checks one monitor after
- * another, so without a fresh read a slow run merges and writes back a copy
- * that is minutes old - undoing what the agent wrote in between. It is read
- * again at the start, after the check and after the latency alert is sent.
+ * report. Without a fresh read a slow run merges and writes back a copy that is
+ * minutes old - undoing what the agent wrote in between. It is read again after
+ * the check and after the latency alert is sent too.
  *
  * $check runs the active check (bk_cron_active_check), $notify sends
  * (trigger_notifications); both are parameters so the suites can run this
@@ -107,6 +127,13 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
     $check ??= 'bk_cron_active_check';
     $notify ??= 'trigger_notifications';
     $stmt_fresh_details = $pdo->prepare("SELECT last_details FROM monitors WHERE id = ?");
+    $stmt_fresh = $pdo->prepare("SELECT * FROM monitors WHERE id = ? AND archived_at IS NULL");
+    $stmt_fresh->execute([$monitor['id']]);
+    $monitor = $stmt_fresh->fetch(PDO::FETCH_ASSOC);
+    if ($monitor === false) {
+        // Deleted or archived since the run started.
+        return;
+    }
 
     $id = $monitor['id'];
     $name = $monitor['name'];
@@ -115,14 +142,6 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
     $timeout = $monitor['timeout'] ?: 5;
     $old_status = $monitor['status'];
 
-    $stmt_fresh_details->execute([$id]);
-    $fresh_details = $stmt_fresh_details->fetchColumn();
-    if ($fresh_details === false) {
-        // Deleted since the run started.
-        return;
-    }
-    $monitor['last_details'] = $fresh_details;
-    
     // Kontrola neaktivity VPS agenta (pokud je propojen)
     // null = timeout 0, agent inactivity detection is fully disabled
     $offline_secs = bk_agent_offline_secs();
@@ -184,7 +203,7 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
             }
             // A silence that has had its own message is not said again.
             $alive_at = bk_agent_alive_at($details_arr);
-            if (time() - $alive_at > BK_CHECK_AGENT_SILENT_SECS && ($details_arr['agent_alert_sent'] ?? false) !== true) {
+            if (bk_listened_secs(bk_agent_silent_since($details_arr)) > BK_CHECK_AGENT_SILENT_SECS && ($details_arr['agent_alert_sent'] ?? false) !== true) {
                 $agent_quiet_since = $alive_at;
             }
         }
@@ -200,8 +219,9 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
         // a leftover start/end would make the NEXT maintenance expire the
         // moment it is switched on, because the form prefills the old dates.
         $m_end_text = date('d.m.Y H:i', strtotime((string)$monitor['maintenance_end']));
-        $stmt_mend = $pdo->prepare("UPDATE monitors SET maintenance = 0, maintenance_start = NULL, maintenance_end = NULL, maintenance_description = NULL WHERE id = ?");
-        $stmt_mend->execute([$id]);
+        $stmt_mend = $pdo->prepare("UPDATE monitors SET maintenance = 0, maintenance_start = NULL, maintenance_end = NULL, maintenance_description = NULL
+            WHERE id = ? AND maintenance_end = ?");
+        $stmt_mend->execute([$id, $monitor['maintenance_end']]);
         $monitor['maintenance'] = 0;
         $monitor['maintenance_start'] = null;
         $monitor['maintenance_end'] = null;
@@ -229,7 +249,7 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
     // monitor must not keep its last colour forever. 'unknown' does not count into SLA.
     if ($type === 'agent_service') {
         $last_checked_ts = $monitor['last_checked'] ? strtotime($monitor['last_checked']) : 0;
-        if ($offline_secs !== null && (time() - $last_checked_ts) > $offline_secs && $monitor['status'] !== 'unknown') {
+        if ($offline_secs !== null && bk_listened_secs((int)$last_checked_ts) > $offline_secs && $monitor['status'] !== 'unknown') {
             // Nothing was measured: last_checked keeps the agent's last result.
             bk_apply_check_result($pdo, $monitor, 'unknown', null,
                 'Zdrojový agent přestal posílat výsledky kontroly - stav služby není známý.', 'cron',
@@ -287,25 +307,24 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
         // Timeout 0 = inactivity detection is off - the monitor stays in its last reported state
         if ($offline_secs === null) {
             echo "OK (Detekce neaktivity vypnuta)\n";
+        } elseif ($old_status !== 'down' && bk_agent_alive_at(bk_monitor_details($monitor)) === 0) {
+            // Nobody has installed the agent yet. Nothing went down, so the
+            // monitor waits for its first data, as a heartbeat and a check by
+            // an agent do. It used to fall ten minutes after it was added.
+            // After a maintenance window it goes back to waiting.
+            if (!in_array($old_status, ['unknown', 'paused'], true)) {
+                bk_apply_check_result($pdo, $monitor, 'unknown', null, bk_agent_label((string)$type) . ' se zatím neohlásil.', 'cron', ['measured' => false]);
+            }
+            echo "ČEKÁ (agent se zatím neohlásil)\n";
         } elseif ($old_status !== 'down') {
             $details_arr = bk_monitor_details($monitor);
-            // If the agent has never reported, the timeout counts from the
-            // monitor's creation (not from the 1970 epoch) - a new monitor gets
-            // the same grace period (offline_timeout_mins) before its first
-            // DOWN as a monitor whose agent went silent after its first report.
-            $last_report = $details_arr['agent_last_seen']
-                ?? ($monitor['last_checked'] ? strtotime($monitor['last_checked']) : null)
-                ?? (!empty($monitor['created_at']) ? strtotime($monitor['created_at']) : 0);
-
-            $timeout_threshold = time() - $offline_secs;
+            $last_report = (int)($details_arr['agent_last_seen'] ?? 0);
             // A heartbeat after a refused report (bk_agent_alive_at) says the
             // router is up, so no DOWN for it; the message keeps the last report.
-            $last_alive = max((int)$last_report, bk_agent_alive_at($details_arr));
-
-            if ($last_alive < $timeout_threshold) {
+            if (bk_listened_secs(bk_agent_silent_since($details_arr)) > $offline_secs) {
                 // The agent is not responding
                 $new_status = 'down';
-                $last_report_str = $last_report > 0 ? date('d.m.Y H:i', intval($last_report)) : 'nikdy';
+                $last_report_str = $last_report > 0 ? date('d.m.Y H:i', $last_report) : 'nikdy';
                 $error_msg = bk_agent_label((string)$type) . " neodpovídá déle než {$offline_timeout_mins} minut (poslední hlášení: {$last_report_str}). "
                     . bk_agent_silence_hint((string)$type);
                 
@@ -359,18 +378,30 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
         }
     }
 
-    // cPanel fallback for web monitors: when the HTTP check fails twice but
-    // the cPanel exporter on the same hosting responds normally, the server
-    // is alive - the problem is in the HTTP path (Cloudflare, PHP-FPM, ...),
-    // not the whole machine. A down is written with the extra context, but the
-    // agent-fallback logic below deliberately does NOT apply - a web that
-    // serves no pages IS down for visitors, we just want a more precise notification.
+    // The cPanel exporter on the same hosting is asked in an outage as well, so
+    // its figures go on. When the HTTP check failed twice and the exporter
+    // responds normally, the server is alive - the problem is in the HTTP path
+    // (Cloudflare, PHP-FPM, ...), not the whole machine. A down is written with
+    // the extra context, but the agent-fallback logic below deliberately does
+    // NOT apply - a web that serves no pages IS down for visitors, we just want
+    // a more precise notification.
     // (bk_agent_backup_says_up() enforces that: it never vouches for a web.)
-    if (($check_result['status'] ?? '') === 'down' && $type === 'web' && !empty($monitor['cpanel_stats_url'])) {
-        $cp_probe = check_cpanel($monitor['cpanel_stats_url'], min($timeout, 5));
-        if (($cp_probe['status'] ?? '') === 'up') {
-            $check_result['error'] = ($check_result['error'] ?? 'Web nedostupný')
-                . ' | Server samotný běží (cPanel exporter odpovídá) - problém je pravděpodobně v HTTP vrstvě/CDN, ne ve stroji.';
+    $cp_details = [];
+    if ($type === 'web') {
+        $web_down = ($check_result['status'] ?? '') === 'down';
+        $cp_res = empty($monitor['cpanel_stats_url']) ? null
+            : check_cpanel($monitor['cpanel_stats_url'], $web_down ? min($timeout, 5) : $timeout);
+        $cp_details = bk_cpanel_details($cp_res, bk_monitor_details($monitor), time());
+        if ($cp_res !== null && $cp_res['status'] === 'up') {
+            // Into vps_metrics for chart history.
+            bk_cpanel_metrics_insert($pdo, (int)$id, $cp_res);
+            if ($web_down) {
+                $check_result['error'] = ($check_result['error'] ?? 'Web nedostupný')
+                    . ' | Server samotný běží (cPanel exporter odpovídá) - problém je pravděpodobně v HTTP vrstvě/CDN, ne ve stroji.';
+            }
+        } elseif ($web_down) {
+            // An exporter silent together with its website is the same outage.
+            unset($cp_details['cpanel_stats_error']);
         }
     }
 
@@ -401,6 +432,14 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
                 'api_fallback' => true,
                 'last_error' => $check_result['error'],
             ];
+            // Who is there now nobody knows, unless the agent asked. The counts
+            // of the last good check stood on the page as the present ones for as
+            // long as only the agent vouched for the game.
+            $fallback_details += match ($type) {
+                'minecraft' => ['players_online' => null, 'players_list' => [], 'tps_1m' => null, 'tps_5m' => null, 'tps_15m' => null, 'tps_error' => null],
+                'teamspeak' => ['clients_online' => null],
+                default => [],
+            };
             if ($type === 'teamspeak' && isset($details_decoded['ts3_clients_online'])) {
                 $fallback_details['clients_online'] = $details_decoded['ts3_clients_online'];
                 $fallback_details['clients_max'] = $details_decoded['ts3_clients_max'] ?? null;
@@ -429,17 +468,23 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
                 'tps_1m' => $check_result['tps_1m'] ?? null,
                 'tps_5m' => $check_result['tps_5m'] ?? null,
                 'tps_15m' => $check_result['tps_15m'] ?? null,
+                'tps_error' => $check_result['tps_error'] ?? null,
                 'api_fallback' => false
             ], JSON_UNESCAPED_UNICODE);
 
             // Pocet hracu se dosud ukladal jen jako aktualni snimek, takze
             // Minecraft nemel graf navstevnosti - stejny problem jako mel
             // Discord. Uklada se do sloupce pro "lidi online".
+            //
+            // The load of the machine goes with it when an agent reports into
+            // this monitor, as it does for TeamSpeak below: the lists read the
+            // newest row, and the load came and went with who wrote it.
             if (isset($check_result['players_online']) && $check_result['players_online'] !== null) {
                 try {
-                    $stmt_mc = $pdo->prepare("INSERT INTO vps_metrics (monitor_id, ts_clients_online, ts_clients_max) VALUES (?, ?, ?)");
+                    [$mc_cpu, $mc_ram, $mc_hdd] = bk_ts3_host_metrics(bk_monitor_details($monitor), time());
+                    $stmt_mc = $pdo->prepare("INSERT INTO vps_metrics (monitor_id, cpu_usage, ram_usage, hdd_usage, ts_clients_online, ts_clients_max) VALUES (?, ?, ?, ?, ?, ?)");
                     $stmt_mc->execute([
-                        $id,
+                        $id, $mc_cpu, $mc_ram, $mc_hdd,
                         (int)$check_result['players_online'],
                         isset($check_result['players_max']) ? (int)$check_result['players_max'] : null,
                     ]);
@@ -549,52 +594,19 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
                 $ssl_threshold = (int)get_setting('ssl_alert_days', '14');
                 if (bk_ssl_alert_due($days, $ssl_threshold, $last_ssl_warn, time())) {
                     $details_arr['last_ssl_warn'] = time();
-                    $ends = $days > 0 ? "brzy vyprší, zbývá dní: {$days}" : 'vypršel';
+                    $ends = $days > 0 ? "brzy vyprší, zbývá dní: {$days}" : 'vyprší do 24 hodin';
                     $notify($pdo, $monitor, 'ssl_expiring', "SSL certifikát pro '{$name}' {$ends}.");
                     log_monitor_event($pdo, $id, $name, $type, 'ssl_warning', "SSL certifikát {$ends}");
                 } elseif ($last_ssl_warn > 0) {
                     $details_arr['last_ssl_warn'] = $last_ssl_warn;
                 }
             }
-            
-            if (!empty($monitor['cpanel_stats_url'])) {
-                $cp_res = check_cpanel($monitor['cpanel_stats_url'], $timeout);
-                if ($cp_res['status'] === 'up') {
-                    $details_arr['cpanel_stats'] = bk_cpanel_stats_details($cp_res);
-                    $details_arr['cpanel_stats_error'] = null;
-                    // Into vps_metrics for chart history.
-                    bk_cpanel_metrics_insert($pdo, (int)$id, $cp_res);
-                } else {
-                    // A failed cPanel stats collection used to skip the write silently -
-                    // data vanished without a trace (exactly how collection died on
-                    // 21 Jul, when a deploy overwrote the hand-edited STATS_KEY).
-                    // The error now goes into details so the UI/API can show it;
-                    // `since` keeps the outage start across cron runs and `hint`
-                    // tells the admin how to fix THIS particular failure.
-                    $cp_http = $cp_res['http_code'] ?? null;
-                    if ($cp_http === 404) {
-                        $cp_hint = t('cpanel_hint_404');
-                    } elseif ($cp_http === 403) {
-                        $cp_hint = t('cpanel_hint_403');
-                    } elseif ($cp_http === 0) {
-                        $cp_hint = t('cpanel_hint_conn');
-                    } elseif ($cp_http === 200) {
-                        $cp_hint = t('cpanel_hint_json');
-                    } else {
-                        $cp_hint = null;
-                    }
-                    $prev_cp_details = bk_monitor_details($monitor);
-                    $prev_cp_since = $prev_cp_details['cpanel_stats_error']['since'] ?? null;
-                    $details_arr['cpanel_stats_error'] = [
-                        'error' => $cp_res['error'] ?? 'Neznámá chyba',
-                        'hint' => $cp_hint,
-                        'since' => $prev_cp_since ?? date('c'),
-                    ];
-                }
-            }
-            
-            $details = json_encode($details_arr, JSON_UNESCAPED_UNICODE);
+
+            $details = json_encode($details_arr + $cp_details, JSON_UNESCAPED_UNICODE);
         }
+    } elseif ($details === null && $cp_details !== []) {
+        // A website that is down keeps the rest from when it was last up.
+        $details = json_encode($cp_details, JSON_UNESCAPED_UNICODE);
     }
     
     // The check above can take seconds (timeouts, the retry, the cPanel probe)
@@ -667,7 +679,9 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
         $lat = bk_latency_notice($pdo, $monitor, !empty($lat_details['latency_alert_sent']));
 
         if ($lat !== null) {
-            $notify($pdo, $monitor, $lat['status'], $lat['message']);
+            if ($lat['status'] !== null) {
+                $notify($pdo, $monitor, $lat['status'], $lat['message']);
+            }
 
             // Sending the alert takes seconds (SMS and WhatsApp gateways), and an
             // agent report landing meanwhile stores its own latches in the same
@@ -681,7 +695,7 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
             $lat_fresh['latency_alert_sent'] = $lat['sent'];
             $stmt_lat = $pdo->prepare("UPDATE monitors SET last_details = ? WHERE id = ?");
             $stmt_lat->execute([json_encode($lat_fresh, JSON_UNESCAPED_UNICODE), $id]);
-            echo '  ODEZVA -> ' . ($lat['sent'] ? 'DEGRADED' : 'RECOVERED') . " ({$lat['avg_ms']} ms)\n";
+            echo '  ODEZVA -> ' . ($lat['status'] === null ? "BEZ LIMITU\n" : ($lat['sent'] ? 'DEGRADED' : 'RECOVERED') . " ({$lat['avg_ms']} ms)\n");
         }
     }
 }
@@ -727,6 +741,19 @@ function bk_cron_active_check(array $monitor, int $attempt = 1): ?array {
 }
 
 /**
+ * Why the hosting cannot reach a service, null when it can. One attempt: the
+ * agent on the machine sees the service run, so a failed check means that the
+ * way to it is closed, not that it is down.
+ *
+ * @param array<string, mixed> $monitor type, target, port and timeout
+ * @param ?callable(array<string, mixed>): ?array<string, mixed> $check
+ */
+function bk_hosting_cannot_reach(array $monitor, ?callable $check = null): ?string {
+    $result = ($check ?? 'bk_cron_active_check')($monitor);
+    return $result !== null && $result['status'] === 'down' ? (string)($result['error'] ?? 'Bez odpovědi.') : null;
+}
+
+/**
  * The cPanel exporter's figures as a web monitor's details keep them under
  * cpanel_stats, read from its cpanel_stats_url.
  */
@@ -740,6 +767,45 @@ function bk_cpanel_stats_details(array $res): array {
         'postgresql' => $res['postgresql'] ?? null,
         'cpu' => $res['cpu'] ?? null,
     ];
+}
+
+/**
+ * What a website's details keep of its cPanel exporter after one question to
+ * it. $res is what check_cpanel() said, null = the monitor has no address of one.
+ *
+ * Without an address nothing is kept: the app went on saying that the
+ * collection fails, with nothing left to repair. A refusal used to skip the
+ * write silently - data vanished without a trace (exactly how collection died
+ * on 21 Jul, when a deploy overwrote the hand-edited STATS_KEY). It keeps its
+ * reason, the start of the trouble across the runs and how to fix THIS
+ * particular failure. The figures before it stay for as long as those of a
+ * silent machine (bk_agent_figures_max_age), not for good as the present ones.
+ *
+ * @param ?array<string, mixed> $res
+ * @param array<string, mixed> $old the stored last_details
+ * @return array<string, mixed>
+ */
+function bk_cpanel_details(?array $res, array $old, int $now): array {
+    if ($res === null) {
+        return array_map(static fn (): mixed => null,
+            array_intersect_key($old, ['cpanel_stats' => 0, 'cpanel_stats_at' => 0, 'cpanel_stats_error' => 0]));
+    }
+    if ($res['status'] === 'up') {
+        return ['cpanel_stats' => bk_cpanel_stats_details($res), 'cpanel_stats_at' => $now, 'cpanel_stats_error' => null];
+    }
+    $out = ['cpanel_stats_error' => [
+        'error' => $res['error'] ?? 'Neznámá chyba',
+        'hint' => match ($res['http_code'] ?? null) {
+            404 => t('cpanel_hint_404'),
+            403 => t('cpanel_hint_403'),
+            0 => t('cpanel_hint_conn'),
+            200 => t('cpanel_hint_json'),
+            default => null,
+        },
+        'since' => $old['cpanel_stats_error']['since'] ?? date('c', $now),
+    ]];
+    $at = $old['cpanel_stats_at'] ?? null;
+    return $at !== null && $now - (int)$at <= bk_agent_figures_max_age() ? $out : $out + ['cpanel_stats' => null];
 }
 
 /**

@@ -7,7 +7,6 @@ import { Button } from '@/components/ui/button';
 import { Panel } from '@/components/ui/panel';
 import { EmptyState, LoadingState } from '@/components/ui/states';
 import { DataSourceBanner } from '@/components/data-source-banner';
-import { CollectorHealthBanner } from '@/components/collector-health-banner';
 import { NotificationHealthBanner } from '@/components/notification-health-banner';
 import { SiteHealthBanner } from '@/components/site-health-banner';
 import { CollectionIssuesBanner } from '@/components/collection-issues-banner';
@@ -31,11 +30,7 @@ export function DashboardPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <DataSourceBanner />
-
-      {/* Louder than any single monitor: when cron stops, every number below is
-          stale and the page would otherwise look calm. */}
-      <CollectorHealthBanner />
+      <DataSourceBanner error={data.liveError} reload={data.reloadLive} />
 
       {/* The site's own faults nothing else reports, e.g. a hand-edited
           config.php that prints bytes. Admin only. */}

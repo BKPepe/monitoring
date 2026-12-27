@@ -20,7 +20,7 @@ export function CronStep({ lang }: { lang: string }) {
   const { t } = useLanguage();
   const [cron, setCron] = React.useState<InstallCron | null>(null);
   const [cronError, setCronError] = React.useState<string | null>(null);
-  const [tab, setTab] = React.useState<'cpanel' | 'cli'>('cpanel');
+  const [tab, setTab] = React.useState<'command' | 'url' | 'cli'>('command');
   const [lastRunAt, setLastRunAt] = React.useState<string | null>(null);
   const [healthError, setHealthError] = React.useState<string | null>(null);
 
@@ -63,13 +63,18 @@ export function CronStep({ lang }: { lang: string }) {
   }, [lastRunAt]);
 
   const when = lastRunAt ? new Date(lastRunAt) : null;
+  const tabs = [
+    { id: 'command' as const, label: t('install.cron_tab_command', 'Příkaz') },
+    ...(cron?.urlPath ? [{ id: 'url' as const, label: t('install.cron_tab_url', 'Adresa') }] : []),
+    { id: 'cli' as const, label: t('install.cron_tab_cli', 'crontab -e') },
+  ];
 
   return (
     <div className="space-y-4">
       <p className="text-muted-foreground text-sm">
         {t(
           'install.cron_intro',
-          'Monitoring měří jen tehdy, když ho cron spouští každou minutu. Přidejte tuto úlohu v administraci hostingu.'
+          'Monitoring měří jen tehdy, když ho cron spouští každou minutu. V administraci hostingu k tomu zadejte příkaz, nebo adresu, podle toho, co hosting umí.'
         )}
       </p>
 
@@ -85,7 +90,7 @@ export function CronStep({ lang }: { lang: string }) {
       ) : (
         <div className="space-y-2">
           <div role="tablist" className="border-border flex gap-1 border-b">
-            {(['cpanel', 'cli'] as const).map((id) => (
+            {tabs.map(({ id, label }) => (
               <button
                 key={id}
                 type="button"
@@ -97,32 +102,49 @@ export function CronStep({ lang }: { lang: string }) {
                   tab === id ? 'border-primary text-foreground' : 'text-muted-foreground border-transparent'
                 )}
               >
-                {id === 'cpanel' ? 'cPanel' : t('install.cron_tab_cli', 'crontab -e')}
+                {label}
               </button>
             ))}
           </div>
-          {tab === 'cpanel' ? (
+          {tab === 'cli' ? (
+            <CopyLine text={cron.crontabLine} />
+          ) : (
             <dl className="space-y-2 text-sm">
               <div>
                 <dt className="text-muted-foreground text-xs">{t('install.cron_schedule', 'Nastavení')}</dt>
                 <dd>
-                  {t('install.cron_every_minute', 'Jednou za minutu (Once Per Minute)')} ·{' '}
+                  {t('install.cron_every_minute', 'Jednou za minutu')} ·{' '}
                   <code className="font-mono">{cron.schedule}</code>
                 </dd>
               </div>
-              <div>
-                <dt className="text-muted-foreground text-xs">{t('install.cron_command', 'Příkaz')}</dt>
-                <CopyLine text={cron.command} />
-              </div>
+              {tab === 'url' && cron.urlPath ? (
+                <div>
+                  <dt className="text-muted-foreground text-xs">{t('install.cron_url', 'Adresa')}</dt>
+                  <dd>
+                    <CopyLine text={`${window.location.origin}${cron.urlPath}`} />
+                  </dd>
+                  <dd className="text-muted-foreground mt-1 text-xs">
+                    {t(
+                      'install.cron_url_key',
+                      'Je v ní klíč, který kontroly spouští, takže ji nikde nezveřejňujte. Najdete ji i v nastavení aplikace.'
+                    )}
+                  </dd>
+                </div>
+              ) : (
+                <div>
+                  <dt className="text-muted-foreground text-xs">{t('install.cron_command', 'Příkaz')}</dt>
+                  <dd>
+                    <CopyLine text={cron.command} />
+                  </dd>
+                </div>
+              )}
             </dl>
-          ) : (
-            <CopyLine text={cron.crontabLine} />
           )}
-          {!cron.phpBinaryFound && (
+          {!cron.phpBinaryFound && tab !== 'url' && (
             <p className="text-muted-foreground text-xs">
               {t(
                 'install.cron_php_path',
-                'Pokud cron hlásí „php: command not found“, nahraďte php plnou cestou z výběru verze PHP v cPanelu.'
+                'Pokud cron hlásí „php: command not found“, nahraďte php plnou cestou k PHP 8.2 nebo novějšímu. Říká ji nápověda hostingu.'
               )}
             </p>
           )}

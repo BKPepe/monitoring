@@ -136,7 +136,10 @@ describe('TeamspeakCard', () => {
       vi.fn(async () => ({
         ok: true,
         status: 200,
-        json: async () => ({ stages: { query: { authenticated: true }, ports: {} }, checkedAt: '2026-11-04 08:25:15' }),
+        json: async () => ({
+          stages: { query: { authenticated: true }, ports: {} },
+          checkedAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+        }),
       }))
     );
     render(
@@ -146,6 +149,28 @@ describe('TeamspeakCard', () => {
     );
     await screen.findByText('TeamSpeak server');
     expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('server, za který ručí jen agent, přizná, že lidi naposledy počítal před hodinou', async () => {
+    // ServerQuery does not answer, the agent sees the process: the state is
+    // up and the last complete answer stays the newest one there is.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          stages: { query: { authenticated: true }, service: { clients_online: 12, clients_max: 32 }, ports: {} },
+          checkedAt: new Date(Date.now() - 60 * 60_000).toISOString(),
+        }),
+      }))
+    );
+    render(
+      <LanguageProvider>
+        <TeamspeakCard monitorId={1} status="up" />
+      </LanguageProvider>
+    );
+    expect((await screen.findByRole('note')).textContent).toContain('Poslední známé údaje, nejpozději z');
   });
 
   it('chyba 500 není „zatím k dispozici“ a další pokus načte kartu', async () => {

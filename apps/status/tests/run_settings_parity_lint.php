@@ -30,10 +30,10 @@ $repo = realpath(__DIR__ . '/../../..');
 // Only those two functions are extracted, the same way the other tests do it.
 require_once __DIR__ . '/assert_helpers.php';
 bk_test_load_functions($root . '/db.php', [
-    'bk_settings_keys', 'bk_settings_secret_keys', 'bk_settings_defaults', 'bk_settings_boolean_keys',
+    'bk_settings_keys', 'bk_settings_secret_keys', 'bk_settings_defaults', 'bk_settings_boolean_keys', 'bk_settings_whole_number_keys',
 ]);
 
-foreach (['bk_settings_keys', 'bk_settings_defaults', 'bk_settings_boolean_keys'] as $bk_fn) {
+foreach (['bk_settings_keys', 'bk_settings_defaults', 'bk_settings_boolean_keys', 'bk_settings_whole_number_keys'] as $bk_fn) {
     if (!function_exists($bk_fn)) {
         fwrite(STDERR, "{$bk_fn}() se nepodařilo načíst z db.php - přejmenovala se?\n");
         exit(1);
@@ -135,6 +135,21 @@ foreach (array_keys($defaults) as $key) {
 foreach ($switches as $key) {
     if (!in_array($defaults[$key] ?? null, ['0', '1'], true)) {
         $problems[] = sprintf('přepínač %s nemá ve výchozích hodnotách 0 nebo 1', $key);
+    }
+}
+// A number nobody checks is stored as typed, and a word is then read as 0.
+// These have a check of their own in save_settings. A refused field is named
+// by the words of the form, or nobody finds it.
+$numbers = bk_settings_whole_number_keys();
+$own_check = ['sla_goal_pct', 'quiet_hours_from', 'quiet_hours_to', 'escalation_after_mins'];
+foreach ($defaults as $key => $value) {
+    if (is_numeric($value) && !isset($numbers[$key]) && !in_array($key, $switches, true) && !in_array($key, $own_check, true)) {
+        $problems[] = sprintf('%s je číslo, ale uložení ho nekontroluje (bk_settings_whole_number_keys())', $key);
+    }
+}
+foreach ($numbers as $key => $label) {
+    if (!is_numeric($defaults[$key] ?? null) || preg_match('/k="' . $key . '"[^\/]*?' . preg_quote($label, '/') . '/u', $tsx) !== 1) {
+        $problems[] = sprintf('číselné pole %s nemá výchozí číslo, nebo se ve formuláři nejmenuje „%s“', $key, $label);
     }
 }
 $php_files = array_merge(glob($root . '/*.php') ?: [], glob($root . '/lib/*.php') ?: []);

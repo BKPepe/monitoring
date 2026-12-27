@@ -35,11 +35,13 @@ function openBell({
   findingsState = 'ok',
   incidentsState = 'ok',
   openIncidents = 0,
+  collectionStopped = false,
 }: {
   findings?: FindingCounts | null;
   findingsState?: CountState;
   incidentsState?: CountState;
   openIncidents?: number | null;
+  collectionStopped?: boolean;
 } = {}) {
   render(
     <LanguageProvider>
@@ -49,6 +51,7 @@ function openBell({
           findingsState={findingsState}
           incidentsState={incidentsState}
           openIncidents={openIncidents}
+          collectionStopped={collectionStopped}
         />
       </MemoryRouter>
     </LanguageProvider>
@@ -90,6 +93,15 @@ describe('Zvonek: selhání není „vše OK“ (W1-A)', () => {
 
     expect(await screen.findByText(ALL_NODES_OK)).toBeTruthy();
     expect(screen.getByText('Vše OK')).toBeTruthy();
+  });
+
+  it('sběr dat stojí: prázdné odpovědi nejsou „vše OK“, panel řekne proč', async () => {
+    serve(() => json({ events: [] }));
+    openBell({ collectionStopped: true });
+
+    expect(await screen.findByText('Sběr dat neběží, stav služeb nelze ověřit.')).toBeTruthy();
+    expect(screen.queryByText(ALL_NODES_OK)).toBeNull();
+    expect(screen.queryByText('Vše OK')).toBeNull();
   });
 
   it('dvacet selhaných kontrol jednoho výpadku je jeden výpadek', async () => {

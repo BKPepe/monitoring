@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `oauth_id` VARCHAR(100) DEFAULT NULL,
   `totp_secret` VARCHAR(32) DEFAULT NULL,
   `totp_enabled` TINYINT(1) DEFAULT 0,
+  `totp_last_step` INT UNSIGNED DEFAULT NULL, -- the 30-second step of the last code that signed in, a code passes once
   `password_reset_token_hash` VARCHAR(64) DEFAULT NULL, -- sha256 raw tokenu, ne sam token (viz set_password v admin.php)
   `password_reset_expires` DATETIME DEFAULT NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP

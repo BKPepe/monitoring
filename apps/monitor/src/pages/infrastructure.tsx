@@ -7,6 +7,7 @@ import {
   parseTypeFilter,
   type AssetStatus,
 } from '@/lib/asset-filter';
+import { servicesOn } from '@/lib/monitor-server';
 import { monitorTypeLabel, normalizeMonitorType } from '@/lib/monitor-type';
 import { monitorStatusKey, statusKeyOf, statusLabel, type StatusKey } from '@/lib/status';
 import {
@@ -54,6 +55,7 @@ import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { CollectionIssuesBanner } from '@/components/collection-issues-banner';
 import { everyWhileVisible } from '@/lib/every-while-visible';
+import { settingsCame } from '@/lib/monitor-form';
 import { ask, confirmed, tell } from '@/lib/ask';
 import { cn, formatRelative } from '@/lib/utils';
 import { LoadingState, ErrorState, EmptyState } from '@/components/ui/states';
@@ -99,8 +101,11 @@ const STATUS_TONE: Record<AssetStatus, FilterTone> = {
   paused: 'paused',
 };
 
-/** Cards on a desktop, a column of rows on a phone - the same links either way. */
-const DEVICE_GRID = 'grid gap-3 sm:grid-cols-2 xl:grid-cols-3';
+/**
+ * Cards on a desktop, a column of rows on a phone - the same links either way.
+ * Each as high as it needs to be: one with services stands beside one without.
+ */
+const DEVICE_GRID = 'grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3';
 
 export function InfrastructurePage() {
   const { t, lang } = useLanguage();
@@ -284,6 +289,19 @@ export function InfrastructurePage() {
     // monitor) opens nothing: an editor over a monitor that is not there
     // would save a new one under its number.
     if (!mon) return;
+    // A monitor whose settings did not come would open a form of defaults, and
+    // a save would write them over the real ones. The list is read again, so
+    // the next click can open it.
+    if (!settingsCame(mon)) {
+      loadMonitors();
+      void tell(
+        t(
+          'infra.settings_not_read',
+          'Server teď neposlal nastavení tohoto monitoru, takže ho nejde upravit. Zkuste to za chvíli znovu.'
+        )
+      );
+      return;
+    }
     setEditor({ monitor: mon });
   };
 
@@ -333,7 +351,7 @@ export function InfrastructurePage() {
         // so a VPS whose agent never ran was shown with an agent.
         hasAgent: m.agentLastSeen != null || Boolean(m.details?.agent_version),
         type: normalizeMonitorType(m.type),
-        // One vocabulary (C-11): a monitor waiting for its first data is not
+        // One vocabulary (C-11): a monitor waiting for its data is not
         // a silent agent, and the row must not say it is.
         statusKey: monitorStatusKey(m),
       };
@@ -357,6 +375,13 @@ export function InfrastructurePage() {
   });
 
   const allAssets = (tree ?? []).flatMap((g) => g.assets);
+  // A service stands inside the card of its server, whatever its own category
+  // says. One whose server is not in the list has a card of its own.
+  const servicesOf = (asset: AssetNode) => servicesOn(asset.id, rawMonitors);
+  const nested = new Set(allAssets.flatMap(servicesOf).map((m) => m.id));
+  const groups = (tree ?? [])
+    .map(({ name, assets }) => ({ name, assets: assets.filter((a) => !nested.has(a.id)) }))
+    .filter(({ assets }) => assets.length > 0);
 
   // `?status=down` arrives from the health ring on the dashboard. Until now
   // that ring was a dead end: it said two devices are offline and left you to
@@ -378,9 +403,8 @@ export function InfrastructurePage() {
   const sinceFor = (asset: AssetNode) => sinceById.get(asset.monitorId ?? asset.id) ?? null;
   const orderedAssets = filteredAssets && activeStatus ? orderByStatusChange(filteredAssets, sinceFor) : filteredAssets;
 
-  // A target in a private network fails every check from the hosting. The
-  // detail pane was the only place that offered the fix; with the pane gone
-  // the list says it once, above the rows.
+  // A target in a private network, or a machine's bare name, fails every check
+  // from the hosting. The list says it once, above the rows, with the way out.
   const unreachable = rawMonitors.filter((m) => m.unreachableTarget);
 
   const setParam = (key: 'status' | 'type', value: string | null) => {
@@ -419,12 +443,12 @@ export function InfrastructurePage() {
       .sort((a, b) => b[1] - a[1])
       .map(([type, count]) => ({ value: type, label: monitorTypeLabel(type, t), count, icon: typeIcon(type) })),
   ];
-  // "Zařízení 12 · Online 10 · Výpadek 1": the list in one line under the
+  // "Monitorů 12 · Online 10 · Výpadek 1": the list in one line under the
   // title, counted from the answer the cards come from (nothing before it).
   const summary =
     monitorsLoaded && !monitorsError && allAssets.length > 0
       ? [
-          `${t('infra.summary_devices', 'Zařízení')} ${allAssets.length}`,
+          `${t('infra.summary_monitors', 'Monitorů')} ${allAssets.length}`,
           ...STATUS_ORDER.map((s) => [s, allAssets.filter((a) => a.status === s).length] as const)
             .filter(([, n]) => n > 0)
             .map(([s, n]) => `${statusWord(s)} ${n}`),
@@ -432,7 +456,7 @@ export function InfrastructurePage() {
       : null;
 
   const monitorById = new Map(rawMonitors.map((m) => [m.id, m]));
-  const renderCard = (asset: AssetNode) => (
+  const renderCard = (asset: AssetNode, services: ApiMonitor[] = []) => (
     <DeviceCard
       key={asset.id}
       asset={asset}
@@ -440,6 +464,7 @@ export function InfrastructurePage() {
       typeLabel={monitorTypeLabel(asset.type, t)}
       since={sinceFor(asset)}
       monitor={monitorById.get(asset.monitorId)}
+      services={services}
       health={fleetHealth}
     />
   );
@@ -488,7 +513,7 @@ export function InfrastructurePage() {
           title={t('infra.unreachable_title', 'Tento cíl není z hostingu dosažitelný')}
           hint={t(
             'infra.unreachable_desc',
-            'Cíl leží v privátní síti, takže aktivní kontrola z hostingu bude vždy selhávat a hlásit falešné výpadky. Převeďte monitor na kontrolu agentem — ověří běžící proces přímo na stroji.'
+            'Cíl je v privátní síti nebo je to jen jméno stroje, takže kontrola z hostingu vždy selže a hlásí výpadek, který není. Převeďte monitor na kontrolu agentem, ten ověří běžící proces přímo na stroji.'
           )}
         >
           <ul className="divide-border divide-y">
@@ -504,7 +529,9 @@ export function InfrastructurePage() {
                     className="text-xs font-semibold"
                     onClick={async () => {
                       const guess =
-                        (m.monitoredProcesses ?? '').split(',')[0]?.trim() || m.name.toLowerCase().split(' ')[0];
+                        (m.monitoredProcesses ?? '').split(',')[0]?.trim() ||
+                        GAME_PROCESS[m.type] ||
+                        m.name.toLowerCase().split(' ')[0];
                       const convert = t('infra.unreachable_convert', 'Převést na kontrolu agentem');
                       const proc = await ask({
                         text: convert,
@@ -609,7 +636,7 @@ export function InfrastructurePage() {
                 {t(
                   'infra.filtered_count',
                   { count: filteredAssets?.length ?? 0 },
-                  `${filteredAssets?.length ?? 0} zařízení`
+                  `Monitorů: ${filteredAssets?.length ?? 0}`
                 )}
               </span>
             </div>
@@ -656,20 +683,21 @@ export function InfrastructurePage() {
         </Panel>
       ) : orderedAssets ? (
         orderedAssets.length === 0 ? (
-          <EmptyState boxed title={t('infra.filter_empty', 'Filtru neodpovídá žádné zařízení.')} />
+          <EmptyState boxed title={t('infra.filter_empty', 'Filtru neodpovídá žádný monitor.')} />
         ) : (
           <div className={DEVICE_GRID}>{orderedAssets.map((asset) => renderCard(asset))}</div>
         )
       ) : (
-        (tree ?? []).map((group) => (
+        groups.map((group) => (
           <section key={group.name} aria-label={group.name} className="space-y-2.5">
             <h2 className="flex items-center gap-2 px-1">
               <span className="micro-label">{group.name}</span>
               <span className="bg-inset text-muted-foreground figure rounded-full px-2 text-2xs">
-                {group.assets.length}
+                {/* With the services inside, so the groups add up to the number under the title. */}
+                {group.assets.reduce((n, asset) => n + 1 + servicesOf(asset).length, 0)}
               </span>
             </h2>
-            <div className={DEVICE_GRID}>{group.assets.map((asset) => renderCard(asset))}</div>
+            <div className={DEVICE_GRID}>{group.assets.map((asset) => renderCard(asset, servicesOf(asset)))}</div>
           </section>
         ))
       )}
@@ -781,6 +809,9 @@ function FilterChip({
   );
 }
 
+/** What the server of a game is called among the processes (BK_DISCOVERED_PROCESSES in functions.php). */
+const GAME_PROCESS: Record<string, string> = { teamspeak: 'ts3server', minecraft: 'java' };
+
 interface DiscoveredService {
   sourceMonitorId: number;
   sourceMonitorName: string;
@@ -863,6 +894,16 @@ function ServiceDiscoveryPanel({ onImported }: { onImported: () => void }) {
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       setServices((prev) => prev.filter((s) => `${s.sourceMonitorId}:${s.name}:${s.port ?? ''}` !== key));
       onImported();
+      // The button offered a check from outside, the monitor got the other one.
+      if (data.agentTookOver === true) {
+        void tell(
+          t(
+            'discovery.agent_took_over',
+            { name: svc.name },
+            `${svc.name}: z hostingu se na službu nejde připojit, takže ji hlídá agent přímo na stroji.`
+          )
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : t('discovery.import_failed', 'Import se nezdařil.'));
     } finally {
@@ -991,12 +1032,17 @@ function ServiceDiscoveryPanel({ onImported }: { onImported: () => void }) {
                             )}
                             <Pill size="sm">{svc.type}</Pill>
                             <span className={cn('figure text-xs font-semibold', confColor)}>{svc.confidence} %</span>
-                            {svc.target && (
+                            {/* An address nobody will ask is not shown, the agent looks for the process. */}
+                            {(svc.mode === 'agent' ? svc.process : svc.target) && (
                               <span
                                 className="text-2xs text-muted-foreground font-mono truncate"
-                                title={t('discovery.target_hint', 'Adresa, kterou bude kontrola testovat')}
+                                title={
+                                  svc.mode === 'agent'
+                                    ? t('discovery.process_hint', 'Proces, který bude agent na stroji hlídat')
+                                    : t('discovery.target_hint', 'Adresa, kterou bude kontrola testovat')
+                                }
                               >
-                                → {svc.target}
+                                → {svc.mode === 'agent' ? svc.process : svc.target}
                               </span>
                             )}
                           </div>
@@ -1026,7 +1072,7 @@ function ServiceDiscoveryPanel({ onImported }: { onImported: () => void }) {
                               svc.mode === 'agent'
                                 ? t(
                                     'discovery.agent_mode_hint',
-                                    'Služba je na privátní síti - kontrolu (proces + port) provede lokálně agent a server jen přijímá výsledky.'
+                                    'Z hostingu se tahle služba zkontrolovat nedá. Podle procesu nebo portu ji hlídá agent přímo na stroji.'
                                   )
                                 : undefined
                             }

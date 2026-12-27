@@ -124,7 +124,7 @@ describe('Infrastruktura: seznam bez postranního panelu (W2-9)', () => {
 
     // Never reported = waiting for data, not a silent agent (5.10).
     const fresh = screen.getByRole('link', { name: /Nový server/ });
-    expect(fresh.textContent).toContain('Čeká na první data');
+    expect(fresh.textContent).toContain('Čeká na data');
     expect(fresh.textContent).not.toContain('Agent mlčí');
   });
 

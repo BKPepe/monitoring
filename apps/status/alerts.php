@@ -25,6 +25,7 @@ const BK_ALERT_STATUSES = [
     'up' => ['🟢', 'ONLINE (Zpět v provozu)', 'alert_status_up'],
     'maintenance' => ['⚠️', 'ÚDRŽBA (Plánovaná odstávka)', 'alert_status_maintenance'],
     'agent_offline' => ['🔴', 'VPS AGENT NEAKTIVNÍ', 'alert_status_agent_offline'],
+    'agent_online' => ['🟢', 'VPS AGENT ZASE HLÁSÍ', 'alert_status_agent_online'],
     'vps_warning' => ['⚠️', 'VPS METRIKY - VAROVÁNÍ', 'alert_status_vps_warning'],
     // The service runs, just slowly, hence a warning and not an outage.
     'latency_degraded' => ['🐢', 'POMALÁ ODEZVA', 'alert_status_latency_degraded'],
@@ -67,7 +68,7 @@ const BK_ALERT_STATUSES = [
 
 /**
  * What waits for the end of the quiet hours: a warning, the end of one and a
- * planned maintenance. An outage and a return, a silent agent, a lost line, a
+ * planned maintenance. An outage and a return, also of an agent, a lost line, a
  * failing disk, a router without its firewall, a service from the agent's list
  * that has fallen over and a machine on its battery go out at once, and so does
  * every status that is missing here.
@@ -85,9 +86,9 @@ const BK_ALERT_TRIES = 3;
  * the state of a router's links, disks, firewall and resolver, and a server's
  * restart, memory, disks, power and services. One switch
  * in the settings turns all of them off (agent_notifications_enabled). By
- * default they go to administrators only (agent_notify_admin_only), and so
- * does agent_offline, which the switch leaves alone: its own timeout turns it
- * off.
+ * default they go to administrators only (agent_notify_admin_only), and so do
+ * agent_offline and agent_online, which the switch leaves alone: the timeout
+ * of the agent turns them off.
  */
 const BK_ALERT_AGENT_STATUSES = ['vps_warning', 'lte_backup_lost', 'lte_backup_restored', 'wan_lost', 'wan_restored',
     'storage_failing', 'storage_warning', 'storage_recovered', 'wan_link_degraded', 'wan_link_restored', 'conntrack_full',
@@ -523,7 +524,8 @@ function bk_alert_send(PDO $pdo, string $status, array $alerts, bool $whole_run 
 
     // What an agent says about its machine is for administrators only by default.
     $admins_only = get_setting('agent_notify_admin_only', '1') === '1';
-    $for_all = fn (string $status, array $monitor): bool => !($admins_only && ($status === 'agent_offline' || bk_alert_from_agent($status, $monitor)));
+    $for_all = fn (string $status, array $monitor): bool => !($admins_only
+        && (in_array($status, ['agent_offline', 'agent_online'], true) || bk_alert_from_agent($status, $monitor)));
     $recipients = bk_alert_audience($pdo, [...$ids, ...array_column($down, 'id')],
         array_filter($alerts, fn (array $alert): bool => $for_all($alert['status'], $alert['monitor'])) === []);
     // Once per language, not once per recipient.
@@ -627,7 +629,7 @@ function bk_alert_send(PDO $pdo, string $status, array $alerts, bool $whole_run 
     $pd_action = empty($pd_key) ? null : bk_pagerduty_action($status);
     foreach ($pd_action === null ? [] : $alerts as $alert) {
         $pd_ok = (bool)send_pagerduty_event($pd_key, $pd_action, bk_alert_text('pagerduty', $status, [$alert]),
-            'Blood Kings Monitoring', bk_pagerduty_dedup_key((int)($alert['monitor']['id'] ?? 0), $status));
+            'Blood Kings Monitoring', bk_pagerduty_dedup_key((int)($alert['monitor']['id'] ?? 0), $status, (string)($alert['monitor']['type'] ?? '')));
         $log([$alert], $status, 'pagerduty', $pd_action, $pd_ok, $pd_ok ? null : ($GLOBALS['last_webhook_error'] ?? null), $pd_ok ? 'sent' : 'failed');
     }
 }

@@ -7,11 +7,17 @@
  * registered against the author's own server. Now the site imports that file
  * at build time (it has no imports of its own, so nothing else of the app
  * comes along) and renders the same steps with a placeholder domain and key.
+ *
+ * One thing differs. The app downloads a script from the user's own server,
+ * the site from its source on GitHub: the reader has no server in front of
+ * them, and gets exactly the file the link above the steps shows.
  */
+import { AGENTS_RAW_URL } from '../config';
 import {
   AGENT_INSTALL_TEXT,
   agentInstallSteps,
   genericInstallTarget,
+  type AgentInstallTarget,
   type AgentPlatform,
   type InstallStep,
 } from '../../../monitor/src/lib/agent-install';
@@ -38,7 +44,19 @@ export function siteTranslator(lang: Lang) {
   };
 }
 
-export const siteInstallTarget = () => genericInstallTarget(DOMAIN_PLACEHOLDER, KEY_PLACEHOLDER);
+/** The reader's server is only where the script reports to. The script itself comes from GitHub. */
+export function siteInstallTarget(): AgentInstallTarget {
+  return {
+    ...genericInstallTarget(DOMAIN_PLACEHOLDER, KEY_PLACEHOLDER),
+    files: {
+      openwrt: `${AGENTS_RAW_URL}/agent_openwrt.sh`,
+      shell: `${AGENTS_RAW_URL}/agent.sh`,
+      python: `${AGENTS_RAW_URL}/agent.py`,
+      windows: `${AGENTS_RAW_URL}/agent.ps1`,
+      docker: `${AGENTS_RAW_URL}/docker-compose.agent.yml`,
+    },
+  };
+}
 
 /** The steps exactly as the app builds them, for the placeholder domain and key. */
 export function siteInstallSteps(platform: AgentPlatform, lang: Lang): InstallStep[] {
@@ -67,6 +85,7 @@ export const APP_LABELS = {
   'infra.add_agent': { cs: 'Přidat nový monitor', en: 'Add New Monitor' },
   'infra.type_openwrt': { cs: 'OpenWrt Router', en: 'OpenWrt Router' },
   'infra.type_vps': { cs: 'VPS Agent', en: 'VPS Agent' },
+  'infra.server_label': { cs: 'Na kterém serveru běží', en: 'Which server it runs on' },
   'nav.settings': { cs: 'Nastavení', en: 'Settings' },
   'settings.agent_token_label': { cs: 'Token pro auto-registraci agentů', en: 'Agent Auto-Registration Token' },
   'settings.agent_offline_timeout_label': {

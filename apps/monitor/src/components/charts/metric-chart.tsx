@@ -27,7 +27,7 @@ import {
 import { useChartTheme, useNow, usePrefersReducedMotion } from './use-chart-theme';
 import type { ChartData, ChartEvent } from '@/api/types';
 import { useLanguage } from '@/context/language-context';
-import { insertGaps, medianStep } from '@/lib/series-gaps';
+import { insertGaps, medianStep, onOneTimeline } from '@/lib/series-gaps';
 import { cn } from '@/lib/utils';
 
 type TranslateFn = (key: string, params?: Record<string, string | number> | string, fallback?: string) => string;
@@ -158,6 +158,8 @@ export function MetricChart({
     // Daily averages (90 d / 1 y carry a range) are never a step line - they are not counts.
     const daily = (data.range?.length ?? 0) > 0;
     const tail = silentTail(data);
+    const points = data.series.map((s) => s.points);
+    const drawn = data.stacked ? onOneTimeline(points) : points;
     const clock = (ms: number) => new Date(ms).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 
     return {
@@ -218,7 +220,7 @@ export function MetricChart({
               ...lineSeries(theme, {
                 name: s.label,
                 color: theme.series[s.tone],
-                points: s.points,
+                points: drawn[i],
                 // A wash per series is mud when two lines overlap - except when
                 // they are stacked, where each band is its own share of the total.
                 // And only from zero: a wash down to a floor taken from the data

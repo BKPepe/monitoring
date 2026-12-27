@@ -73,5 +73,8 @@ describe('Čas na veřejné stránce', () => {
     expect(span(at(2026, 12, 28, 10, 0), at(2026, 12, 28, 12, 0))).toBe('28. 12. 10:00 – 12:00');
     expect(span(at(2026, 12, 28, 22, 0), at(2026, 12, 29, 2, 0))).toBe('28. 12. 22:00 – 29. 12. 2:00');
     expect(span(at(2026, 12, 26, 14, 0), at(2026, 12, 26, 16, 0))).toBe('14:00 – 16:00');
+    // The end is today, and a bare "12:00" would belong to the day before.
+    expect(span(at(2026, 12, 25, 18, 0), at(2026, 12, 26, 12, 0))).toBe('25. 12. 18:00 – 26. 12. 12:00');
+    expect(span(at(2026, 12, 26, 22, 0), at(2026, 12, 27, 2, 0))).toBe('22:00 – 27. 12. 2:00');
   });
 });

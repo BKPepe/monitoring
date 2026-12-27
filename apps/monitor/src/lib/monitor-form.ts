@@ -22,6 +22,11 @@ export interface MonitorForm {
    */
   type: string;
   name: string;
+  /**
+   * The device of the server it is to run on, '' for none of them. null =
+   * nobody has chosen here, so it stays where it is.
+   */
+  onServer: string | null;
   target: string;
   port: string;
   category: string;
@@ -116,6 +121,8 @@ export interface MonitorPayload {
   port: number | null;
   category: string;
   asset_id: number | null;
+  /** A device of its own, for one that leaves its server. */
+  new_asset_name?: string;
   timeout: number;
   email_notifications: 0 | 1;
   sms_notifications: 0 | 1;
@@ -187,6 +194,7 @@ export function emptyMonitorForm(): MonitorForm {
   return {
     type: 'web',
     name: '',
+    onServer: null,
     target: '',
     port: '',
     category: DEFAULT_CATEGORY,
@@ -234,13 +242,42 @@ export function emptyMonitorForm(): MonitorForm {
   };
 }
 
+/** Whether it can run on a server: a server and a router run on none, and a Discord guild is no machine's. */
+export function canRunOnServer(type: string): boolean {
+  return !['vps', 'openwrt', 'discord'].includes(type);
+}
+
+/**
+ * Whether the monitor may go without a target: an agent and a job report by
+ * themselves, and a service the agent checks can have its port alone (WireGuard
+ * on a router has no process). save_monitor asks the same.
+ */
+export function targetOptional(form: Pick<MonitorForm, 'type' | 'port'>): boolean {
+  if (form.type === 'agent_service') return form.port.trim() !== '';
+  return form.type === 'vps' || form.type === 'openwrt' || form.type === 'heartbeat';
+}
+
 /** Whole minutes for a stored number of seconds, rounded up; not set = empty. */
 function minutesUp(secs: number | null | undefined): string {
   return secs != null ? String(Math.ceil(secs / 60)) : '';
 }
 
 /**
- * The form for an existing monitor.
+ * Whether the monitor's settings came with it.
+ *
+ * The server reads them apart from the list, and a failure there costs the
+ * settings and never the list. formFromMonitor fills what is missing with
+ * defaults, so a form opened without them would save 5 s, no note and no
+ * watched processes over the real ones. The timeout is the first setting the
+ * server adds and the allowed actions are the last, so a monitor it did not
+ * finish counts as one without settings.
+ */
+export function settingsCame(mon: ApiMonitor): boolean {
+  return mon.timeout != null && Array.isArray(mon.allowedActions);
+}
+
+/**
+ * The form for an existing monitor whose settings came (settingsCame).
  *
  * The settings beyond name and target are only sent to a logged-in
  * administrator (see api.php action=monitors) - fields are left at the
@@ -267,6 +304,7 @@ export function formFromMonitor(mon: ApiMonitor): MonitorForm {
   return {
     type: (mon.type || 'web').toLowerCase(),
     name: mon.name,
+    onServer: null,
     target,
     port,
     category: mon.category || DEFAULT_CATEGORY,
@@ -338,11 +376,14 @@ export function withMonitorType(form: MonitorForm, type: string): MonitorForm {
 }
 
 /**
- * The save_monitor body. `id` null is a new monitor (sent as 0); `assetId`
- * is the edited monitor's device (null gives a new one a device of its own).
+ * The save_monitor body. `id` null is a new monitor, sent as 0. `assetId` is
+ * the device it has, which it keeps unless another server was chosen. Null
+ * gives a new one a device of its own.
  */
 export function formToPayload(form: MonitorForm, id: number | null, assetId: number | null): MonitorPayload {
   const heartbeat = form.type === 'heartbeat';
+  // The type may have changed since the server was chosen.
+  const server = canRunOnServer(form.type) ? form.onServer : null;
   return {
     id: id ?? 0,
     name: form.name,
@@ -350,7 +391,8 @@ export function formToPayload(form: MonitorForm, id: number | null, assetId: num
     target: form.target,
     port: form.port ? parseInt(form.port, 10) : null,
     category: form.category,
-    asset_id: assetId,
+    asset_id: server === null ? assetId : server === '' ? null : parseInt(server, 10),
+    ...(server === '' ? { new_asset_name: form.name } : {}),
     timeout: parseInt(form.timeout, 10) || 5,
     email_notifications: form.emailNotifications ? 1 : 0,
     sms_notifications: form.smsNotifications ? 1 : 0,

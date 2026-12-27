@@ -64,6 +64,19 @@ describe('seznam vydání', () => {
     expect(text?.textContent).toBe(body.replaceAll('**', '').replace('\n\n', ''));
   });
 
+  it('příkaz ve zpětných apostrofech je kód a osamělý apostrof zůstane', () => {
+    const body = '**After the update**\n\n- Run `chmod 600 /opt/<agent>.cfg` once, then `agent.sh`. A lone ` stays.';
+    const page = show({ releases: [release('v1', { body })], readOn: null }, words, 'en');
+    const text = page.querySelector('.text');
+    expect([...(text?.querySelectorAll('li code') ?? [])].map((code) => code.textContent)).toEqual([
+      'chmod 600 /opt/<agent>.cfg',
+      'agent.sh',
+    ]);
+    expect(text?.querySelector('li')?.textContent).toBe(
+      'Run chmod 600 /opt/<agent>.cfg once, then agent.sh. A lone ` stays.'
+    );
+  });
+
   it('co přišlo z GitHubu, se nevykreslí jako HTML', () => {
     const page = show(
       {

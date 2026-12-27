@@ -20,7 +20,7 @@ import {
 import { PageHeader } from '@/components/layout/page-header';
 import { usePageChrome } from '@/components/layout/shell-context';
 import { FilterPills, type FilterOption, type FilterTone } from '@/components/filter-pills';
-import { useFindings } from '@/components/findings-list';
+import { nothingFound, useFindings } from '@/components/findings-list';
 import { CommandBlock, MuteDialog, MutedRow } from '@/components/router-recommendations';
 import { Button } from '@/components/ui/button';
 import { IconTile, type IconTileTone } from '@/components/ui/icon-tile';
@@ -29,6 +29,7 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/ui/states';
 import type { Finding, FindingsResponse, RouterRecommendation } from '@/api/types';
 import { appApi } from '@/api/app-api';
 import { useLanguage } from '@/context/language-context';
+import { everyWhileVisible } from '@/lib/every-while-visible';
 import { devicesWithoutFindings, groupByDevice } from '@/lib/findings';
 import { localeFor } from '@/lib/metric-format';
 import { cn, formatRelative } from '@/lib/utils';
@@ -212,14 +213,14 @@ function CountTile({
   severity,
   count,
   devices,
-  incomplete,
+  none,
 }: {
   severity: Severity;
   count: number;
   /** On how many devices. */
   devices: number;
-  /** A source failed: a zero is not "none" (R64). */
-  incomplete: boolean;
+  /** What a zero says. */
+  none: string;
 }) {
   const { t } = useLanguage();
   const meta = SEVERITY[severity];
@@ -234,11 +235,7 @@ function CountTile({
         <p className="figure text-2xl leading-none font-semibold">{count}</p>
         <p className="micro-label mt-1.5 break-words">{severityLabel(severity, t)}</p>
         <p className="text-muted-foreground mt-0.5 hidden truncate text-2xs sm:block">
-          {count > 0
-            ? t('insights.tile_devices', { n: devices }, `zařízení: ${devices}`)
-            : incomplete
-              ? t('insights.tile_incomplete', 'seznam není úplný')
-              : t('insights.tile_none', 'nic takového teď není')}
+          {count > 0 ? t('insights.tile_devices', { n: devices }, `zařízení: ${devices}`) : none}
         </p>
       </div>
     </div>
@@ -255,6 +252,9 @@ export function InsightsPage() {
   const [failedKey, setFailedKey] = React.useState<string | null>(null);
 
   usePageChrome({ onRefresh: reload });
+  // An open page must not go on saying "nothing to do" beside a bell that
+  // counts. Not under an open dialog: a failed answer would take it away.
+  React.useEffect(() => (muting ? undefined : everyWhileVisible(reload, 60_000)), [muting, reload]);
 
   const header = (
     <PageHeader
@@ -296,6 +296,12 @@ export function InsightsPage() {
   const muted = (Array.isArray(data.muted) ? data.muted : []).filter((f) => f.rec);
   const others = devicesWithoutFindings(data);
   const failedSources = (data.sourceErrors ?? []).length > 0;
+  // A zero is "none" only when every source answered (R64) and cron runs.
+  const none = failedSources
+    ? t('insights.tile_incomplete', 'seznam není úplný')
+    : data.collectionFresh === false
+      ? t('public.unverified', 'Stav služeb nelze ověřit')
+      : t('insights.tile_none', 'nic takového teď není');
   const devices = Array.isArray(data.devices) ? data.devices : [];
   const onDevices = (key: Severity) => devices.filter((d) => d[key] > 0).length;
 
@@ -341,13 +347,7 @@ export function InsightsPage() {
 
       <div className="grid grid-cols-3 gap-2 sm:gap-3">
         {(['critical', 'warning', 'info'] as const).map((s) => (
-          <CountTile
-            key={s}
-            severity={s}
-            count={data.counts?.[s] ?? 0}
-            devices={onDevices(s)}
-            incomplete={failedSources}
-          />
+          <CountTile key={s} severity={s} count={data.counts?.[s] ?? 0} devices={onDevices(s)} none={none} />
         ))}
       </div>
 
@@ -380,7 +380,7 @@ export function InsightsPage() {
         // An all-clear only when every source answered: next to "the list is
         // not complete" it would be a verdict nobody measured (CR-12).
         failedSources ? null : (
-          <EmptyState boxed title={t('findings.none', 'Nic k řešení - žádné zjištění.')} />
+          <EmptyState boxed title={nothingFound(data, t)} />
         )
       ) : shown.length === 0 ? (
         <EmptyState boxed title={t('insights.filter_empty', 'Filtru neodpovídá žádné upozornění.')} />

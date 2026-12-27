@@ -29,6 +29,8 @@ export interface InstallCron {
   script: string;
   phpBinary: string;
   phpBinaryFound: boolean;
+  /** cron.php with its key, for a hosting that calls an address. An older server does not send it, and only the administrator gets it. */
+  urlPath?: string | null;
 }
 
 /** A failed installer call: the server's code and its sentence. */

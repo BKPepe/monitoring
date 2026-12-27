@@ -4,11 +4,13 @@ import { localeFor } from '@/lib/metric-format';
 /**
  * Says that the figures next to it are old. A check that fails stores nothing
  * new, so a card over the stored details keeps showing them during an outage.
- * Quiet while the monitor is up or only degraded, when they are current.
+ * Quiet while the monitor is up or only degraded, when they are current. A card
+ * that knows when its figures were measured says `old` whatever the state: a
+ * server that only the agent on its machine vouches for is up as well.
  */
-export function LastKnownNote({ status, at }: { status?: string; at?: string | null }) {
+export function LastKnownNote({ status, at, old = false }: { status?: string; at?: string | null; old?: boolean }) {
   const { t, lang } = useLanguage();
-  if (status === undefined || status === 'up' || status === 'warning') return null;
+  if (!old && (status === undefined || status === 'up' || status === 'warning')) return null;
   const when = at ? new Date(at.replace(' ', 'T')).toLocaleString(localeFor(lang)) : null;
   return (
     <p role="note" className="text-warning text-xs font-medium">

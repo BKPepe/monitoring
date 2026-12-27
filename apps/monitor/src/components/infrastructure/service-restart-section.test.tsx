@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { setCsrfToken } from '@/api/app-api';
 import type { ServiceRestart, ServiceRestarts } from '@/api/types';
 import { LanguageProvider } from '@/context/language-context';
@@ -102,7 +103,7 @@ describe('služby v nastavení monitoru', () => {
     cleanup();
     stubApi({ service_restart: [{ body: server() }] });
     section('web', false);
-    expect(await screen.findByText('Služby na serveru')).toBeTruthy();
+    expect(await screen.findByText('Restart služeb')).toBeTruthy();
     expect(button('nginx').disabled).toBe(false);
   });
 
@@ -111,6 +112,7 @@ describe('služby v nastavení monitoru', () => {
     ['reloading', 'běží, načítá si nastavení', 'text-up'],
     ['activating', 'právě startuje', 'text-warning'],
     ['deactivating', 'právě se zastavuje', 'text-warning'],
+    ['exited', 'systemd u ní nevidí žádný běžící proces', 'text-warning'],
     ['inactive', 'neběží', 'text-down'],
     ['failed', 'spadla', 'text-down'],
     ['masked', 'je na serveru zakázaná, nejde spustit', 'text-warning'],
@@ -256,10 +258,12 @@ describe('služby v nastavení monitoru', () => {
 });
 
 describe('na stránce monitoru ve výpadku', () => {
-  const page = () =>
+  const page = (serverId: number | null = null) =>
     render(
       <LanguageProvider>
-        <DownServices monitorId={42} />
+        <MemoryRouter>
+          <DownServices monitorId={42} serverId={serverId} />
+        </MemoryRouter>
         <AskDialog />
       </LanguageProvider>
     );
@@ -271,13 +275,27 @@ describe('na stránce monitoru ve výpadku', () => {
     expect(container.textContent).toBe('');
   });
 
+  it('kde by restart pomohl a server ho nepovolil, vede odkaz tam, kde se povoluje', async () => {
+    stubApi({ service_restart: [{ body: nothing }] });
+    const { container } = page(7);
+    // Before the server has answered nobody knows.
+    expect(container.textContent).toBe('');
+    const link = await screen.findByRole('link', { name: 'Jak to povolit' });
+    expect(link.getAttribute('href')).toBe('/infrastructure?edit=7&tab=advanced');
+    cleanup();
+    stubApi({ service_restart: [{ body: server() }] });
+    page(7);
+    expect(await screen.findByText('Restart služeb')).toBeTruthy();
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
   it('služby, jejich stav a restart, bez nastavení', async () => {
     const { posted } = stubApi({
       service_restart: [{ body: server() }],
       service_restart_now: [{ status: 409, body: { error: 'Restart téhle služby už běží nebo čeká na agenta.' } }],
     });
     page();
-    expect(await screen.findByText('Služby na serveru')).toBeTruthy();
+    expect(await screen.findByText('Restart služeb')).toBeTruthy();
     expect(screen.queryByRole('combobox')).toBeNull();
     fireEvent.click(button('teamspeak'));
     await answer('Restartovat');

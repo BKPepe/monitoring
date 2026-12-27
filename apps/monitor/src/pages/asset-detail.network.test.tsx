@@ -92,8 +92,11 @@ const json = (body: unknown) =>
     text: () => Promise.resolve(JSON.stringify(body)),
   }) as Response;
 
+// The monitor the stubbed API answers with, a test may age its report.
+let served: Record<string, unknown> = monitor;
+
 const api = (url: string): Response => {
-  if (url.includes('action=monitors')) return json({ monitors: [monitor] });
+  if (url.includes('action=monitors')) return json({ monitors: [served] });
   if (url.includes('action=router_recommendations'))
     return json({ monitorId: 6, applicable: true, reason: null, items: [], muted: [] });
   if (url.includes('action=storage_history')) return json({ monitorId: 6, days: 90, disks: [] });
@@ -140,6 +143,7 @@ describe('Router: záložka Síť (W2-3)', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    served = monitor;
   });
 
   it('sekce WAN, LTE záloha, Wi-Fi a Rychlost linky mají kotvy, na které lze skočit', async () => {
@@ -152,6 +156,34 @@ describe('Router: záložka Síť (W2-3)', () => {
       // Focusable for a jump, but not a stop in the tab order.
       expect(target.getAttribute('tabindex'), id).toBe('-1');
     }
+  });
+
+  it('ztichlý router: stavy linek jsou „naposledy“ a uptime pomlčka', async () => {
+    const rows = (section: string) =>
+      Object.fromEntries(
+        [...(document.getElementById(section)?.querySelectorAll('.figure') ?? [])].map((v) => [
+          v.closest('div')?.firstElementChild?.textContent ?? '',
+          v.textContent,
+        ])
+      );
+    renderDetail();
+    await openTab('Síť');
+    await waitFor(() => expect(document.getElementById('net-wan')).not.toBeNull(), { timeout: 5000 });
+    expect(rows('net-wan')).toMatchObject({ Stav: 'Online', 'Ping ven přes WAN': 'odpovídá' });
+    expect(rows('net-lte')['Stav zálohy']).toMatch(/^Funkční/);
+    cleanup();
+
+    served = { ...monitor, status: 'down', agentSilent: true, reportOld: true };
+    renderDetail();
+    await openTab('Síť');
+    await waitFor(() => expect(document.getElementById('net-wan')).not.toBeNull(), { timeout: 5000 });
+    expect(rows('net-wan')).toMatchObject({
+      Stav: 'Naposledy: Online',
+      'Ping ven přes WAN': 'Naposledy: odpovídá',
+      'WAN uptime': '—',
+    });
+    expect(rows('net-lte')['LTE spojení']).toMatch(/^Naposledy: Rozhraní běží/);
+    expect(rows('net-lte')['Stav zálohy']).toMatch(/^Naposledy: Funkční/);
   });
 
   it('SQM patří k WAN, LTE má vlastní kartu a tunely jednu kartu VPN', async () => {

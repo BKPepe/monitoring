@@ -147,6 +147,7 @@ describe('Instalátor /app/setup (site W1-5)', () => {
           script: '/home/x/status/cron.php',
           phpBinary: '/usr/bin/php',
           phpBinaryFound: true,
+          urlPath: '/status/cron.php?key=abc123',
         });
       if (url.includes('action=collection_health')) return json(health);
       return json({});
@@ -162,6 +163,13 @@ describe('Instalátor /app/setup (site W1-5)', () => {
     expect(await screen.findByText('/usr/bin/php /home/x/status/cron.php')).toBeTruthy();
     expect(await screen.findByText('Čekám na první běh cronu…')).toBeTruthy();
     expect(screen.queryByText(/Cron běží/)).toBeNull();
+
+    // A hosting that calls an address gets the address, on the origin the app was opened at.
+    expect(screen.getAllByRole('tab').map((el) => el.textContent)).toEqual(['Příkaz', 'Adresa', 'crontab -e']);
+    fireEvent.click(screen.getByRole('tab', { name: 'Adresa' }));
+    expect(screen.getByText(`${window.location.origin}/status/cron.php?key=abc123`)).toBeTruthy();
+    expect(screen.getByText(/nikde nezveřejňujte/)).toBeTruthy();
+    expect(screen.queryByText('/usr/bin/php /home/x/status/cron.php')).toBeNull();
 
     fireEvent.click(screen.getByRole('tab', { name: 'crontab -e' }));
     expect(screen.getByText('* * * * * /usr/bin/php /home/x/status/cron.php')).toBeTruthy();
@@ -193,6 +201,8 @@ describe('Instalátor /app/setup (site W1-5)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Vytvořit účet a pokračovat' }));
     // Plain `php` was not found next to the site's PHP: say what to do about it.
     expect(await screen.findByText(/php: command not found/)).toBeTruthy();
+    // A server that sends no address gets no tab for one.
+    expect(screen.getAllByRole('tab').map((el) => el.textContent)).toEqual(['Příkaz', 'crontab -e']);
     await waitFor(() => expect(calls.some((c) => c.url.includes('action=collection_health'))).toBe(true));
     if (green) {
       expect(await screen.findByText(/Cron běží, první běh doběhl/)).toBeTruthy();

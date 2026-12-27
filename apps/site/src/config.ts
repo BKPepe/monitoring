@@ -17,8 +17,11 @@ export const GITHUB_REPO_URL = 'https://github.com/BKPepe/monitoring';
 /** The home of Blood Kings, whose name stands in the footer. */
 export const PORTAL_URL = 'https://bloodkings.eu/';
 
-/** Where the agent scripts are developed; "read the script first" links here. */
+/** Where the agent scripts are developed, for reading. */
 export const AGENTS_SOURCE_URL = 'https://github.com/BKPepe/monitoring-agent/blob/main/vps-agent';
+
+/** The same files as they are, for the download step. /api/agents reads the versions from here too. */
+export const AGENTS_RAW_URL = 'https://raw.githubusercontent.com/BKPepe/monitoring-agent/main/vps-agent';
 
 /**
  * The live demo: the author's own public status page in the app. ?lang asks

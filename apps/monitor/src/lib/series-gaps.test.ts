@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { insertGaps, medianStep } from './series-gaps';
+import { insertGaps, medianStep, onOneTimeline } from './series-gaps';
 
 /** How many gap markers insertGaps added. */
 const countGaps = (points: Parameters<typeof insertGaps>[0]) => insertGaps(points).length - points.length;
@@ -55,6 +55,16 @@ describe('insertGaps', () => {
     expect(countGaps(points)).toBe(0);
   });
 
+  // A check every ten seconds that skips a minute was late, not away.
+  it('calls nothing under a minute and a half a hole, however dense the series is', () => {
+    const dense = [0, 10, 20, 30, 40, 100, 110, 120, 220, 230, 240].map((s) => ({ t: s * 1000, v: 1 }));
+    expect(
+      insertGaps(dense)
+        .filter((p) => p.v == null)
+        .map((p) => p.t / 1000)
+    ).toEqual([130]);
+  });
+
   // A daily rollup steps by 24 hours; that must not read as a gap.
   it('scales to a daily series', () => {
     const day = 86_400_000;
@@ -88,5 +98,37 @@ describe('insertGaps', () => {
   it('has nothing to do without a cadence', () => {
     expect(insertGaps([at(0)])).toHaveLength(1);
     expect(insertGaps([])).toHaveLength(0);
+  });
+});
+
+describe('onOneTimeline', () => {
+  const minutes = (from: number, to: number, v: number) => Array.from({ length: to - from }, (_, i) => at(from + i, v));
+
+  it('gives every series the same times, with null where it measured nothing', () => {
+    const wan = minutes(0, 10, 40);
+    const lte = [...minutes(0, 3, 1), ...minutes(8, 10, 1)];
+    const [a, b] = onOneTimeline([wan, lte]);
+    expect(a).toEqual(wan);
+    expect(b.map((p) => p.t)).toEqual(a.map((p) => p.t));
+    expect(b.map((p) => p.v)).toEqual([1, 1, 1, null, null, null, null, null, 1, 1]);
+  });
+
+  // The source marks a hole of one series near its last sample. The other one
+  // was measured around that moment and must not be torn there.
+  it('a marker of one series tears no hole into the other', () => {
+    const wan = minutes(0, 60, 40);
+    const lte = [...minutes(0, 10, 1), at(9.5, null), ...minutes(41, 60, 1)];
+    expect(onOneTimeline([wan, lte])[0]).toEqual(wan);
+  });
+
+  it('marks a hole of all of them once, at the same place', () => {
+    const both = [...minutes(0, 10, 5), ...minutes(100, 110, 5)];
+    const [a, b] = onOneTimeline([both, both.slice(0, -1)]);
+    expect(a.filter((p) => p.v === null)).toEqual([at(10, null)]);
+    expect(b.filter((p) => p.v === null)).toEqual([at(10, null), at(109, null)]);
+  });
+
+  it('has nothing to do for series without a value', () => {
+    expect(onOneTimeline([[], [at(0, null)]])).toEqual([[], []]);
   });
 });

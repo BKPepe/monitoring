@@ -32,6 +32,9 @@ export type TrafficSource = { id: number; name: string; metric: 'net' | 'respons
 const RANGES = ['1h', '24h', '7d', '30d'] as const;
 type Range = (typeof RANGES)[number];
 
+/** How old the newest sample may be and still stand under "Aktuální": the server's own limit for a running collection. */
+const CURRENT_MS = 15 * 60_000;
+
 /** An answer and the question it answers: a stale answer reads as "loading" for the new question. */
 type Answer = { key: string } & ({ status: 'failed' } | { status: 'ok'; chart: ChartData });
 type State = { status: 'loading' } | { status: 'failed' } | { status: 'ok'; chart: ChartData };
@@ -39,10 +42,16 @@ type State = { status: 'loading' } | { status: 'failed' } | { status: 'ok'; char
 export default function DashboardTraffic({
   source,
   gatewayLatencyMs,
+  minuteKey = 0,
+  historyKey = 0,
 }: {
   source: TrafficSource;
   /** The router's latest echo to its gateway (ms), from its last report; null = not reported. */
   gatewayLatencyMs: number | null;
+  /** Moves every minute with the monitor list. */
+  minuteKey?: number;
+  /** Moves every ten minutes. */
+  historyKey?: number;
 }) {
   const { t, lang } = useLanguage();
   const now = useNow();
@@ -51,8 +60,12 @@ export default function DashboardTraffic({
   const [attempt, setAttempt] = React.useState(0);
   const traffic = source.metric === 'net';
   const title = traffic ? t('dashboard.traffic_title', 'Síťový provoz na WAN') : t('dashboard.latency_title', 'Odezva');
-  const key = `${source.id}|${source.metric}|${range}|${attempt}`;
+  const key = `${source.id}|${source.metric}|${range}`;
   const state: State = answer && answer.key === key ? answer : { status: 'loading' };
+  // Asked once, the card said "no fresh sample" about a router that reports
+  // every minute. A week or a month has tens of thousands of points and is
+  // asked for less often.
+  const again = range === '1h' || range === '24h' ? minuteKey : historyKey;
 
   React.useEffect(() => {
     let active = true;
@@ -84,17 +97,24 @@ export default function DashboardTraffic({
         });
       })
       .catch(() => {
-        if (active) setAnswer({ key, status: 'failed' });
+        // A failed refresh keeps the chart that is there. Its age says the rest.
+        if (active) setAnswer((old) => (old?.key === key && old.status === 'ok' ? old : { key, status: 'failed' }));
       });
     return () => {
       active = false;
     };
-  }, [key, source.id, source.metric, range, title]);
+  }, [key, source.id, source.metric, range, title, attempt, again]);
 
   const shown = state.status === 'ok' ? displayData(state.chart) : null;
   const primary = shown?.series[0];
   const summary = primary ? summarizeSeries(primary.points) : null;
   const fresh = primary ? isFresh(primary.points, now) : false;
+  const tail = primary?.points[primary.points.length - 1];
+  const current = fresh || (tail?.v != null && now - tail.t <= CURRENT_MS);
+  const missing = current ? undefined : t('dashboard.no_fresh_sample', 'bez čerstvého měření');
+  const time =
+    tail &&
+    new Date(tail.t).toLocaleTimeString(lang === 'en' ? 'en-GB' : 'cs-CZ', { hour: '2-digit', minute: '2-digit' });
   const unit = primary?.unit ?? '';
   // One decimal: a minute average of a line does not have two.
   const fmt = (v: number | null | undefined) => (v == null ? null : formatNumber(v, lang, v >= 100 ? 0 : 1));
@@ -138,7 +158,10 @@ export default function DashboardTraffic({
       ) : state.status === 'failed' ? (
         <ErrorState
           message={t('dashboard.traffic_failed', 'Průběh se nepodařilo načíst.')}
-          onRetry={() => setAttempt((n) => n + 1)}
+          onRetry={() => {
+            setAnswer(null);
+            setAttempt((n) => n + 1);
+          }}
         />
       ) : summary && summary.count > 0 && shown ? (
         <>
@@ -160,14 +183,17 @@ export default function DashboardTraffic({
               secondary={unit}
             />
             {/* "Now" only while the newest sample is fresh: a router that went
-                quiet an hour ago has no current throughput. */}
+                quiet an hour ago has no current throughput. One a few minutes
+                old says when it was measured. */}
             <StatBlock
               variant="plain"
               size="xs"
               label={t('metric.current', 'Aktuální')}
-              value={fresh ? fmt(summary.last?.v) : null}
+              value={current ? fmt(summary.last?.v) : null}
               secondary={unit}
-              hint={fresh ? undefined : t('dashboard.no_fresh_sample', 'bez čerstvého měření')}
+              hint={
+                missing ?? (fresh ? undefined : t('dashboard.sample_at', { time: time ?? '' }, `naměřeno v ${time}`))
+              }
             />
             {traffic ? (
               <StatBlock
@@ -176,9 +202,9 @@ export default function DashboardTraffic({
                 label={t('rsvc.wan_latency', 'Odezva WAN')}
                 // From the router's last report: as old as its traffic, so it
                 // goes when "Aktuální" goes (R66).
-                value={!fresh || gatewayLatencyMs == null ? null : formatNumber(gatewayLatencyMs, lang, 0)}
+                value={!current || gatewayLatencyMs == null ? null : formatNumber(gatewayLatencyMs, lang, 0)}
                 secondary="ms"
-                hint={fresh ? undefined : t('dashboard.no_fresh_sample', 'bez čerstvého měření')}
+                hint={missing}
               />
             ) : (
               <StatBlock

@@ -25,7 +25,7 @@ interface Region {
  * something untrue. Only what is in `checked_from` is listed -
  * including an honest "location not given" for rows without one.
  */
-export function RegionsPanel() {
+export function RegionsPanel({ refreshKey = 0 }: { refreshKey?: number }) {
   const { t, lang } = useLanguage();
   const [regions, setRegions] = React.useState<Region[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -35,7 +35,9 @@ export function RegionsPanel() {
     fetch('/status/api.php?action=regions&days=7', { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((d) => {
-        if (active && Array.isArray(d?.regions)) setRegions(d.regions);
+        if (!active || !Array.isArray(d?.regions)) return;
+        setRegions(d.regions);
+        setError(null);
       })
       .catch(() => {
         if (active) setError(t('regions.load_error', 'Přehled měřicích míst se nepodařilo načíst.'));
@@ -43,7 +45,7 @@ export function RegionsPanel() {
     return () => {
       active = false;
     };
-  }, [t]);
+  }, [t, refreshKey]);
 
   const total = regions?.reduce((sum, r) => sum + r.checks, 0) ?? 0;
 

@@ -42,6 +42,8 @@ function monitor(type: string, extra: Record<string, unknown>) {
     agentLastSeen: null,
     hostname: null,
     os: null,
+    timeout: 5,
+    allowedActions: [],
     ...extra,
   };
 }

@@ -1,4 +1,4 @@
-import type { SmartState, StorageDisk } from '@/api/types';
+import type { SmartState, StorageDisk, StorageDiskSmart } from '@/api/types';
 
 /**
  * How one disk of `storage_disks[]` reads on the page (agent 0.1.7).
@@ -44,6 +44,34 @@ const STATE_VERDICT: Record<SmartState, DiskVerdict> = {
 /** States whose values are those of the PREVIOUS reading. */
 const KEEPS_LAST_READING: ReadonlySet<SmartState> = new Set(['standby', 'error', 'stuck']);
 
+/**
+ * Does the disk fail? The same question as the server's bk_disk_fails(): the
+ * verdict, a prefail attribute at its threshold (bits 3 and 4 of smartctl's
+ * exit status) or an NVMe warning other than the temperature. smartctl calls
+ * the test of an NVMe disk failed for every warning, so one whose only warning
+ * is the temperature is asked about first.
+ */
+function diskFails(smart: StorageDiskSmart): boolean {
+  const bits = num(smart.exit_bits);
+  const warning = num(smart.critical_warning);
+  if (warning === 0x02) return false;
+  return (
+    smart.state === 'failing' ||
+    smart.passed === false ||
+    (bits !== null && (bits & 0x18) !== 0) ||
+    (warning !== null && (warning & 0x3d) !== 0)
+  );
+}
+
+/**
+ * Bit 1 of an NVMe critical warning: the drive itself says it is outside its
+ * temperature limits. The bit is tested only on a warning the drive sent.
+ */
+function diskSaysHot(smart: StorageDiskSmart | null | undefined): boolean {
+  const warning = num(smart?.critical_warning);
+  return warning !== null && (warning & 0x02) !== 0;
+}
+
 export function diskVerdict(disk: StorageDisk): DiskVerdict {
   const smart = disk.smart;
   const verdict = smart ? STATE_VERDICT[smart.state] : undefined;
@@ -51,13 +79,14 @@ export function diskVerdict(disk: StorageDisk): DiskVerdict {
 
   if (KEEPS_LAST_READING.has(smart.state)) {
     // A disk that failed its last reading has not recovered by falling asleep.
-    if (smart.passed === false) return STATE_VERDICT.failing;
+    if (diskFails(smart)) return STATE_VERDICT.failing;
     // "Values are from {ago}" would point at a reading that never happened.
     if (smart.checked_at == null) {
       if (smart.state === 'standby') return { tone: 'muted', key: 'storage.smart_standby_never' };
       if (smart.state === 'error') return { tone: 'warning', key: 'storage.smart_error_never' };
     }
   }
+  if (smart.state === 'failing' && !diskFails(smart)) return { tone: 'warning', key: 'storage.smart_hot' };
   return verdict;
 }
 
@@ -86,11 +115,7 @@ export function tempTone(disk: StorageDisk): HealthTone {
   const temp = num(disk.smart?.temperature_c);
   if (temp === null) return 'muted';
   const limit = tempClassLimit(disk);
-  // Bit 1 of an NVMe critical warning: the drive itself says it is over its
-  // threshold. The bit is tested only on a warning the drive actually sent.
-  const criticalWarning = num(disk.smart?.critical_warning);
-  const driveSaysHot = criticalWarning !== null && (criticalWarning & 0x02) !== 0;
-  if (temp >= limit || driveSaysHot) return 'down';
+  if (temp >= limit || diskSaysHot(disk.smart)) return 'down';
   return temp >= limit - 10 ? 'warning' : 'up';
 }
 

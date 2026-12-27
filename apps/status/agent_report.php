@@ -312,6 +312,14 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         // report is its recovery - record it in the event log for the digest.
         if (!empty($old_details['agent_alert_sent'])) {
             log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'agent_connected', 'Agent se znovu ozval');
+            // A server or a router comes back with its "up". Any other monitor ran all
+            // the time, so whoever heard of the silence hears of its end here. "held"
+            // means that nobody did.
+            if ($old_details['agent_alert_sent'] === true && !in_array($monitor['type'], ['vps', 'openwrt'], true)) {
+                $bk_silent_since = (int)($old_details['agent_last_seen'] ?? 0);
+                $bk_pending_notifications[] = ['agent_online', bk_agent_label((string)$monitor['type']) . " monitoru '{$monitor['name']}' zase hlásí data"
+                    . ($bk_silent_since > 0 ? ', mlčel ' . bk_format_duration_secs($bk_now - $bk_silent_since) : '') . '.'];
+            }
         }
     
         // Preset > monitor > default. The preset editor offered thresholds, but
@@ -558,9 +566,12 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             // Always written, null while the list comes: the merge below
             // keeps a key that is not there.
             'processes_unknown_since' => $bk_watched['unknown_since'],
-            'version' => bk_agent_str($data, 'version', 32),
-            // Explicit key: 'version' gets overwritten by the SERVICE version
-            // when details are merged (TS3 etc.) - the agent version must survive under its own name.
+            // The version of the SERVICE where cron checks one (a game server with
+            // an agent on its machine), of the agent on a server and a router. Both
+            // wrote here, so the public page called the agent's number the version
+            // of the game until the next check. The agent's has its own name.
+            'version' => in_array(strtolower((string)$monitor['type']), ['vps', 'openwrt'], true)
+                ? bk_agent_str($data, 'version', 32) : ($old_details['version'] ?? null),
             'agent_version' => bk_agent_str($data, 'version', 32),
             'uptime' => bk_agent_int($data, 'uptime'),
             'smart' => bk_agent_str($data, 'smart', 255),
@@ -656,6 +667,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'oom_told_at' => $bk_machine_alerts['state']['oom_told_at'],
             'reboot_told_at' => $bk_machine_alerts['state']['reboot_told_at'],
             'smart_told' => $bk_machine_alerts['state']['smart_told'],
+            'smart_hot' => $bk_machine_alerts['state']['smart_hot'],
             'ups_since' => $bk_machine_alerts['state']['ups_since'],
             'ups_told' => $bk_machine_alerts['state']['ups_told'],
             'services_failed' => $bk_machine_alerts['state']['services_failed'],
@@ -788,7 +800,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
                     // keeps the latches it earned, it does not get them rewritten.
                     bk_storage_state_save($pdo, $bk_storage['ids'], $bk_eval['states']);
                     foreach (array_merge($bk_storage['events'], $bk_eval['events']) as $bk_ev) {
-                        $bk_pending_notifications[] = [$bk_ev['status'], $bk_ev['message']];
+                        $bk_pending_notifications[] = [$bk_ev['status'], $bk_ev['message'], bk_storage_about($bk_ev)];
                         log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], $bk_ev['type'], $bk_ev['message']);
                     }
                 }
@@ -803,7 +815,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         $bk_fs = bk_fs_alert_eval($data['filesystems'] ?? null, $old_details['fs_alerts'] ?? [], $hdd_threshold, $bk_now);
         $new_data['fs_alerts'] = $bk_fs['state'];
         foreach ($bk_fs['events'] as $bk_ev) {
-            $bk_pending_notifications[] = [$bk_ev['status'], $bk_ev['message']];
+            $bk_pending_notifications[] = [$bk_ev['status'], $bk_ev['message'], bk_storage_about($bk_ev)];
             log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], $bk_ev['type'], $bk_ev['message']);
         }
 
@@ -848,6 +860,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             // The number of the LTE cell. It says where the router stands, and
             // nothing needs to know that. Agents up to 0.1.15 still send it.
             'lte_cell_id',
+            // The server's own notes about the archive (bk_unwatched), which
+            // every availability reads as they are.
+            'restored_at', 'unwatched',
         ];
         $bk_passthrough_added = 0;
         foreach ($data as $bk_key => $bk_val) {
@@ -865,6 +880,10 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
                 // Strings get the same 8 KB cap as the lists below - the details
                 // column is 64 KB for everything together.
                 if (is_string($bk_val) && strlen($bk_val) > 8192) {
+                    // The last one that did fit is not the present one, here nor below.
+                    if (isset($old_details[$bk_key])) {
+                        $new_data[$bk_key] = null;
+                    }
                     $bk_ingest_issues = bk_ingest_issue_add($bk_ingest_issues, 'passthrough_too_large', $bk_key, strlen($bk_val));
                     continue;
                 }
@@ -878,6 +897,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
                     $new_data[$bk_key] = $bk_val;
                     $bk_passthrough_added++;
                 } else {
+                    if (isset($old_details[$bk_key])) {
+                        $new_data[$bk_key] = null;
+                    }
                     $bk_ingest_issues = bk_ingest_issue_add($bk_ingest_issues, 'passthrough_too_large', $bk_key, $encoded === false ? null : strlen($encoded));
                 }
             }
@@ -890,7 +912,14 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             }
         }
     
-        // Process the TeamSpeak statistics from the agent (when sent)
+        // Process the TeamSpeak statistics from the agent (when sent). Without an
+        // answer for this voice server nobody knows who is on it: the number
+        // from hours ago went on as the present one.
+        foreach (['ts3_clients_online', 'ts3_clients_max', 'ts3_name'] as $bk_ts_key) {
+            if (isset($old_details[$bk_ts_key])) {
+                $new_data[$bk_ts_key] = null;
+            }
+        }
         if (isset($data['teamspeak_servers']) && is_array($data['teamspeak_servers'])) {
             // The voice port, as check_teamspeak() reads it: from the target, or
             // TeamSpeak's default. monitors.port is the ServerQuery port the check
@@ -1029,8 +1058,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         // missing processes, which decide the verdict while the list is unread,
         // and the disks and services that have been told: without them they
         // would be told again. Without units_failed the next list would count
-        // as the first one and what failed meanwhile would never be told.
-        $bk_details_protected = ['fs_alerts', 'ingest_issues', 'wan_counters_prev', 'missing_processes', 'smart_told', 'services_failed', 'units_failed', 'fs_readonly'];
+        // as the first one and what failed meanwhile would never be told, and
+        // without unwatched a stay in the archive would turn into an outage.
+        $bk_details_protected = ['unwatched', 'fs_alerts', 'ingest_issues', 'wan_counters_prev', 'missing_processes', 'smart_told', 'smart_hot', 'services_failed', 'units_failed', 'fs_readonly'];
         $bk_details_carried = $ow_report_reduced
             ? array_values(array_filter((array)($old_details['details_dropped'] ?? []), 'is_string'))
             : [];
@@ -1473,7 +1503,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
                 $merged_details_arr['latency_alert_sent'] = $bk_slow['sent'];
                 $pdo->prepare('UPDATE monitors SET last_details = ? WHERE id = ?')->execute([
                     bk_details_fit($merged_details_arr, $bk_details_limit, $bk_details_protected, $bk_details_carried)['json'], $monitor_id]);
-                $bk_pending_notifications[] = [$bk_slow['status'], $bk_slow['message']];
+                if ($bk_slow['status'] !== null) {
+                    $bk_pending_notifications[] = [$bk_slow['status'], $bk_slow['message']];
+                }
             }
         } else {
             // For other monitor types just store the load data (status is driven by the network check in cron)

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { DashboardPage } from './dashboard';
 
@@ -108,11 +108,16 @@ function attentionCount(): string | null | undefined {
   return heading.querySelector('span')?.textContent;
 }
 
-function renderPage() {
+/** @param alerts What the shell's bell counts, null = not known. */
+function renderPage(alerts: number | null = 0) {
   return render(
     <LanguageProvider>
       <MemoryRouter initialEntries={['/?view=panels']}>
-        <DashboardPage />
+        <Routes>
+          <Route element={<Outlet context={alerts} />}>
+            <Route path="*" element={<DashboardPage />} />
+          </Route>
+        </Routes>
       </MemoryRouter>
     </LanguageProvider>
   );
@@ -193,6 +198,17 @@ describe('Věta nad prstencem a stavy zařízení (W2-1, V-18)', () => {
     expect(chips.map((c) => c.textContent)).toEqual(['Výpadek: 1', 'Online: 1']);
     expect(screen.queryByText(/Vaše zařízení|ONLINE ·|Online ·/)).toBeNull();
   });
+
+  it('kartu má i stroj, jehož agent hlásí do monitoru TeamSpeaku, ale ne TeamSpeak bez agenta', async () => {
+    const seen = Math.floor(Date.now() / 1000) - 60;
+    const voice = monitor({ id: 6, name: 'Hlasový server', type: 'teamspeak', agentLastSeen: seen, cpu: 7, ram: 21 });
+    const guest = monitor({ id: 7, name: 'Cizí TeamSpeak', type: 'teamspeak', agentLastSeen: null });
+    vi.stubGlobal('fetch', vi.fn(api([...FLEET, voice, guest])));
+    renderPage();
+
+    const heading = await screen.findByRole('heading', { name: /^Routery a servery/ });
+    expect(heading.textContent).toBe('Routery a servery2');
+  });
 });
 
 describe('Historie dostupnosti: nejhorší první (charts-16)', () => {
@@ -253,6 +269,27 @@ describe('Vyžaduje pozornost: stejná pravidla jako zvonek (CR-5, CORR-4)', () 
     expect(await screen.findByText('Žádný výpadek ani varování')).toBeTruthy();
     expect(attentionCount()).toBe('0');
     expect(screen.queryByText('SSL certifikát vyprší za 20 dní')).toBeNull();
+  });
+
+  // A lost main line behind the backup, a failing disk: every monitor is up,
+  // and the list of this page knows of neither.
+  it('co našel jen server, není „vše v normálu“ a vede na upozornění', async () => {
+    vi.stubGlobal('fetch', vi.fn(api([monitor({ id: 3, name: 'Blog' })])));
+    renderPage(2);
+
+    const link = await screen.findByRole('link', { name: /Upozornění k řešení: 2/ });
+    expect(link.getAttribute('href')).toBe('/insights');
+    expect(screen.getByTestId('fleet-verdict-sentence').dataset.state).toBe('warning');
+    expect(screen.queryByText(/Nic nevyžaduje pozornost/)).toBeNull();
+    expect(attentionCount()).toBeUndefined();
+  });
+
+  it('dokud počet upozornění nikdo nezná, netvrdí ani jedno', async () => {
+    vi.stubGlobal('fetch', vi.fn(api([monitor({ id: 3, name: 'Blog' })])));
+    renderPage(null);
+
+    expect(await screen.findAllByText('Žádný výpadek')).toHaveLength(2);
+    expect(screen.queryByText(/Nic nevyžaduje pozornost|ani varování/)).toBeNull();
   });
 
   it('nová verze agenta je v seznamu, ale nepočítá se jako problém', async () => {

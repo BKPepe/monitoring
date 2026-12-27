@@ -8,7 +8,8 @@ import { WebsitesPage } from './websites';
 /**
  * R46: the cPanel block said "UAPI OK" whatever the exporter sent: figures of
  * the whole server from its fallbacks, or none at all.
- */ const json = (body: unknown, status = 200) =>
+ */
+const json = (body: unknown, status = 200) =>
   ({
     ok: status >= 200 && status < 300,
     status,
@@ -28,7 +29,7 @@ const web = (id: number, name: string, status: string, extra: Record<string, unk
   ...extra,
 });
 
-function show(cpanel: Record<string, unknown>) {
+function show(cpanel: Record<string, unknown>, more: Record<string, unknown> = {}) {
   vi.stubGlobal(
     'fetch',
     vi.fn((input: RequestInfo | URL) => {
@@ -38,7 +39,9 @@ function show(cpanel: Record<string, unknown>) {
           json({ authenticated: true, user: { id: 1, username: 'a', role: 'admin' }, csrfToken: 't' })
         );
       if (url.includes('action=monitors'))
-        return Promise.resolve(json({ monitors: [web(1, 'Eshop', 'up', { details: { cpanel_stats: cpanel } })] }));
+        return Promise.resolve(
+          json({ monitors: [web(1, 'Eshop', 'up', { details: { cpanel_stats: cpanel, ...more } })] })
+        );
       return Promise.resolve(json({}));
     })
   );
@@ -65,6 +68,15 @@ describe('Weby: zdroj hodnot z cPanelu', () => {
   it('hodnoty za celý server to řeknou', async () => {
     show({ disk: { percent: 42, formatted: '850 GB / 2 TB (celý disk serveru)', source: 'filesystem' } });
     expect(await screen.findByText('Část hodnot za celý server')).toBeTruthy();
+    expect(screen.queryByText('UAPI OK')).toBeNull();
+  });
+
+  it('hodnoty, po kterých už žádná odpověď nepřišla, jsou jen poslední známé', async () => {
+    show(
+      { disk: { percent: 40, formatted: '4 GB / 10 GB' } },
+      { cpanel_stats_error: { error: 'HTTP status kód: 403' } }
+    );
+    expect(await screen.findByText('Poslední známé hodnoty')).toBeTruthy();
     expect(screen.queryByText('UAPI OK')).toBeNull();
   });
 

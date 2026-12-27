@@ -13,7 +13,9 @@ An open-source, ultra-fast server and service status monitoring application buil
 * `hosting_panel.php` - A device's link to the control panel of its hosting (SolusVM 1): is the server switched on, as its provider sees it, and switching it on when it went off.
 * `agent_alerts.php` - What a machine says of itself that somebody should hear about: a restart, processes ended for lack of memory, a failing disk, the battery and a failed service.
 * `service_restart.php` - Restarting a service on a server that allows it, after an administrator's click or by itself when its monitor is down. The lost WAN of a router that runs on its backup is restarted from here too.
+* `monitor_server.php` - Which server a service runs on, and what that server's state says about it: a service of a server that is down is down with it, and one that is down while its server runs has to be started again there. Worked out for the pages of the app, never stored.
 * `domains.php` - When the registration of a website's domain ends: the day its registry says (RDAP or WHOIS) or an administrator typed in, and the messages ahead of it.
+* `update_notice.php` - Whether a newer release is out: what a copy installed from a released ZIP asks GitHub once a day, and the e-mail about it.
 * `node_api.php` - API endpoint for remote probes that measure from other locations.
 * `agent_api.php` - Ingestion API for VPS and OpenWrt system telemetry agents.
 * `agent_report.php` - `bk_agent_report()`, what `agent_api.php` does with an agent's full report once its key named a monitor.
@@ -26,6 +28,7 @@ An open-source, ultra-fast server and service status monitoring application buil
 * `migrations.php` - The schema migrations (one ordered list and the runner that applies it) and the one-time data fixes, each run once per database.
 * `functions.php` - Core measurement library, the senders of every channel (e-mail, SMS, WhatsApp, Pushover, PagerDuty, webhooks), and TOTP engine. It only defines functions. The tests require it without a database.
 * `alerts.php` - `trigger_notifications()`, what goes out when the state of a monitor changes: who hears about it, on which channels and in what words.
+* `lib/` - PHPMailer, which sends the e-mails. The released package has it, the repository does not: `scripts/assemble-php-lib.sh` fetches it.
 * `bootstrap.php` - What every page and endpoint that uses `functions.php` and `alerts.php` loads first: `db.php`, the library, and the check of a signed-in account's role.
 * `schema.sql` - Complete MySQL database structure.
 
@@ -35,7 +38,7 @@ An open-source, ultra-fast server and service status monitoring application buil
 1. Upload the `status/` and `app/` directories side by side to your web server
    document root (e.g., `public_html/status/` and `public_html/app/`).
 2. Create an empty MySQL/MariaDB database and a user with all privileges on it
-   (in cPanel: **MySQL Databases**).
+   in your hosting panel.
 3. Open `https://YOUR-DOMAIN/app/setup` (any page under `/status/` sends you
    there while the install is unfinished). The installer:
    * tests the database connection and writes `config.php` from
@@ -44,7 +47,8 @@ An open-source, ultra-fast server and service status monitoring application buil
    * imports `schema.sql`;
    * creates the first administrator (`schema.sql` creates no account and
      there is no default password);
-   * prints the exact cron line for this directory and waits for its first run.
+   * prints the exact cron line for this directory, and the address for a
+     hosting that calls one instead, and waits for the first run.
 
    Once the database connects and an account exists, every installer step is
    refused. A `config.php` you write by hand from `config.sample.php` works too;
@@ -64,11 +68,18 @@ To deploy automatically without committing passwords:
 ---
 
 ## 3. Active Probing Cron Setup
-To execute active probes every 1–5 minutes, set up a server CLI cron job. The
-installer's last step prints this line with the real path and PHP binary:
+The checks run every minute from a cron job. The installer's last step prints
+this line with the real path and PHP binary:
 ```bash
 * * * * * php -q /path/to/status/cron.php >/dev/null 2>&1
 ```
+Some hosting companies call an address instead of running a command. Give them
+this one, with the key from the settings in `/app` (the field shows the whole
+address below it):
+```
+https://YOUR-DOMAIN/status/cron.php?key=YOUR_CRON_KEY
+```
+The caller does not have to wait for the answer, the run finishes without it.
 
 ---
 

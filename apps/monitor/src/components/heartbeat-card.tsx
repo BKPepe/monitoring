@@ -104,7 +104,9 @@ export function HeartbeatCard({ monitorId }: { monitorId: number }) {
       ? t('hb.state_up', 'Hlásí se včas')
       : info.state === 'down'
         ? t('hb.state_down', 'Neozvala se')
-        : t('hb.state_unknown', 'Zatím bez signálu');
+        : info.lastSignalAt
+          ? t('hb.state_waiting', 'Čeká na další hlášení')
+          : t('hb.state_unknown', 'Zatím bez signálu');
 
   return (
     <div data-slot="well" className="bg-inset rounded-xl border border-border space-y-4 p-5">
@@ -128,7 +130,8 @@ export function HeartbeatCard({ monitorId }: { monitorId: number }) {
       </div>
 
       {/* The state in plain words - "unknown" without an explanation looks like an
-          error, yet it only means the job has not run yet. */}
+          error, yet the job has only not run yet, or it was to report while the
+          monitoring itself was out of reach. */}
       {info.stateReason && <p className="text-muted-foreground text-xs">{info.stateReason}</p>}
 
       {info.lastResult === 'fail' && (

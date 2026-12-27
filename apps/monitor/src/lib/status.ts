@@ -17,8 +17,8 @@ import type { ApiMonitor } from '@/api/app-api';
  * (nothing is wrong, it is new) and an agent that stopped talking (something
  * may be very wrong). One word and one colour for both either cried wolf on
  * every new monitor or hid a dead agent in grey. Owner decision 5.10 splits
- * it: waiting for the first data is neutral dashed grey, a silent agent keeps
- * the warning colour.
+ * it: waiting for data is neutral dashed grey, a silent agent keeps the
+ * warning colour.
  *
  * Keys, tones and icons match the server map one for one, so a chip in the
  * SPA and a line in the e-mail name the same state the same way.
@@ -100,7 +100,7 @@ export function statusLabel(key: StatusKey, t: TranslateFn): string {
     case 'paused':
       return t('common.paused', 'Pozastaveno');
     case 'unknown_new':
-      return t('status.key_unknown_new', 'Čeká na první data');
+      return t('status.key_unknown_new', 'Čeká na data');
     case 'unknown_stale':
       return t('status.key_unknown_stale', 'Agent mlčí');
   }
@@ -115,8 +115,8 @@ export function statusFilterParam(key: StatusKey): string {
  * Order the fleet is read in: what is broken first, what is fine last. The
  * table used to be in API order, so a dead service could sit below thirty
  * green rows and only the Offline tab brought it up - which then hid the
- * warnings. Children of an agent are placed by nestUnderAgents afterwards,
- * so this only moves the parents.
+ * warnings. nestUnderServers puts the services of a server under it
+ * afterwards, where the first of them stands.
  */
 export const STATUS_RANK: Record<ApiMonitor['status'], number> = {
   down: 0,

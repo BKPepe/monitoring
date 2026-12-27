@@ -32,15 +32,19 @@ export interface ShellCounts {
   incidentsState: CountState;
   findings: FindingCounts | null;
   findingsState: CountState;
+  /** The server said that cron does not run: what the counts are about is the last known state. */
+  collectionStopped: boolean;
   refresh: () => Promise<void>;
 }
 
 const POLL_MS = 60_000;
 
 /** A summary we can trust: a number total and three number counts. Anything else is "unknown". */
-export function readFindingsSummary(data: unknown): { counts: FindingCounts; incomplete: boolean } | null {
+export function readFindingsSummary(
+  data: unknown
+): { counts: FindingCounts; incomplete: boolean; collectionStopped: boolean } | null {
   if (typeof data !== 'object' || data === null) return null;
-  const d = data as { total?: unknown; counts?: unknown; sourceErrors?: unknown };
+  const d = data as { total?: unknown; counts?: unknown; sourceErrors?: unknown; collectionFresh?: unknown };
   if (typeof d.total !== 'number' || typeof d.counts !== 'object' || d.counts === null) return null;
   const c = d.counts as Record<string, unknown>;
   // After a valid total, a severity the server left out had no finding: 0.
@@ -48,6 +52,7 @@ export function readFindingsSummary(data: unknown): { counts: FindingCounts; inc
   return {
     counts: { critical: n(c.critical), warning: n(c.warning), info: n(c.info) },
     incomplete: Array.isArray(d.sourceErrors) && d.sourceErrors.length > 0,
+    collectionStopped: d.collectionFresh === false,
   };
 }
 
@@ -63,6 +68,7 @@ export function useShellCounts(enabled = true): ShellCounts {
   const [incidentsState, setIncidentsState] = React.useState<CountState>('loading');
   const [findings, setFindings] = React.useState<FindingCounts | null>(null);
   const [findingsState, setFindingsState] = React.useState<CountState>('loading');
+  const [collectionStopped, setCollectionStopped] = React.useState(false);
   const alive = React.useRef(true);
 
   const refresh = React.useCallback(async () => {
@@ -94,6 +100,7 @@ export function useShellCounts(enabled = true): ShellCounts {
           if (summary) {
             setFindings(summary.counts);
             setFindingsState(summary.incomplete ? 'incomplete' : 'ok');
+            setCollectionStopped(summary.collectionStopped);
           } else {
             setFindingsState('failed');
           }
@@ -115,10 +122,25 @@ export function useShellCounts(enabled = true): ShellCounts {
     };
   }, [enabled, refresh]);
 
-  return { openIncidents, incidentsState, findings, findingsState, refresh };
+  return { openIncidents, incidentsState, findings, findingsState, collectionStopped, refresh };
 }
 
 /** The findings that ask for action: critical and warning. Info is not an alert. */
 export function attentionCount(findings: FindingCounts | null): number | null {
   return findings ? findings.critical + findings.warning : null;
+}
+
+/**
+ * The same count for a page that speaks about the whole fleet (the shell
+ * hands it over as the context of its Outlet). 0 only after a fresh and
+ * complete answer about states somebody still checks, like the bell's
+ * "all OK", otherwise null: not known.
+ */
+export function knownAttention({
+  findings,
+  findingsState,
+  collectionStopped,
+}: Pick<ShellCounts, 'findings' | 'findingsState' | 'collectionStopped'>) {
+  const count = attentionCount(findings);
+  return count === 0 && (findingsState !== 'ok' || collectionStopped) ? null : count;
 }

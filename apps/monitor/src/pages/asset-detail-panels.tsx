@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Link } from 'react-router';
 import { ChevronDown, ChevronRight, Cpu, Gauge, Globe, HardDrive, Users, Wifi } from 'lucide-react';
+import type { MonitorServer } from '@/api/app-api';
 import type { ChartData, MetricPoint, StorageDisk, WifiRadio } from '@/api/types';
 import { MetricChart } from '@/components/charts/metric-chart';
 import { displayData, formatChartTime, summarizeSeries } from '@/components/charts/chart-style';
@@ -8,6 +9,7 @@ import { HealthBreakdown, HealthRing } from '@/components/health-ring';
 import { HealthDeductions } from '@/components/health-deductions';
 import { RangeMeter } from '@/components/meter';
 import { MonitorTypeIcon } from '@/components/monitor-type-icon';
+import { ServerLine } from '@/components/on-server';
 import { StatBlock, StatRow } from '@/components/stat-block';
 import { Panel } from '@/components/ui/panel';
 import { Pill, type PillTone } from '@/components/ui/pill';
@@ -54,6 +56,9 @@ export type AssetHealthState =
 
 // ------------------------------------------------------------------ header
 
+const crumbLink =
+  'focus-visible:ring-ring hover:text-foreground rounded-sm font-medium focus-visible:ring-2 focus-visible:outline-none';
+
 /**
  * The header card (NetPulse device header): where the device sits, what it
  * is, its state in words, its actions, and the health ring with what the
@@ -67,6 +72,8 @@ export function AssetHeaderPanel({
   kind,
   subtitle,
   breadcrumb,
+  server,
+  now,
   statusKey,
   maintenance,
   maintenanceStart,
@@ -77,7 +84,11 @@ export function AssetHeaderPanel({
   name: string;
   kind: string;
   subtitle: string;
-  breadcrumb: string[];
+  /** Between "Infrastruktura" and the name. One with an address is a link. */
+  breadcrumb: { label: string; to?: string }[];
+  /** The server a service runs on, null when it runs on none or the user may not see it. */
+  server: MonitorServer | null;
+  now: number;
   statusKey: StatusKey;
   maintenance: MaintenanceState;
   /** When a scheduled window begins, as the server sent it. */
@@ -113,19 +124,22 @@ export function AssetHeaderPanel({
         >
           <ol className="flex flex-wrap items-center gap-1.5">
             <li>
-              <Link
-                to="/infrastructure"
-                className="focus-visible:ring-ring hover:text-foreground rounded-sm font-medium focus-visible:ring-2 focus-visible:outline-none"
-              >
+              <Link to="/infrastructure" className={crumbLink}>
                 {t('nav.infrastructure', 'Infrastruktura')}
               </Link>
             </li>
             {breadcrumb
-              .filter((c) => c !== 'Infrastructure' && c !== 'Infrastruktura')
-              .map((crumb) => (
-                <li key={crumb} className="flex items-center gap-1.5">
+              .filter(({ label }) => label !== 'Infrastructure' && label !== 'Infrastruktura')
+              .map(({ label, to }) => (
+                <li key={label} className="flex items-center gap-1.5">
                   <span aria-hidden="true">/</span>
-                  {crumb}
+                  {to ? (
+                    <Link to={to} className={crumbLink}>
+                      {label}
+                    </Link>
+                  ) : (
+                    label
+                  )}
                 </li>
               ))}
             <li className="text-foreground flex items-center gap-1.5 font-medium" aria-current="page">
@@ -147,8 +161,9 @@ export function AssetHeaderPanel({
         <div className="min-w-0 flex-1">
           <h1 className="text-xl font-semibold tracking-tight break-words sm:text-2xl">{name}</h1>
           <p className="text-muted-foreground mt-0.5 text-sm break-words">{subtitle}</p>
+          {server && <ServerLine server={server} now={now} className="mt-1" />}
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {/* One status vocabulary (C-11): "Agent mlčí" and "Čeká na první data" are two states. */}
+            {/* One status vocabulary (C-11): "Agent mlčí" and "Čeká na data" are two states. */}
             <Pill tone={PILL[meta.variant]} dot pulse={statusKey === 'up'}>
               {statusLabel(statusKey, t)}
             </Pill>
@@ -490,6 +505,10 @@ export function LatencyPanel({
   );
 }
 
+/** What stands under a panel's title when its figures are not the present ones. */
+const lastReport = (old: boolean, t: T) =>
+  old ? t('last_known.report', 'Z posledního hlášení, není to živý stav') : undefined;
+
 // ---------------------------------------------------------------------- WAN
 
 /**
@@ -500,37 +519,45 @@ export function LatencyPanel({
  */
 export function WanPanel({
   d,
+  old,
   chart,
   metricHref,
   className,
 }: {
   d: Record<string, any>;
+  /** The report is not the present any more (reportIsOld): the state is the last known one. */
+  old: boolean;
   chart: ChartData | null;
   metricHref: (id: string) => string;
   className?: string;
 }) {
   const { t, lang } = useLanguage();
   const wan = wanLinkState(d);
+  const word = wan.ok
+    ? t('common.online', 'Online')
+    : wan.reason === 'no_internet'
+      ? t('asset.wan_no_internet_short', 'Bez internetu')
+      : t('common.offline', 'Offline');
   const chip =
-    wan.ok === null ? undefined : wan.ok ? (
+    wan.ok === null ? undefined : old ? (
+      // A silent router read "WAN Online" in green right under "Výpadek".
+      <Pill tone="neutral">{t('last_known.value', { value: word }, `Naposledy: ${word}`)}</Pill>
+    ) : wan.ok ? (
       <Pill tone="up" dot>
-        {t('common.online', 'Online')}
-      </Pill>
-    ) : wan.reason === 'no_internet' ? (
-      <Pill tone="warning" dot>
-        {t('asset.wan_no_internet_short', 'Bez internetu')}
+        {word}
       </Pill>
     ) : (
-      <Pill tone="down" dot>
-        {t('common.offline', 'Offline')}
+      <Pill tone={wan.reason === 'no_internet' ? 'warning' : 'down'} dot>
+        {word}
       </Pill>
     );
-  const uptime = num(d.wan_uptime);
+  const uptime = old ? null : num(d.wan_uptime);
   const link = num(d.wan_link_mbit);
   const reconnects = num(d.wan_reconnect_count);
   return (
     <Panel
       title={t('asset.wan_title', 'WAN')}
+      hint={lastReport(old, t)}
       icon={Globe}
       chip={chip}
       className={className}
@@ -590,10 +617,12 @@ const radios = (d: Record<string, any>): WifiRadio[] => (Array.isArray(d.wifi_ra
  */
 export function WifiSummaryPanel({
   d,
+  old,
   onOpen,
   className,
 }: {
   d: Record<string, any>;
+  old: boolean;
   onOpen: () => void;
   className?: string;
 }) {
@@ -603,6 +632,7 @@ export function WifiSummaryPanel({
   return (
     <Panel
       title={t('asset.wifi_title', 'Wi-Fi rádia')}
+      hint={lastReport(old, t)}
       icon={Wifi}
       count={list.length}
       padding="sm"
@@ -679,7 +709,7 @@ export function WifiSummaryPanel({
  * counts only: the agents deliberately send no client names or addresses,
  * and this panel says so instead of leaving a list-shaped hole.
  */
-export function ClientsPanel({ d, className }: { d: Record<string, any>; className?: string }) {
+export function ClientsPanel({ d, old, className }: { d: Record<string, any>; old: boolean; className?: string }) {
   const { t, lang } = useLanguage();
   const list = radios(d);
   const byBand = (band: string) => {
@@ -695,6 +725,7 @@ export function ClientsPanel({ d, className }: { d: Record<string, any>; classNa
   return (
     <Panel
       title={t('asset.clients_title', 'Klienti')}
+      hint={lastReport(old, t)}
       icon={Users}
       className={className}
       bodyClassName="flex flex-col gap-3"
@@ -739,10 +770,12 @@ const TONE_PILL: Record<'up' | 'warning' | 'down' | 'muted', PillTone> = {
  */
 export function StorageSummaryPanel({
   d,
+  old,
   onOpen,
   className,
 }: {
   d: Record<string, any>;
+  old: boolean;
   onOpen: () => void;
   className?: string;
 }) {
@@ -752,6 +785,7 @@ export function StorageSummaryPanel({
   return (
     <Panel
       title={t('asset.tab_storage', 'Úložiště')}
+      hint={lastReport(old, t)}
       icon={HardDrive}
       count={disks.length}
       padding="sm"

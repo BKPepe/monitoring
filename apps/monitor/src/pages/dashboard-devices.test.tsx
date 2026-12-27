@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import type { ApiMonitor } from '@/api/app-api';
@@ -46,7 +46,7 @@ const scored = (over: Partial<ScoredHealth>): ScoredHealth =>
     ...over,
   }) as ScoredHealth;
 
-function renderCards(health: Map<number, ScoredHealth> | null, healthLoading = false) {
+function renderCards(health: Map<number, ScoredHealth> | null, healthLoading = false, device = router) {
   // The cards fetch a CPU trace each; it never answers here.
   vi.stubGlobal(
     'fetch',
@@ -55,11 +55,63 @@ function renderCards(health: Map<number, ScoredHealth> | null, healthLoading = f
   return render(
     <MemoryRouter>
       <LanguageProvider>
-        <DeviceCards devices={[router]} health={health} healthLoading={healthLoading} />
+        <DeviceCards devices={[device]} health={health} healthLoading={healthLoading} />
       </LanguageProvider>
     </MemoryRouter>
   );
 }
+
+describe('Routery a servery: hodnoty z posledního hlášení', () => {
+  const reported = (over: Partial<ApiMonitor>) =>
+    ({ ...router, details: { temperature: 54, wifi_clients_count: 7, uptime: 3 * 86400 }, ...over }) as ApiMonitor;
+  const shown = () => screen.getByRole('listitem').textContent ?? '';
+
+  it('router, který hlásí, ukazuje teplotu, klienty a uptime', () => {
+    renderCards(null, false, reported({ agentSilent: false, reportOld: false }));
+    expect(shown()).toContain('54');
+    expect(shown()).toContain('Wi-Fi klienti7');
+    expect(shown()).toContain('Uptime zařízení');
+  });
+
+  it.each([
+    ['server to řekne', { cpu: null, ram: null, reportOld: true, agentSilent: true }],
+    ['hlídání mlčení je vypnuté', { cpu: null, ram: null, reportOld: true, agentSilent: null }],
+    ['starší server zná jen mlčení', { cpu: null, ram: null, agentSilent: true }],
+  ])('ztichlý router je neukazuje jako současné: %s', (_case, over) => {
+    renderCards(null, false, reported({ status: 'down', statusKey: 'down', ...over }));
+    expect(shown()).not.toContain('54');
+    expect(shown()).toContain('Wi-Fi klienti—');
+    expect(shown()).not.toContain('Uptime zařízení');
+  });
+});
+
+describe('Routery a servery: průběh CPU', () => {
+  it('nový klíč se zeptá znovu a zařízení, které neodpoví, si průběh nechá', async () => {
+    let ok = true;
+    const nowS = Math.floor(Date.now() / 1000);
+    const points = [3, 2, 1, 0].map((i) => [nowS - i * 60, 20 + i]);
+    const fetchMock = vi.fn(() =>
+      Promise.resolve({ ok, status: ok ? 200 : 500, json: () => Promise.resolve({ points }) } as Response)
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const at = (refreshKey: number) => (
+      <MemoryRouter>
+        <LanguageProvider>
+          <DeviceCards devices={[router]} health={null} refreshKey={refreshKey} />
+        </LanguageProvider>
+      </MemoryRouter>
+    );
+    const { rerender } = render(at(0));
+    expect(screen.getByText('Málo dat na průběh')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText('Málo dat na průběh')).toBeNull());
+
+    ok = false;
+    rerender(at(1));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(screen.queryByText('Málo dat na průběh')).toBeNull();
+  });
+});
 
 describe('Routery a servery: prstenec zdraví (CORR-1)', () => {
   it('při načítání je místo prstence zástupný tvar, ne „—“', () => {

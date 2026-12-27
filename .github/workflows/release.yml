@@ -74,11 +74,16 @@ jobs:
       - name: Assemble status/ and app/
         env:
           TAG: ${{ github.ref_name }}
+          # For the one download composer makes: GitHub answers 60 anonymous
+          # questions an hour from one address, and runners share theirs.
+          COMPOSER_AUTH: '{"github-oauth":{"github.com":"${{ github.token }}"}}'
         run: |
           set -euo pipefail
-          # The tag lands in version.php below; anything but a plain version
+          # The tag lands in version.php below. Anything but a plain version
           # string could break out of the PHP string, so it is checked first.
-          if ! [[ "$TAG" =~ ^v[0-9A-Za-z._+-]+$ ]]; then
+          # An installed copy looks for the same pattern (BK_RELEASE_TAG in
+          # update_notice.php) and would never hear of another tag.
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::unexpected tag name: $TAG"
             exit 1
           fi
@@ -96,14 +101,20 @@ jobs:
           # package without them, or with one they refuse, is broken on day one.
           bash scripts/assemble-agents.sh "$PKG/status"
 
+          # PHPMailer, which is not in the repository. The package carries it,
+          # a shared hosting has no composer.
+          bash scripts/assemble-php-lib.sh "$PKG/status"
+
           # What never ships: secrets and machine state, the test suites (on a
           # server they ran for anyone who opened them), git bookkeeping.
           rm -rf "$PKG/status/tests" "$PKG/status/cache" "$PKG/status/node_modules"
           rm -f "$PKG/status/config.php" "$PKG/status/cpanel_config.php"
           find "$PKG" -type f -name '.git*' -delete
 
-          # The version the app shows, in the format the deploy writes. Without
-          # the file an installed copy falls back to `git log` and says "dev".
+          # The version of the server, in the format the deploy writes. A copy
+          # without the file says "dev". APP_RELEASE is only here: a copy that
+          # has it asks once a day whether a newer release is out, and one the
+          # deploy uploads does not (update_notice.php).
           SHORT_SHA="${GITHUB_SHA::7}"
           BUILT=$(date -u '+%Y-%m-%d %H:%M UTC')
           cat > "$PKG/status/version.php" << PHPEOF
@@ -112,6 +123,7 @@ jobs:
           define('APP_VERSION_HASH', '${SHORT_SHA}');
           define('APP_VERSION_DATE', '${BUILT}');
           define('APP_VERSION_LABEL', '${TAG} · ${SHORT_SHA}');
+          define('APP_RELEASE', '${TAG}');
           PHPEOF
           php -l "$PKG/status/version.php"
 
@@ -126,7 +138,8 @@ jobs:
           listing=$(unzip -Z1 "$OUT/bloodkings-monitoring.zip")
           # installer.php: the site's install guide starts at /app/setup.
           for need in LICENSE THIRD_PARTY_NOTICES.md status/api.php status/cron.php status/schema.sql \
-            status/config.sample.php status/installer.php status/lib/PHPMailer.php status/version.php \
+            status/config.sample.php status/installer.php status/version.php \
+            status/lib/PHPMailer.php status/lib/SMTP.php status/lib/Exception.php status/lib/LICENSE \
             status/agent.sh status/agent_openwrt.sh status/agent.py status/agent.ps1 \
             status/docker-compose.agent.yml \
             app/index.html app/public.html app/.htaccess; do

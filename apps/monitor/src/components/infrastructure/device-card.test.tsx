@@ -29,6 +29,7 @@ function renderCard(health: FleetHealthState) {
           typeLabel="Web"
           since={null}
           monitor={undefined}
+          services={[]}
           health={health}
         />
       </MemoryRouter>

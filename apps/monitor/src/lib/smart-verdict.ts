@@ -6,6 +6,8 @@
  */
 export function smartVerdictTone(raw: string | null | undefined): 'up' | 'warning' | 'down' {
   if (!raw) return 'warning';
+  // Only too hot, no disk to replace. One that fails would stand after it.
+  if (/hlásí teplotu mimo své meze\)$/.test(raw)) return 'warning';
   if (/fail|selhal|warning|critical/i.test(raw)) return 'down';
   if (/^\s*ok\b/i.test(raw) && !/nebyly detekov|no (physical )?disks/i.test(raw)) return 'up';
   return 'warning';

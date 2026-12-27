@@ -340,16 +340,17 @@ app.post('/api/watchdog/test', async (c) => {
 
 export default {
   fetch: app.fetch,
-  /** Cron trigger z wrangler.jsonc - jediné místo, které hlídače pravidelně spouští. */
-  scheduled: async (_event: ScheduledController, env: Bindings, ctx: ExecutionContext) => {
-    ctx.waitUntil(
-      watchdogTick(watchdogDeps(env)).then((result) => {
-        console.log(
-          `[watchdog] healthy=${result.healthy} latencyMs=${result.latencyMs ?? '-'} alertSent=${result.alertSent}` +
-            ` externalPing=${result.externalPing ?? '-'}` +
-            (result.reason ? ` reason=${result.reason}` : '')
-        );
-      })
+  /**
+   * The cron trigger of wrangler.jsonc, the only thing that runs the watchdog.
+   * Awaited, not left to waitUntil: a server that keeps silent is asked three
+   * times within a minute, and only the handler itself has that long.
+   */
+  scheduled: async (_event: ScheduledController, env: Bindings) => {
+    const result = await watchdogTick(watchdogDeps(env));
+    console.log(
+      `[watchdog] healthy=${result.healthy} latencyMs=${result.latencyMs ?? '-'} alertSent=${result.alertSent}` +
+        ` externalPing=${result.externalPing ?? '-'}` +
+        (result.reason ? ` reason=${result.reason}` : '')
     );
   },
 };

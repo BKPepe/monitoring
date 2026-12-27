@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useOutletContext } from 'react-router';
 import { appApi, type ApiMonitor } from '@/api/app-api';
 import { usePublicStatus } from '@/api/use-asset-charts';
 import { useSession } from '@/api/use-session';
@@ -49,16 +50,20 @@ export function useDashboardData() {
   const [monitorsError, setMonitorsError] = React.useState<string | null>(null);
   // The server's ssl_alert_days. Null (older server) falls back to lib/attention's 14.
   const [sslAlertDays, setSslAlertDays] = React.useState<number | null>(null);
+  // Cron does not run. A router that still reports every minute kept the pill
+  // on "Živě" and the sentence on "Žádný výpadek ani varování".
+  const [unverified, setUnverified] = React.useState(false);
 
   React.useEffect(() => {
     let active = true;
 
     appApi
       .getMonitorList()
-      .then(({ monitors: rows, sslAlertDays: sslDays }) => {
+      .then(({ monitors: rows, sslAlertDays: sslDays, collectionStopped }) => {
         if (!active) return;
         const list = Array.isArray(rows) ? rows : [];
         setSslAlertDays(sslDays);
+        setUnverified(collectionStopped);
         const userTargets = list.filter((m: ApiMonitor) => {
           // By type, like api.php - never by name (W1-D2).
           return !isProbeMonitor(m.type);
@@ -114,10 +119,13 @@ export function useDashboardData() {
       intervalSecs: 300,
       failed: monitorsError !== null,
       okAt: loadedAt?.getTime() ?? null,
+      unverified,
     },
     onRefresh: refreshAll,
   });
   const stateChanges = useStateChanges(monitorsData);
+  // What the bell counts, null while it is not known (knownAttention).
+  const alerts = useOutletContext<number | null>();
 
   // What needs attention - logic and thresholds in lib/attention.ts, so it
   // can be tested without a render (see attention.test.ts).
@@ -126,12 +134,31 @@ export function useDashboardData() {
       buildNeedsAttention(
         monitors,
         {
-          down: t('attention.down', 'Služba je nedostupná'),
+          down: ({ type, advice, server }) => {
+            if (advice === 'process') return t('attention.no_process', 'Běží, ale chybí mu hlídaný proces');
+            if (type === 'vps' || type === 'openwrt') {
+              if (advice === 'agent') return t('attention.silent', 'Agent přestal hlásit data');
+              return type === 'vps'
+                ? t('attention.server_silent', 'Server se neozývá')
+                : t('attention.router_silent', 'Router se neozývá');
+            }
+            if (advice === 'runs')
+              return server
+                ? t('attention.down_alone', { name: server.name }, `Nedostupná, i když ${server.name} běží`)
+                : t('attention.down_alone_server', 'Nedostupná, i když její server běží');
+            if (advice !== 'out') return t('attention.down', 'Služba je nedostupná');
+            return server
+              ? t('attention.down_with', { name: server.name }, `Nedostupná, protože ${server.name} má výpadek`)
+              : t('attention.down_with_server', 'Nedostupná, protože její server má výpadek');
+          },
           warning: t('attention.warning', 'Monitor hlásí varování'),
           silent: t('attention.silent', 'Agent přestal hlásit data'),
           unreachable: t('attention.unreachable', 'Cíl je trvale nedosažitelný — zvažte kontrolu agentem'),
           sslExpired: t('attention.ssl_expired', 'SSL certifikát vypršel!'),
-          sslExpiring: (days) => t('attention.ssl_expiring', { days }, `SSL certifikát vyprší za ${days} dní`),
+          sslExpiring: (days) =>
+            days > 0
+              ? t('attention.ssl_expiring', { days }, `SSL certifikát vyprší za ${days} dní`)
+              : t('attention.ssl_last_day', 'SSL certifikát vyprší do 24 hodin'),
           sslInvalid: t('attention.ssl_invalid', 'Certifikát neprošel ověřením'),
           agentUpdate: (version) =>
             t('attention.agent_update', { version }, `Agent je zastaralý — k dispozici je verze ${version}`),
@@ -145,12 +172,16 @@ export function useDashboardData() {
   return {
     live,
     liveError,
+    reloadLive,
     monitorsData,
     monitors,
     monitorsLoading,
     monitorsError,
     counts,
     needsAttention,
+    alerts,
+    /** Cron does not run: the states are the last known ones and no all-clear. */
+    unverified,
     refreshTick,
     refresh,
     /** Changes when the 30-day data is worth asking for again (useDailyUptime, useUptimeWindows). */

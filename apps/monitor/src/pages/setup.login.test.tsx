@@ -145,16 +145,72 @@ describe('OAuth a čekající 2FA na přihlašovací stránce', () => {
     expect(sent?.body).toEqual({ totp_code: 'abcde-12345' });
   });
 
-  it('špatný kód nechá krok s kódem a řekne, co server odpověděl', async () => {
-    serveSession({ pending2fa: true }, () =>
-      Promise.resolve(json(401, { success: false, message: 'Invalid 2FA code.' }))
+  /** Sends a code for a waiting sign-in, answers what the server said to it. */
+  async function sendCode(answer: Response) {
+    serveSession({ pending2fa: true }, () => Promise.resolve(answer));
+    renderLogin();
+    fireEvent.change(await screen.findByPlaceholderText('123456'), { target: { value: '111222' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Potvrdit 2FA kód a přihlásit se' }));
+    return (await screen.findByRole('alert')).textContent ?? '';
+  }
+  const codeField = () => screen.getByPlaceholderText('123456') as HTMLInputElement;
+
+  it('špatný kód nechá krok s kódem a řekne to česky, ne anglickou větou serveru', async () => {
+    const said = await sendCode(json(401, { success: false, message: 'Invalid 2FA code.', code: 'bad_code' }));
+    expect(said).toContain('Kód nesedí');
+    expect(said).not.toContain('Invalid');
+    expect(screen.queryByText(/Přihlášení úspěšné/)).toBeNull();
+    // Still there: one digit may be the only thing wrong with it.
+    expect(codeField().value).toBe('111222');
+  });
+
+  it('kód, který už jednou přihlásil, se nehlásí jako špatný a pole čeká na další', async () => {
+    const said = await sendCode(json(401, { success: false, message: 'Used.', code: 'totp_used' }));
+    expect(said).toContain('už jednou přihlásil');
+    expect(said).toContain('Počkejte na další');
+    expect(codeField().value).toBe('');
+  });
+
+  it('zamčený účet řekne, za kolik minut to jde znovu', async () => {
+    const said = await sendCode(json(429, { success: false, message: 'Locked.', code: 'locked', retryMins: 7 }));
+    expect(said).toContain('Zkuste to znovu za 7 min.');
+  });
+
+  it('když už na kód nic nečeká, vrátí se jméno a heslo bez pole na kód', async () => {
+    const said = await sendCode(json(401, { success: false, message: 'Nothing.', code: 'no_pending' }));
+    expect(said).toContain('Začněte prosím znovu');
+    expect(screen.getByPlaceholderText('Zadejte heslo')).toBeTruthy();
+    expect(screen.queryByPlaceholderText('123456')).toBeNull();
+  });
+
+  it('důvod, který stránka nezná, řekne slovy serveru', async () => {
+    expect(await sendCode(json(401, { success: false, message: 'Něco nového.', code: 'novinka' }))).toContain(
+      'Něco nového.'
+    );
+  });
+
+  it('špatné heslo řekne česky a kód k němu pošle prázdný', async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('action=session'))
+          return Promise.resolve(json(200, { installed: true, authenticated: false }));
+        if (url.endsWith('action=login')) {
+          calls.push({ url, body: JSON.parse(String(init?.body)) });
+          const refused = { success: false, message: 'Invalid username or password.', code: 'bad_credentials' };
+          return Promise.resolve(json(401, refused));
+        }
+        return Promise.resolve(json(200, {}));
+      })
     );
     renderLogin();
-    fireEvent.change(await screen.findByPlaceholderText('123456'), { target: { value: '000000' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Potvrdit 2FA kód a přihlásit se' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('Invalid 2FA code.');
-    expect(screen.queryByText(/Přihlášení úspěšné/)).toBeNull();
-    expect(screen.getByPlaceholderText('123456')).toBeTruthy();
+    fireEvent.change(await screen.findByPlaceholderText('Např. admin'), { target: { value: 'nekdo' } });
+    fireEvent.change(screen.getByPlaceholderText('Zadejte heslo'), { target: { value: 'spatne' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Přihlásit se' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Nesprávné uživatelské jméno nebo heslo.');
+    expect(calls.map((c) => c.body)).toEqual([{ username: 'nekdo', password: 'spatne', totp_code: '' }]);
   });
 
   it('„Přihlásit se jinak“ vrátí formulář se jménem a heslem', async () => {

@@ -11,10 +11,10 @@ function serve(body: unknown, status = 200) {
   );
 }
 
-const renderBanner = () =>
+const renderBanner = (props: { isAdmin?: boolean; stopped?: boolean } = {}) =>
   render(
     <LanguageProvider>
-      <CollectorHealthBanner />
+      <CollectorHealthBanner isAdmin={props.isAdmin ?? true} stopped={props.stopped ?? false} />
     </LanguageProvider>
   );
 
@@ -37,6 +37,19 @@ describe('CollectorHealthBanner', () => {
     serve({ ...HEALTH, ageSecs: 3600, stale: true });
     renderBanner();
     expect((await screen.findByRole('alert')).textContent).toContain('Sběr dat neběží');
+  });
+
+  it('an ordinary user hears it too, without the details and without asking for them', async () => {
+    serve({ error: 'Forbidden' }, 403);
+    const { container } = renderBanner({ isAdmin: false });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(container.textContent).toBe('');
+    cleanup();
+    renderBanner({ isAdmin: false, stopped: true });
+    const said = screen.getByRole('alert').textContent;
+    expect(said).toContain('Sběr dat neběží');
+    expect(said).toContain('Stavy a hodnoty jsou jen poslední známé.');
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
   });
 
   it('a running collector shows nothing, and neither does a signed-out session', async () => {

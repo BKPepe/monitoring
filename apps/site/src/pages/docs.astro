@@ -16,6 +16,7 @@ import { faqJsonLd } from '../lib/faq';
       <Fold id="quickstart" title="The first monitor">
         <p>Install the server first, the <a href="/download/">Install</a> page says how. Then open <strong>Infrastructure → Add New Monitor</strong> in the app.</p>
         <p>You can watch websites, TCP ports, Minecraft, TeamSpeak and Discord servers, servers and routers with a script, and <a href="#heartbeat">backups and jobs</a> that report in by themselves. The app is in English and Czech.</p>
+        <p>Does the service run on a server with a script? Pick that server in the form, under <strong>Which server it runs on</strong>. In an outage you then see whether the whole server is down or only that service.</p>
       </Fold>
 
       <Fold id="requirements" title="What it needs">
@@ -122,7 +123,7 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://your-server/status/api.p
 
     <DocsPart title="Scripts on machines">
       <Fold id="agent-install" title="Registering many machines">
-        <p>Agents are self-contained scripts for Bash, Python, PowerShell and OpenWrt routers. The <a href="/download/#agents">Install</a> page has the steps for every platform: the same ones the app prints when you add a monitor, there with your address and key filled in.</p>
+        <p>Agents are self-contained scripts for Bash, Python, PowerShell and OpenWrt routers. The <a href="/download/#agents">Install</a> page has the steps for every platform and a link to the source. The app prints the same steps when you add a monitor, with your address and key filled in.</p>
         <p>For many machines, the Bash and OpenWrt agents can register themselves with the registration token (see <a href="#server-env">Keys and tokens</a>). Both arguments are positional, and the second one is your server's <code>agent_api.php</code>:</p>
         <div class="code">
           <pre><code>/opt/bk-agent/agent.sh --register YOUR_REGISTRATION_TOKEN https://YOUR-DOMAIN/status/agent_api.php</code></pre>

@@ -27,7 +27,7 @@
     <projectFiles>
         <directory name="apps/status" />
         <ignoreFiles>
-            <!-- Vendored PHPMailer/SMTP - third-party, not ours to fix. -->
+            <!-- PHPMailer - third-party, not ours to fix. -->
             <directory name="apps/status/lib" />
             <!-- Test harnesses deliberately feed edge cases; they are not
                  request-reachable code and would only add noise. -->

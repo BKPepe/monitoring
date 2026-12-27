@@ -127,6 +127,26 @@ export function normalizeMonitorType(type: string | null | undefined): string {
 }
 
 /**
+ * Whether an agent reports into this monitor. A server and a router are made
+ * for one, but it may report into any other type too: a TeamSpeak monitor with
+ * the agent on its machine. The server asks the same way (bk_monitor_has_agent).
+ */
+export function hasAgent(m: { type?: string | null; agentLastSeen?: number | null }): boolean {
+  const kind = normalizeMonitorType(m.type);
+  return kind === 'vps' || kind === 'openwrt' || m.agentLastSeen != null;
+}
+
+/**
+ * Whether the figures the agent left in `details` are only the last known ones.
+ * The server takes CPU, RAM and the disk out when they are old and sends the
+ * rest of the report as it is. One that does not send `reportOld` yet says at
+ * least that the agent went silent.
+ */
+export function reportIsOld(m: { reportOld?: boolean | null; agentSilent?: boolean | null }): boolean {
+  return (m.reportOld ?? m.agentSilent) === true;
+}
+
+/**
  * Measurement vantage points (the Cloudflare edge nodes, probes), not things
  * anyone monitors. Told apart by type, like api.php does (`type NOT IN
  * ('node', 'probe')`): the dashboard used to drop anything whose NAME

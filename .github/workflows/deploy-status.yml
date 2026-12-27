@@ -145,6 +145,11 @@ jobs:
       - name: Copy the agents from the submodule and check every one
         run: bash scripts/assemble-agents.sh apps/status
 
+      # PHPMailer is not in the repository. Composer fetches the version
+      # composer.lock pins, with the job token setup-php gave it.
+      - name: PHPMailer in the version composer.lock pins
+        run: bash scripts/assemble-php-lib.sh apps/status
+
       # The PHP gate of quality.yml, the same command: php -l, both suites,
       # every lint and dead code (the API suite needs MySQL and is skipped).
       - name: PHP gate (run_all.php)
@@ -225,6 +230,13 @@ jobs:
           define('APP_VERSION_LABEL', '${DEPLOY_DATE} · ${SHORT_SHA}');
           PHPEOF
           echo "Version file generated: ${DEPLOY_DATE} · ${SHORT_SHA}"
+
+      # The upload removes from the server what is missing here, and a server
+      # without PHPMailer sends through PHP's mail(), which confirms nothing.
+      # So the last thing before it is a look at the files themselves, whatever
+      # the steps above did.
+      - name: PHPMailer is there and whole
+        run: bash scripts/assemble-php-lib.sh --check apps/status
 
       - name: FTP Deploy to cPanel (status/ subfolder)
         uses: SamKirkland/FTP-Deploy-Action@v4.4.0

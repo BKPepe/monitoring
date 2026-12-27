@@ -24,11 +24,11 @@ import { isStateItem, metricSeverity, thresholdFor } from '@/lib/attention';
 import { monitorStatusKey, STATUS_RANK, statusLabel, statusMeta, type StatusKey } from '@/lib/status';
 import { splitHistory, statusCounts, verdictSentence, worstNamedState } from '@/lib/fleet-verdict';
 import { pluralForm } from '@/lib/plural';
-import { normalizeMonitorType } from '@/lib/monitor-type';
+import { hasAgent, normalizeMonitorType } from '@/lib/monitor-type';
 import { LoadingState, EmptyState, ErrorState, Skeleton } from '@/components/ui/states';
 import { useFleetHealth } from '@/api/use-fleet-health';
 import { useDailyUptime, type DashboardData } from './dashboard-data';
-import { DeviceCards, isDeviceMonitor } from './dashboard-devices';
+import { DeviceCards } from './dashboard-devices';
 import type { TrafficSource } from './dashboard-traffic';
 
 // Loaded on demand, not with the first screen: the layout editor opens on a
@@ -61,8 +61,11 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
     monitorsError,
     counts,
     needsAttention,
+    alerts,
+    unverified,
     refreshTick,
     refresh,
+    historyKey,
   } = data;
   // The user's dashboard layout (panel visibility + order). An empty array
   // = the default layout is kept, so nothing is lost until the user
@@ -83,7 +86,7 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
     };
   }, []);
 
-  const daily = useDailyUptime();
+  const daily = useDailyUptime(historyKey);
   // The network score and every device's own, on the same minute clock.
   const fleetHealth = useFleetHealth(lang, refreshTick);
 
@@ -176,16 +179,19 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
   const problemCount = needsAttention.filter((item) => item.severity !== 'info').length;
   // The fleet's states in one sentence over the ring ("1 výpadek, 2 varování"),
   // in the shared status vocabulary. The attention list beside it names the
-  // devices and every other finding.
+  // devices, and what only the server finds counts too, as under the bell.
   const verdict = React.useMemo(() => {
     const byState = statusCounts(monitors);
-    return { text: verdictSentence(byState, lang, t), worst: worstNamedState(byState) };
-  }, [monitors, lang, t]);
+    return {
+      text: verdictSentence(byState, lang, t, alerts, unverified),
+      worst: worstNamedState(byState) ?? (alerts ? 'warning' : null),
+    };
+  }, [monitors, lang, t, alerts, unverified]);
 
-  // Routers and servers get their own cards, the worst state first so a
-  // failing device is never the ninth card.
+  // Every machine with an agent gets a card with its own readings, the worst
+  // state first so a failing device is never the ninth card.
   const devices = React.useMemo(
-    () => monitors.filter(isDeviceMonitor).sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || a.id - b.id),
+    () => monitors.filter(hasAgent).sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || a.id - b.id),
     [monitors]
   );
 
@@ -234,6 +240,7 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
         // A failed refresh leaves an old list: a sentence from it would be a
         // verdict nobody measured, so it says the state is unknown.
         failed={monitorsError !== null}
+        unverified={unverified}
       />
       <NetworkHealth state={fleetHealth} />
     </Panel>
@@ -276,7 +283,9 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
             ? t('dashboard.kpi_unknown', 'Stav nelze zjistit')
             : downMonitors > 0
               ? t('dashboard.ongoing_outage', 'Probíhající výpadek')
-              : t('dashboard.no_outages', 'Všechny systémy bez výpadku')
+              : unverified
+                ? t('public.unverified', 'Stav služeb nelze ověřit')
+                : t('dashboard.no_outages', 'Všechny systémy bez výpadku')
         }
       />
       <StatBlock
@@ -309,7 +318,12 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
         </Panel>
       }
     >
-      <DashboardTraffic source={trafficSource} gatewayLatencyMs={trafficSource.gatewayLatencyMs} />
+      <DashboardTraffic
+        source={trafficSource}
+        gatewayLatencyMs={trafficSource.gatewayLatencyMs}
+        minuteKey={refreshTick}
+        historyKey={historyKey}
+      />
     </React.Suspense>
   ) : monitorsLoading ? (
     // Hold the slot until the list says whether there is a series to draw.
@@ -325,10 +339,11 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
     <Panel
       key="attention"
       // The check mark only for a measured all-clear, not while loading (V-18).
-      icon={!monitorsLoading && !monitorsError && problemCount === 0 ? CheckCircle2 : TriangleAlert}
+      icon={!monitorsLoading && !monitorsError && problemCount === 0 && alerts === 0 ? CheckCircle2 : TriangleAlert}
       title={t('attention.title', 'Vyžaduje pozornost')}
       // A failed refresh leaves an old list: its count would be an all-clear nobody measured.
-      count={monitorsLoading || monitorsError ? undefined : problemCount}
+      // And a 0 of its own is none either while the bell says otherwise.
+      count={monitorsLoading || monitorsError || (problemCount === 0 && alerts !== 0) ? undefined : problemCount}
       viewAll={{ to: '/incidents', label: t('nav.incidents', 'Incidenty') }}
       padding="sm"
     >
@@ -343,10 +358,24 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
         <p className="text-muted-foreground px-3 py-3 text-sm">
           {t('dashboard.refresh_failed', 'Obnovení selhalo, data mohou být zastaralá')}
         </p>
+      ) : needsAttention.length === 0 && alerts ? (
+        <ListRows>
+          <ListRow
+            to="/insights"
+            icon={TriangleAlert}
+            iconTone="warning"
+            highlight="warning"
+            title={t('header.bell_count', { count: alerts }, `Upozornění k řešení: ${alerts}`)}
+          />
+        </ListRows>
       ) : needsAttention.length === 0 ? (
         <p className="text-muted-foreground flex items-center gap-2 px-3 py-3 text-sm">
-          <StatusDot variant="up" />
-          {t('attention.all_clear', 'Nic nevyžaduje pozornost — vše v normálu.')}
+          <StatusDot variant={unverified ? 'neutral' : 'up'} />
+          {unverified
+            ? t('public.unverified', 'Stav služeb nelze ověřit')
+            : alerts === 0
+              ? t('attention.all_clear', 'Nic nevyžaduje pozornost — vše v normálu.')
+              : t('dashboard.verdict_no_outage', 'Žádný výpadek')}
         </p>
       ) : (
         <ListRows>
@@ -374,7 +403,13 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
   );
 
   const monitorsSection = (
-    <MonitorsPanel monitors={monitors} counts={counts} loading={monitorsLoading} error={monitorsError} />
+    <MonitorsPanel
+      monitors={monitors}
+      counts={counts}
+      loading={monitorsLoading}
+      error={monitorsError}
+      refreshKey={historyKey}
+    />
   );
 
   const alertsSection = (
@@ -396,6 +431,11 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
             t('dashboard.loading_monitors', 'Načítám monitory…')
           ) : monitorsError ? (
             t('dashboard.alerts_unknown', 'Stav výstrah nelze zjistit — seznam monitorů se nenačetl.')
+          ) : unverified ? (
+            <>
+              <StatusDot variant="neutral" />
+              {t('public.unverified', 'Stav služeb nelze ověřit')}
+            </>
           ) : counts.unknown > 0 ? (
             // Nothing alerting is not "all online" while some states are unknown.
             <>
@@ -474,7 +514,7 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
   // and takes no room when there is none. Lazy: most visits never scroll here.
   const insightsSection = (
     <React.Suspense key="insights" fallback={null}>
-      <FindingsList density="top" sources={['insight', 'router']} />
+      <FindingsList density="top" sources={['insight', 'router']} refreshKey={historyKey} />
     </React.Suspense>
   );
 
@@ -486,6 +526,7 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
         total={devices.length}
         health={fleetHealth.data?.assets ?? null}
         healthLoading={fleetHealth.status === 'loading'}
+        refreshKey={historyKey}
       />
     ) : null;
 
@@ -579,7 +620,7 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
       if (key === 'regions')
         return (
           <React.Suspense fallback={null}>
-            <RegionsPanel />
+            <RegionsPanel refreshKey={historyKey} />
           </React.Suspense>
         );
       if (key.startsWith('metric_')) return metricTile(key);
@@ -672,11 +713,14 @@ function FleetVerdict({
   worst,
   loading,
   failed,
+  unverified,
 }: {
   text: string;
   worst: StatusKey | null;
   loading: boolean;
   failed: boolean;
+  /** Cron does not run: without a problem to name there is no verdict either. */
+  unverified: boolean;
 }) {
   const { t } = useLanguage();
   const line = 'flex items-center justify-center gap-2 text-lg font-semibold tracking-tight sm:text-xl';
@@ -692,11 +736,11 @@ function FleetVerdict({
       </div>
     );
   }
-  if (failed) {
+  if (failed || (unverified && worst === null)) {
     return (
       <p data-testid="fleet-verdict-sentence" data-state="unknown" className={cn(line, 'text-muted-foreground px-8')}>
         <CloudOff aria-hidden="true" className="size-5 shrink-0" />
-        {t('dashboard.kpi_unknown', 'Stav nelze zjistit')}
+        {failed ? t('dashboard.kpi_unknown', 'Stav nelze zjistit') : text}
       </p>
     );
   }
@@ -806,11 +850,13 @@ function DevicesSection({
   total,
   health,
   healthLoading,
+  refreshKey,
 }: {
   devices: ApiMonitor[];
   total: number;
   health: Parameters<typeof DeviceCards>[0]['health'];
   healthLoading: boolean;
+  refreshKey: number;
 }) {
   const { t } = useLanguage();
   const headingId = React.useId();
@@ -846,7 +892,7 @@ function DevicesSection({
         }
         viewAll={{ to: '/infrastructure' }}
       />
-      <DeviceCards devices={devices} health={health} healthLoading={healthLoading} />
+      <DeviceCards devices={devices} health={health} healthLoading={healthLoading} refreshKey={refreshKey} />
     </section>
   );
 }

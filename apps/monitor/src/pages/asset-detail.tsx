@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   Archive,
   ArchiveRestore,
+  Boxes,
   Compass,
   House,
   Lock,
@@ -30,7 +31,6 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { Panel } from '@/components/ui/panel';
-import { Pill, type PillTone } from '@/components/ui/pill';
 import { IconTile } from '@/components/ui/icon-tile';
 import { KeyValueList } from '@/components/ui/key-value';
 import { usePageChrome } from '@/components/layout/shell-context';
@@ -43,6 +43,7 @@ import { ask, confirmed } from '@/lib/ask';
 import { certificateProblem } from '@/lib/certificate';
 import { maintenanceState } from '@/lib/maintenance';
 import { useNow } from '@/components/charts/use-chart-theme';
+import { everyWhileVisible } from '@/lib/every-while-visible';
 import { OverflowMenu, type OverflowMenuItem } from '@/components/ui/overflow-menu';
 import { useSession } from '@/api/use-session';
 import { InterfaceTrafficDaily } from '@/components/interface-traffic-daily';
@@ -63,10 +64,11 @@ import { metricSeverity, thresholdFor } from '@/lib/attention';
 import { trendDelta, type TrendDelta } from '@/lib/trend';
 import type { ChartData, FindingSource, LinkTrafficResponse, MetricPoint, RecommendationArea } from '@/api/types';
 import { httpMetricsSource } from '@/api/http-source';
+import { ServiceLinks } from '@/components/on-server';
 import { CollapsedTimeline } from '@/components/timeline';
 import type { TimelineEvent } from '@/data/model';
 import { useAssetCharts } from '@/api/use-asset-charts';
-import { apiBody, appApi, type ApiMonitor } from '@/api/app-api';
+import { apiBody, appApi, type ApiMonitor, type MonitorServer } from '@/api/app-api';
 import { CollectionIssuesBanner } from '@/components/collection-issues-banner';
 import { useLanguage } from '@/context/language-context';
 import { pluralForm } from '@/lib/plural';
@@ -93,7 +95,7 @@ import { timelineSeverity, timelineTitle } from '@/lib/timeline-events';
 import { countAttention } from '@/lib/timeline-collapse';
 import { groupMetrics, latestValue, subsystemTitle } from '@/lib/metric-groups';
 import { formatDuration, formatMetricValue, formatNumber, localeFor } from '@/lib/metric-format';
-import { monitorStatusKey, statusLabel, statusMeta, type StatusKey } from '@/lib/status';
+import { monitorStatusKey, statusLabel, type StatusKey } from '@/lib/status';
 import { planOverview, valueRange } from '@/lib/asset-charts';
 import { MetricHelpIcon } from '@/components/metric-help-icon';
 import {
@@ -111,10 +113,17 @@ import { HostingPower } from '@/components/infrastructure/hosting-link-section';
 import { ServerPowerBox } from '@/components/infrastructure/server-power';
 import { DownServices } from '@/components/infrastructure/service-restart-section';
 import { MetricGroup } from '@/components/metric-group';
-import { isTeamSpeakMonitor, monitorTypeLabel, monitorTypeProfile, type MonitorTypeProfile } from '@/lib/monitor-type';
+import {
+  isTeamSpeakMonitor,
+  monitorTypeLabel,
+  monitorTypeProfile,
+  reportIsOld,
+  type MonitorTypeProfile,
+} from '@/lib/monitor-type';
 import { parseMonitorId } from '@/lib/monitor-route';
 import { NotFoundPage } from '@/pages/not-found';
 import { processUsage } from '@/lib/monitor-grouping';
+import { servicesOn, servicesTitle } from '@/lib/monitor-server';
 import { publicIpv4Label, publicIpv6Label } from '@/lib/wan-address';
 import {
   agentRunText,
@@ -152,7 +161,7 @@ interface AssetDetail {
   status: MonitorStatus;
   /** The C-11 key: splits "unknown" into a new monitor and a silent agent. */
   statusKey: StatusKey;
-  breadcrumb: string[];
+  breadcrumb: { label: string; to?: string }[];
   health: HealthMetric[];
   summaryChips: { label: string; variant: 'up' | 'warning' | 'info' | 'down' }[];
   /** `hint` shows under the value - the answer to "what changed and why"; `prose` = words, not a figure. */
@@ -166,6 +175,10 @@ interface AssetDetail {
   cpanelStatsError?: { error?: string; hint?: string | null; since?: string } | null;
   /** ISO time of the last check/report - every tab shows data from this moment. */
   lastCheck: string | null;
+  /** When the data on the tabs were measured: the agent's last report where one reports, the last check elsewhere. */
+  dataAt: string | null;
+  /** The agent's last report is not the present any more (reportIsOld). */
+  reportOld: boolean;
   lastStatusChange: string | null;
   /** The monitor's effective limits, so its charts show the line its alerts use. */
   thresholds?: { cpu: number | null; ram: number | null; hdd: number | null };
@@ -189,11 +202,16 @@ interface AssetDetail {
   events: TimelineEvent[];
   /** Merged top-CPU + top-RAM processes from the agent; null = the agent does not report that dimension. */
   processes: { name: string; cpu: number | null; memory: number | null }[];
-  related: { name: string; kind: string; statusKey: StatusKey; detail: string }[];
   /** What this monitor TYPE can ever report - decides which tiles and cards exist at all. */
   typeProfile: MonitorTypeProfile;
-  /** The agent monitor this one runs under; null when it has none (or none is loaded). */
-  parent: { id: number; name: string } | null;
+  /** The server it runs on, null when it runs on none or the user may not see it. */
+  server: MonitorServer | null;
+  /** Down, and what the state of its server says about it. */
+  advice: ApiMonitor['advice'];
+  /** Of a server, the services that run on it. */
+  services: ApiMonitor[];
+  /** Whatever else belongs to the same device. */
+  others: ApiMonitor[];
 }
 
 /**
@@ -206,6 +224,8 @@ interface ServerInsights {
   summary: string;
   /** The state sentence alone (C-11); null = an older server, `summary` stands in. */
   statusSentence: string | null;
+  /** What to do about an outage, from what is known of the server. Null when there is nothing to say. */
+  advice: string | null;
   /**
    * The health score 0-100 (SCORE, formulaVersion 1) with its components and
    * named deductions. null = the server could not compute it (said in the
@@ -227,15 +247,20 @@ export function AssetDetailPage() {
   const { id: routeId } = useParams<{ id: string }>();
   const idNum = parseMonitorId(routeId);
 
-  const [asset, setAsset] = React.useState<AssetDetail | null>(null);
+  /** The monitor as the server sent it, those sharing its asset, and when that was. */
+  const [loaded, setLoaded] = React.useState<{ monitor: ApiMonitor; siblings: ApiMonitor[]; at: number } | null>(null);
+  // The raw row too: the shared collection-issues banner takes ApiMonitor,
+  // so the detail page reuses it instead of keeping its own copy.
+  const rawMonitor = loaded?.monitor ?? null;
+  // Ticks, so "Před 2 min" grows on an open page and a scheduled maintenance
+  // window turns active on it too.
+  const now = useNow();
+  const asset = React.useMemo(
+    () => (loaded ? buildDynamicAsset(loaded.monitor, t, loaded.siblings, lang, Math.max(now, loaded.at)) : null),
+    [loaded, t, lang, now]
+  );
   /** Bumped after an action that changes the monitor, to refetch it. */
   const [reloadToken, setReloadToken] = React.useState(0);
-
-  // The raw row too: the shared collection-issues banner takes ApiMonitor,
-
-  // so the detail page reuses it instead of keeping its own copy.
-
-  const [rawMonitor, setRawMonitor] = React.useState<ApiMonitor | null>(null);
   /** Same as the metric detail: the period belongs in the address, so a
    *  reload or a shared link keeps the window the operator chose. */
   const [searchParams, setSearchParams] = useSearchParams();
@@ -253,22 +278,47 @@ export function AssetDetailPage() {
   // The monitor list did not load. It used to fall through to "Zařízení
   // nenalezeno ... v databázi", a failure dressed up as an answer (W1-A5).
   const [loadFailed, setLoadFailed] = React.useState(false);
+  // The device is on screen, only not from now: the header says so.
+  const [refreshFailed, setRefreshFailed] = React.useState(false);
   const [events, setEvents] = React.useState<TimelineEvent[]>([]);
   const [eventsFailed, setEventsFailed] = React.useState(false);
-  /** The check that recorded the last status change, straight from the server. */
+  /** The check that recorded the last status change, straight from the server, and the state it was asked in. */
   const [statusChange, setStatusChange] = React.useState<{
     changedAtIso: string;
     status: string;
     fromStatus: string | null;
     errorMsg: string | null;
+    state: string;
   } | null>(null);
-  const [serverInsights, setServerInsights] = React.useState<ServerInsights | null>(null);
+  /** The server's verdict and the state it speaks of. */
+  const [serverInsights, setServerInsights] = React.useState<(ServerInsights & { state: string }) | null>(null);
   const [insightsFailed, setInsightsFailed] = React.useState(false);
 
-  // Which device the page last loaded: a reload of the same one (after a
-  // maintenance toggle, a restore) keeps the page on screen instead of
+  // The page stays open for hours. The monitor is read again every minute, an
+  // archived one is not: nothing about it changes any more.
+  const archived = asset?.archived ?? false;
+  const [minute, setMinute] = React.useState(0);
+  React.useEffect(() => (archived ? undefined : everyWhileVisible(() => setMinute((n) => n + 1), 60_000)), [archived]);
+  // Its events, verdict and charts are asked for again when the state changes
+  // or ten minutes pass, and the next minute when some of them did not come.
+  const [turn, setTurn] = React.useState(0);
+  React.useEffect(() => (archived ? undefined : everyWhileVisible(() => setTurn((n) => n + 1), 600_000)), [archived]);
+  const someMissing = React.useRef(false);
+  React.useEffect(() => {
+    if (!someMissing.current) return;
+    someMissing.current = false;
+    setTurn((n) => n + 1);
+  }, [minute]);
+  // Its server may go down, or be heard again, while its own state stays.
+  const state = [rawMonitor?.id, rawMonitor?.status, rawMonitor?.lastStatusChange, rawMonitor?.advice].join();
+
+  // Which device the page last loaded: a reload of the same one (every minute,
+  // after a maintenance toggle, a restore) keeps the page on screen instead of
   // replacing it with a full-page spinner.
   const loadedIdRef = React.useRef<number | null>(null);
+  // The device and the reload somebody asked for. The minute asks for the same
+  // again, and behind an error it does so without a spinner.
+  const askedRef = React.useRef('');
 
   React.useEffect(() => {
     let active = true;
@@ -277,7 +327,9 @@ export function AssetDetailPage() {
       setLoading(false);
       return;
     }
-    if (loadedIdRef.current !== idNum) setLoading(true);
+    const asked = `${idNum} ${reloadToken}`;
+    if (loadedIdRef.current !== idNum && askedRef.current !== asked) setLoading(true);
+    askedRef.current = asked;
 
     appApi
       .getMonitors()
@@ -301,15 +353,17 @@ export function AssetDetailPage() {
         const siblings = match
           ? list.filter((m: ApiMonitor) => m.id !== match.id && m.assetId != null && m.assetId === match.assetId)
           : [];
-        setAsset(match ? buildDynamicAsset(match, t, siblings, lang) : null);
-        setRawMonitor(match ?? null);
+        setLoaded(match ? { monitor: match, siblings, at: Date.now() } : null);
         setLoadFailed(false);
+        setRefreshFailed(false);
         loadedIdRef.current = idNum;
       })
       .catch(() => {
-        if (active) {
-          setAsset(null);
-          setRawMonitor(null);
+        if (!active) return;
+        if (loadedIdRef.current === idNum) {
+          setRefreshFailed(true);
+        } else {
+          setLoaded(null);
           setLoadFailed(true);
         }
       })
@@ -320,7 +374,7 @@ export function AssetDetailPage() {
     return () => {
       active = false;
     };
-  }, [idNum, t, lang, reloadToken]);
+  }, [idNum, reloadToken, minute]);
 
   // The effects below key on the asset ID, not the object - refreshing an object
   // with the same ID must not refetch events or insights. A reload somebody asked
@@ -353,7 +407,15 @@ export function AssetDetailPage() {
     [serverInsights, t]
   );
   const statusChangeHint = React.useMemo(() => {
-    if (!statusChange) return undefined;
+    // Its server went down. The change its own checks saw last is another one.
+    if (rawMonitor?.downWithServer) {
+      const name = rawMonitor.server?.name;
+      return name
+        ? t('asset.event_server_outage', { name }, `Má výpadek ${name}`)
+        : t('asset.event_its_server_outage', 'Má výpadek server, na kterém běží');
+    }
+    // Of the change before the one on screen.
+    if (!statusChange || statusChange.state !== state) return undefined;
     const label =
       statusChange.status === 'down'
         ? t('asset.event_outage', 'Výpadek služby')
@@ -368,7 +430,9 @@ export function AssetDetailPage() {
                 : t('asset.event_ok', 'Kontrola proběhla v pořádku');
     const detail = (statusChange.errorMsg ?? '').trim();
     return detail ? `${label} — ${detail}` : label;
-  }, [statusChange, t]);
+  }, [rawMonitor, statusChange, state, t]);
+  // A verdict on the state before this one would call an outage healthy.
+  const verdict = serverInsights?.state === state ? serverInsights : null;
 
   React.useEffect(() => {
     if (!loadedAssetId) return;
@@ -385,7 +449,9 @@ export function AssetDetailPage() {
         // isRecovery comes from the server, which knows which rows are real
         // neighbours - the list mixes older outages in, so deciding it here
         // marked whichever OK row happened to sit above one of them.
-        setStatusChange(data.statusChange && typeof data.statusChange.status === 'string' ? data.statusChange : null);
+        setStatusChange(
+          data.statusChange && typeof data.statusChange.status === 'string' ? { ...data.statusChange, state } : null
+        );
         const rows: any[] = data.events;
         setEvents(
           rows.map((e: any) => ({
@@ -437,13 +503,15 @@ export function AssetDetailPage() {
       })
       // No rows because the request failed is not "no check has run yet".
       .catch(() => {
-        if (active) setEventsFailed(true);
+        if (!active) return;
+        setEventsFailed(true);
+        someMissing.current = true;
       });
 
     return () => {
       active = false;
     };
-  }, [loadedAssetId, t, reloadToken]);
+  }, [loadedAssetId, t, reloadToken, state, turn]);
 
   React.useEffect(() => {
     if (!loadedAssetId) return;
@@ -460,10 +528,12 @@ export function AssetDetailPage() {
         if (!active) return;
         if (!data || typeof data.summary !== 'string') throw new Error('invalid monitor_insights');
         setServerInsights({
+          state,
           summary: data.summary,
           // The state alone, without the top concern the findings list names
           // anyway; absent on a server that does not send it yet.
           statusSentence: typeof data.statusSentence === 'string' && data.statusSentence ? data.statusSentence : null,
+          advice: typeof data.advice === 'string' && data.advice ? data.advice : null,
           health:
             data.health === undefined
               ? undefined
@@ -478,13 +548,15 @@ export function AssetDetailPage() {
       // The summary used to vanish without a word when this failed; a missing
       // verdict must say it is missing (W1-A5).
       .catch(() => {
-        if (active) setInsightsFailed(true);
+        if (!active) return;
+        setInsightsFailed(true);
+        someMissing.current = true;
       });
 
     return () => {
       active = false;
     };
-  }, [loadedAssetId, lang, reloadToken]);
+  }, [loadedAssetId, lang, reloadToken, state, turn]);
 
   // Asked once per page and only for a router; every copy of the card below
   // reads this one answer. A hook, so it sits above the early returns.
@@ -519,7 +591,14 @@ export function AssetDetailPage() {
   usePageChrome({
     title: asset?.name,
     freshness:
-      asset && !asset.archived ? { at: asset.lastCheck ? Date.parse(asset.lastCheck) : null, intervalSecs: 300 } : null,
+      asset && !asset.archived
+        ? {
+            at: asset.lastCheck ? Date.parse(asset.lastCheck) : null,
+            intervalSecs: 300,
+            failed: refreshFailed,
+            okAt: loaded?.at ?? null,
+          }
+        : null,
   });
 
   const openTab = React.useCallback((next: string, anchor?: string) => {
@@ -542,8 +621,6 @@ export function AssetDetailPage() {
       el.focus({ preventScroll: true });
     });
   }, []);
-  // Ticks, so a scheduled maintenance window turns active on the page too.
-  const now = useNow();
 
   if (idNum === null) return <NotFoundPage />;
 
@@ -608,13 +685,15 @@ export function AssetDetailPage() {
         kind={asset.kind}
         subtitle={asset.subtitle}
         breadcrumb={asset.breadcrumb}
+        server={asset.server}
+        now={now}
         statusKey={asset.statusKey}
         maintenance={maintState}
         maintenanceStart={rawMonitor?.maintenanceStart ?? null}
         archived={asset.archived}
         health={
-          serverInsights
-            ? { status: 'ok', health: serverInsights.health }
+          verdict
+            ? { status: 'ok', health: verdict.health }
             : insightsFailed
               ? { status: 'failed' }
               : { status: 'loading' }
@@ -706,10 +785,20 @@ export function AssetDetailPage() {
             <RangePicker value={range} onChange={setRange} />
             {/* Every tab shows data from this moment - the Network, Processes and
               Services tabs used to present the last report as "now". */}
-            {asset.lastCheck && (
-              <p className="text-muted-foreground basis-full text-2xs">
-                {t('asset.data_as_of', 'Data z posledního hlášení')}: {timeAgo(asset.lastCheck, t)} (
-                {new Date(asset.lastCheck).toLocaleString(localeFor(lang))})
+            {asset.dataAt && (
+              <p
+                className={cn(
+                  'basis-full text-2xs',
+                  asset.reportOld ? 'text-warning flex items-start gap-1.5 font-medium' : 'text-muted-foreground'
+                )}
+              >
+                {asset.reportOld && <TriangleAlert aria-hidden="true" className="mt-0.5 size-3 shrink-0" />}
+                <span>
+                  {asset.reportOld
+                    ? t('asset.data_old', 'Poslední hlášení, není to živý stav')
+                    : t('asset.data_as_of', 'Data z posledního hlášení')}
+                  : {timeAgo(asset.dataAt, t, now)} ({new Date(asset.dataAt).toLocaleString(localeFor(lang))})
+                </span>
               </p>
             )}
           </div>
@@ -724,7 +813,8 @@ export function AssetDetailPage() {
             range={range}
             events={events}
             eventsFailed={eventsFailed}
-            serverInsights={serverInsights}
+            chartsKey={`${state} ${turn}`}
+            serverInsights={verdict}
             insightsFailed={insightsFailed}
             statusChangeHint={statusChangeHint}
             recommendations={
@@ -744,6 +834,7 @@ export function AssetDetailPage() {
           <TabsContent value="network">
             <NetworkTab
               d={asset.rawDetails}
+              old={asset.reportOld}
               monitorId={Number(asset.id)}
               recommendations={isRouter ? compactRecommendations : undefined}
               // Where the line speed ends and the tests behind it - only a
@@ -762,7 +853,11 @@ export function AssetDetailPage() {
           <Panel
             icon={Cpu}
             title={t('asset.process_load', { name: asset.name }, `Zátěž procesů serveru (${asset.name})`)}
-            hint={t('asset.process_load_desc', 'Aktuálně spotřebovávaná paměť RAM a zátěž procesoru.')}
+            hint={
+              asset.reportOld
+                ? t('last_known.report', 'Z posledního hlášení, není to živý stav')
+                : t('asset.process_load_desc', 'Aktuálně spotřebovávaná paměť RAM a zátěž procesoru.')
+            }
             bodyClassName="space-y-4"
           >
             {asset.rawDetails?.ts3_process && (
@@ -971,7 +1066,7 @@ export function AssetDetailPage() {
                               'text-xs font-semibold flex items-center gap-1.5',
                               // Expired first: "<= 14" also matched a dead certificate,
                               // so an expired one was painted as merely expiring.
-                              (asset.sslCert.days_remaining ?? 99) <= 0
+                              (asset.sslCert.days_remaining ?? 99) < 0
                                 ? 'text-down'
                                 : asset.sslCert.problem || (asset.sslCert.days_remaining ?? 99) <= 14
                                   ? 'text-warning'
@@ -981,18 +1076,20 @@ export function AssetDetailPage() {
                             )}
                           >
                             <ShieldCheck className="size-4 shrink-0" />
-                            {asset.sslCert.days_remaining != null && asset.sslCert.days_remaining <= 0
+                            {asset.sslCert.days_remaining != null && asset.sslCert.days_remaining < 0
                               ? t('asset.ssl_expired', 'SSL certifikát vypršel!')
                               : (asset.sslCert.problem ??
-                                (asset.sslCert.unchecked
-                                  ? t('asset.ssl_unchecked', 'Neověřuje se')
-                                  : asset.sslCert.days_remaining != null
-                                    ? t(
-                                        'asset.ssl_valid_expiry',
-                                        { days: asset.sslCert.days_remaining },
-                                        `Platný (vyprší za ${asset.sslCert.days_remaining} dní)`
-                                      )
-                                    : t('asset.ssl_valid', 'Platný SSL/TLS certifikát')))}
+                                (asset.sslCert.days_remaining === 0
+                                  ? t('cert.last_day', 'Vyprší do 24 hodin')
+                                  : asset.sslCert.unchecked
+                                    ? t('asset.ssl_unchecked', 'Neověřuje se')
+                                    : asset.sslCert.days_remaining != null
+                                      ? t(
+                                          'asset.ssl_valid_expiry',
+                                          { days: asset.sslCert.days_remaining },
+                                          `Platný (vyprší za ${asset.sslCert.days_remaining} dní)`
+                                        )
+                                      : t('asset.ssl_valid', 'Platný SSL/TLS certifikát')))}
                           </p>
                           <div className="text-2xs text-muted-foreground space-y-0.5 pt-1 border-t border-border/40">
                             {asset.sslCert.issuer && (
@@ -1320,6 +1417,7 @@ function OverviewTab({
   range,
   events,
   eventsFailed = false,
+  chartsKey,
   serverInsights,
   insightsFailed = false,
   statusChangeHint,
@@ -1337,6 +1435,8 @@ function OverviewTab({
   events: TimelineEvent[];
   /** action=events failed: the list says so instead of "no check has run". */
   eventsFailed?: boolean;
+  /** Changes when the charts are worth asking for again. */
+  chartsKey: string;
   serverInsights: ServerInsights | null;
   /** monitor_insights failed: the summary says so instead of disappearing. */
   insightsFailed?: boolean;
@@ -1351,7 +1451,7 @@ function OverviewTab({
   const { isAdmin } = useSession();
   // One chart fetch for the whole tab: the same data feeds the panels, the
   // charts below and the KPI-tile sparklines above (value + delta + trend).
-  const charts = useAssetCharts(asset.id, range);
+  const charts = useAssetCharts(asset.id, range, chartsKey);
   const router = isRouterKind(asset.kind);
   const d = asset.rawDetails;
 
@@ -1413,47 +1513,64 @@ function OverviewTab({
   );
   // The line's facts or its traffic: a router whose agent reports either gets the panel.
   const wanPanel = router && (hasWanData(d) || wanChart != null) && (
-    <WanPanel d={d} chart={wanChart ? decorate(wanChart) : null} metricHref={metricHref} className="h-full" />
+    <WanPanel
+      d={d}
+      old={asset.reportOld}
+      chart={wanChart ? decorate(wanChart) : null}
+      metricHref={metricHref}
+      className="h-full"
+    />
   );
-  const wifiPanel = router && <WifiSummaryPanel d={d} onOpen={() => onOpenTab('network', NET_ANCHORS.wifi)} />;
-  const clientsPanel = router && <ClientsPanel d={d} />;
+  const wifiPanel = router && (
+    <WifiSummaryPanel d={d} old={asset.reportOld} onOpen={() => onOpenTab('network', NET_ANCHORS.wifi)} />
+  );
+  const clientsPanel = router && <ClientsPanel d={d} old={asset.reportOld} />;
   // Decided here, not by the panel rendering null: an element that renders
   // nothing still takes its half of a row in pair().
   const storagePanel = Array.isArray(d.storage_disks) && d.storage_disks.length > 0 && (
-    <StorageSummaryPanel d={d} onOpen={() => onOpenTab('services')} className="h-full" />
+    <StorageSummaryPanel d={d} old={asset.reportOld} onOpen={() => onOpenTab('services')} className="h-full" />
   );
   const availability = <AvailabilityWindows monitorId={asset.id} />;
   // A type without CPU/RAM readings (a website, a game server) pairs its
   // latency with the availability instead of leaving it a full-width row.
   const latencyWithAvailability = !perfPanel && latencyPanel;
-  const hasProcesses = asset.typeProfile.processes !== 'none';
+  // A game server has none of its own, but the agent on its machine may send them.
+  const hasProcesses = asset.typeProfile.processes !== 'none' || asset.processes.length > 0;
+  // The last cards share a row. A service has no ports, those are its server's.
+  const hasOthers = asset.others.length > 0;
+  const lastCard = hasProcesses ? 'xl:col-span-4' : 'xl:col-span-7';
+  // In an outage the page begins with what is wrong and what to do about it.
+  const down = asset.status === 'down';
+  const figures = (
+    <div className="grid gap-3 xl:col-span-12 [grid-template-columns:repeat(auto-fit,minmax(150px,1fr))]">
+      {healthWithTrends.map((metric) => (
+        <StatBlock
+          key={metric.key}
+          variant="card"
+          size="sm"
+          label={metric.label}
+          value={metric.value}
+          hint={metric.hint}
+          tone={metric.breach ?? null}
+          delta={metric.delta}
+          sparkline={
+            metric.series && metric.tone
+              ? {
+                  points: metric.series.points,
+                  tone: metric.tone,
+                  unit: metric.series.unit,
+                  window: metric.series.window,
+                }
+              : undefined
+          }
+        />
+      ))}
+    </div>
+  );
 
   return (
     <div className="grid grid-cols-1 gap-6 *:min-w-0 xl:grid-cols-12">
-      <div className="grid gap-3 xl:col-span-12 [grid-template-columns:repeat(auto-fit,minmax(150px,1fr))]">
-        {healthWithTrends.map((metric) => (
-          <StatBlock
-            key={metric.key}
-            variant="card"
-            size="sm"
-            label={metric.label}
-            value={metric.value}
-            hint={metric.hint}
-            tone={metric.breach ?? null}
-            delta={metric.delta}
-            sparkline={
-              metric.series && metric.tone
-                ? {
-                    points: metric.series.points,
-                    tone: metric.tone,
-                    unit: metric.series.unit,
-                    window: metric.series.window,
-                  }
-                : undefined
-            }
-          />
-        ))}
-      </div>
+      {!down && figures}
 
       {/* Left: the state and what to do about it, stacked. Side by side with
           the information list, a two-sentence summary left a 300 px hole under
@@ -1475,10 +1592,25 @@ function OverviewTab({
             <LoadingState size="inline" label={t('asset.summary_loading', 'Načítám souhrn stavu…')} />
           )}
 
+          {/* What its server says about the outage: that one first, or the service there. */}
+          {serverInsights?.advice && (
+            <p className="flex items-start gap-2 text-sm leading-relaxed">
+              <Wrench aria-hidden="true" className="text-muted-foreground mt-1 size-3.5 shrink-0" />
+              {serverInsights.advice}
+            </p>
+          )}
+
           {/* Down, and what an administrator can do about a service or a rented server. */}
           {isAdmin && deviceId !== null && !asset.archived && asset.status === 'down' && (
             <>
-              <DownServices key={`services-${asset.id}`} monitorId={Number(asset.id)} />
+              {/* Nobody is there to restart anything while the server is down or its agent silent. */}
+              {!['out', 'agent', 'silent'].includes(asset.advice ?? '') && (
+                <DownServices
+                  key={`services-${asset.id}`}
+                  monitorId={Number(asset.id)}
+                  serverId={asset.advice === 'runs' ? (asset.server?.id ?? asset.id) : null}
+                />
+              )}
               <HostingPower key={deviceId} assetId={deviceId} since={asset.lastStatusChange} />
             </>
           )}
@@ -1519,8 +1651,9 @@ function OverviewTab({
           )}
 
           {/* The device's findings, once (C-12): trends, anomalies,
-              certificates and limits from the one feed. */}
-          <div className="border-border border-t pt-1">
+              certificates and limits from the one feed. Empty when all of
+              them are told above. */}
+          <div className="border-border border-t pt-1 empty:hidden">
             <FindingsList
               density="device"
               monitorId={Number(asset.id)}
@@ -1528,6 +1661,13 @@ function OverviewTab({
             />
           </div>
         </Panel>
+
+        {/* What runs on the server stands high: it is what the server is for. */}
+        {asset.services.length > 0 && (
+          <Panel title={servicesTitle(asset.kind, t)} icon={Boxes} count={asset.services.length} padding="sm">
+            <ServiceLinks services={asset.services} label={servicesTitle(asset.kind, t)} kinds />
+          </Panel>
+        )}
 
         {/* Right under the summary: it is the to-do list the summary only hints at. */}
         {recommendations}
@@ -1551,6 +1691,8 @@ function OverviewTab({
         />
       </Panel>
 
+      {down && figures}
+
       {latencyWithAvailability
         ? pair(latencyPanel, availability, 'xl:col-span-5', 'xl:col-span-7', true)
         : pair(perfPanel, latencyPanel, 'xl:col-span-7', 'xl:col-span-5')}
@@ -1572,7 +1714,7 @@ function OverviewTab({
         <div className="xl:col-span-12">
           <RouterPortPanel
             details={d}
-            reportedAt={asset.lastCheck ? Math.floor(Date.parse(asset.lastCheck) / 1000) || null : null}
+            reportedAt={asset.dataAt ? Math.floor(Date.parse(asset.dataAt) / 1000) || null : null}
           />
         </div>
       )}
@@ -1609,7 +1751,9 @@ function OverviewTab({
         title={t('asset.last_measurements', 'Posledních 5 měření')}
         hint={t('asset.last_measurements_desc', 'Čerstvé kontroly včetně odezvy a místa měření.')}
         icon={Clock}
-        className="xl:col-span-5"
+        className={
+          asset.server === null || hasOthers ? 'xl:col-span-5' : hasProcesses ? 'xl:col-span-9' : 'xl:col-span-12'
+        }
         padding="sm"
       >
         {events.length === 0 && eventsFailed ? (
@@ -1671,12 +1815,12 @@ function OverviewTab({
                       )
                     : t('asset.no_agent_processes', 'Zatím není připojen agent pro výpis procesů.')}
               </p>
-              {asset.typeProfile.processes === 'parent' && asset.parent && (
+              {asset.typeProfile.processes === 'parent' && asset.server && (
                 <Link
-                  to={`/infrastructure/${asset.parent.id}`}
+                  to={`/infrastructure/${asset.server.id}`}
                   className="text-link mt-1.5 inline-block font-medium hover:underline"
                 >
-                  {t('asset.processes_open_parent', { name: asset.parent.name }, `Otevřít ${asset.parent.name}`)}
+                  {t('asset.processes_open_parent', { name: asset.server.name }, `Otevřít ${asset.server.name}`)}
                 </Link>
               )}
             </div>
@@ -1707,18 +1851,17 @@ function OverviewTab({
         </Panel>
       )}
 
-      <Panel
-        title={t('asset.detected_services', 'Nalezené služby a porty')}
-        icon={Plug}
-        // The processes card's third of the row goes to it when the type has none.
-        className={hasProcesses ? 'xl:col-span-4' : 'xl:col-span-7'}
-        padding="sm"
-      >
-        {/* Besides the linked monitors we also show what the agent really reports:
-            listening ports and discovered (not-yet-monitored) services -
-            this data used to sit unused in the report. */}
-        {asset.related.length === 0 &&
-          (() => {
+      {asset.server === null && (
+        <Panel
+          title={t('asset.detected_services', 'Nalezené služby a porty')}
+          icon={Plug}
+          // The processes card's third of the row goes to it when the type has none.
+          className={lastCard}
+          padding="sm"
+        >
+          {/* What the agent really reports: listening ports and services nobody
+              watches yet. The watched ones are listed under the summary. */}
+          {(() => {
             const ports: number[] = Array.isArray(d?.ports) ? d.ports : [];
             const found: any[] = Array.isArray(d?.discovered_services) ? d.discovered_services : [];
             // Null from an agent that sends the list: it could not be read. A router never sends one.
@@ -1777,39 +1920,16 @@ function OverviewTab({
               </div>
             );
           })()}
-        {asset.related.length > 0 && (
-          <ul className="flex flex-col gap-1.5">
-            {asset.related.map((service) => (
-              <li
-                key={service.name}
-                className="bg-inset flex items-center gap-3 rounded-lg border border-border px-3 py-2"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{service.name}</p>
-                  <p className="text-muted-foreground truncate text-xs">
-                    {service.kind} · {service.detail}
-                  </p>
-                </div>
-                <Pill tone={PILL_TONE[statusMeta(service.statusKey).variant]} dot size="sm">
-                  {statusLabel(service.statusKey, t)}
-                </Pill>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Panel>
+        </Panel>
+      )}
+      {hasOthers && (
+        <Panel title={t('asset.same_device', 'Na stejném zařízení')} icon={Plug} className={lastCard} padding="sm">
+          <ServiceLinks services={asset.others} label={t('asset.same_device', 'Na stejném zařízení')} kinds />
+        </Panel>
+      )}
     </div>
   );
 }
-
-const PILL_TONE: Record<ReturnType<typeof statusMeta>['variant'], PillTone> = {
-  up: 'up',
-  warning: 'warning',
-  down: 'down',
-  info: 'info',
-  paused: 'paused',
-  neutral: 'neutral',
-};
 
 /**
  * Two panels side by side on a wide screen, each full width when the other
@@ -2206,11 +2326,14 @@ function LinkTrafficSection({ monitorId }: { monitorId: number }) {
 
 function NetworkTab({
   d,
+  old,
   monitorId,
   recommendations,
   router,
 }: {
   d: Record<string, any>;
+  /** The report is not the present any more: a state in it is named as the last known one. */
+  old: boolean;
   /** This page's monitor: both the page to come back to and the owner of the metric. */
   monitorId: number;
   /** The compact recommendations of one area, placed next to the card they are about (routers only). */
@@ -2222,13 +2345,15 @@ function NetworkTab({
   // months, and until now readable only as its latest value.
   const history = (key: string) => `/infrastructure/${monitorId}/metric/${monitorId}/${key}`;
   const { t, lang } = useLanguage();
+  // "Stav: Online" stood here for a router silent since the morning.
+  const last = (state: string | null | undefined) =>
+    old && state ? t('last_known.value', { value: state }, `Naposledy: ${state}`) : state;
   // One request for the line speed verdict, made only for a router.
   const bottleneck = useWanBottleneck(router ? monitorId : null);
 
-  // "x minutes ago" labels need the clock, which is impure by definition.
-  // It is read once on mount into state - within a single render all the
-  // fields are therefore computed against the same moment.
-  const [nowSecs] = React.useState(() => Math.floor(Date.now() / 1000));
+  // "x minutes ago" labels need a clock that goes on: the readings arrive every
+  // minute, and against the moment the page opened each of them was "před chvílí".
+  const nowSecs = Math.floor(useNow() / 1000);
 
   const fmtAgo = (ts: unknown) => {
     const n = typeof ts === 'number' ? ts : parseInt(String(ts ?? ''), 10);
@@ -2315,7 +2440,7 @@ function NetworkTab({
           <Section id={NET_ANCHORS.wan} icon={Globe} title={t('net.wan_title', 'WAN připojení')}>
             <Row
               label={t('common.status', 'Stav')}
-              value={
+              value={last(
                 wan.ok === null
                   ? null
                   : wan.reason === 'no_internet'
@@ -2323,7 +2448,7 @@ function NetworkTab({
                     : wan.ok
                       ? t('common.online', 'Online')
                       : t('common.offline', 'Offline')
-              }
+              )}
             />
             <Row label={t('net.proto', 'Protokol')} value={d.wan_proto} />
             <Row label="IPv4" value={d.wan_ipv4} />
@@ -2332,7 +2457,12 @@ function NetworkTab({
             <Row label={t('net.public_ipv6', 'Veřejná IPv6')} value={publicIpv6Label(d.wan_ipv6_global, t)} />
             <Row label={t('net.gateway', 'Brána')} value={d.wan_gateway} />
             <Row label="DNS" value={d.wan_dns} />
-            <Row label={t('net.wan_uptime', 'WAN uptime')} value={fmtDur(d.wan_uptime)} to={history('wan_uptime')} />
+            <Row
+              label={t('net.wan_uptime', 'WAN uptime')}
+              value={old ? null : fmtDur(d.wan_uptime)}
+              to={history('wan_uptime')}
+              dash={old}
+            />
             {/* Until 0.1.7 this was 0 whenever the router could not count
                 them, which read as a perfectly stable line (G24). */}
             <Row label={t('net.reconnects', 'Reconnecty (od startu)')} value={d.wan_reconnect_count} dash />
@@ -2340,13 +2470,13 @@ function NetworkTab({
             {/* The echo bound to the WAN device - what tells "up" from "up and on the internet". */}
             <Row
               label={t('net.wan_internet', 'Ping ven přes WAN')}
-              value={
+              value={last(
                 d.wan_internet == null
                   ? null
                   : d.wan_internet
                     ? t('net.wan_internet_ok', 'odpovídá')
                     : t('net.wan_internet_fail', 'neodpovídá')
-              }
+              )}
             />
             {/* The negotiated port speed - a gigabit port dropped to 100 Mbit shows here. */}
             <Row
@@ -2412,7 +2542,7 @@ function NetworkTab({
           <Section icon={Compass} title="DNS">
             <Row label={t('net.dns_engine', 'Resolver')} value={d.dns_engine} dash />
             {'dns_resolver_ok' in d && (
-              <Row label={t('net.dns_resolver', 'DNS resolver')} value={dnsResolverText(d, t)} dash />
+              <Row label={t('net.dns_resolver', 'DNS resolver')} value={last(dnsResolverText(d, t))} dash />
             )}
             <Row label={t('net.dns_encryption', 'Šifrování')} value={d.dns_encryption} dash />
             <Row label={t('net.dns_servers', 'Servery')} value={d.dns_servers} dash />
@@ -2437,13 +2567,13 @@ function NetworkTab({
             {/* Whether the firewall runs at all - the old service tile said it, the counters below only imply it. */}
             <Row
               label={t('common.status', 'Stav')}
-              value={
+              value={last(
                 d.firewall_enabled == null
                   ? null
                   : d.firewall_enabled
                     ? t('rsvc.active', 'Aktivní')
                     : t('rsvc.inactive', 'Vypnutý')
-              }
+              )}
             />
             <Row label={t('net.fw_accepted', 'Přijato paketů')} value={d.fw_accepted} to={history('fw_accepted')} />
             <Row label={t('net.fw_dropped', 'Zahozeno')} value={d.fw_dropped} to={history('fw_dropped')} />
@@ -2486,11 +2616,11 @@ function NetworkTab({
             ))}
             <Row
               label="Tailscale"
-              value={
+              value={last(
                 d.tailscale_up != null
                   ? `${d.tailscale_up ? t('common.online', 'Online') : t('common.offline', 'Offline')}${d.tailscale_peers != null ? ` · ${t('net.tailscale_peers', { n: d.tailscale_peers }, `${d.tailscale_peers} peerů`)}` : ''}`
                   : null
-              }
+              )}
             />
             <Row
               label="ZeroTier"
@@ -2512,7 +2642,9 @@ function NetworkTab({
               >
                 <span className="font-mono font-medium">{it.name ?? it.iface}</span>
                 <span className="text-muted-foreground font-mono">
-                  {it.up != null && <span className={it.up ? 'text-up' : 'text-down'}>{it.up ? '●' : '○'} </span>}
+                  {it.up != null && (
+                    <span className={old ? undefined : it.up ? 'text-up' : 'text-down'}>{it.up ? '●' : '○'} </span>
+                  )}
                   {fmtBytes(it.rx_bytes) != null ? `↓${fmtBytes(it.rx_bytes)}` : ''}{' '}
                   {fmtBytes(it.tx_bytes) != null ? `↑${fmtBytes(it.tx_bytes)}` : ''}
                   {/* The agent reports rx_errors and tx_errors; the renderer used to
@@ -2544,35 +2676,39 @@ function NetworkTab({
               interface is up with no SIM in a HiLink modem. Both are shown. */}
             <Row
               label={t('net.lte_state', 'LTE spojení')}
-              value={
+              value={last(
                 d.lte_up == null
                   ? null
                   : d.lte_up
                     ? `${t('net.lte_iface_up', 'Rozhraní běží')}${d.lte_device ? ` · ${d.lte_device}` : ''}${
-                        d.lte_uptime != null ? ` · ${formatUptime(d.lte_uptime)}` : ''
+                        d.lte_uptime != null && !old ? ` · ${formatUptime(d.lte_uptime)}` : ''
                       }`
                     : t('common.offline', 'Offline')
-              }
+              )}
             />
             <Row
               label={t('net.lte_backup_state', 'Stav zálohy')}
-              value={(() => {
-                const b = lteBackupState(d);
-                if (b.ok === true && d.lte_internet === true)
-                  return t('net.lte_backup_carries', 'Funkční - data procházejí');
-                if (b.ok === true) return t('net.lte_backup_ok', 'Funkční - modem přihlášen, SIM připravená');
-                if (b.ok === false)
-                  return {
-                    no_sim: t('net.lte_backup_no_sim', 'NEFUNKČNÍ - SIM karta nenalezena'),
-                    pin_required: t('net.lte_backup_pin', 'NEFUNKČNÍ - SIM čeká na PIN'),
-                    puk_required: t('net.lte_backup_puk', 'NEFUNKČNÍ - SIM zablokovaná (PUK)'),
-                    invalid: t('net.lte_backup_invalid', 'NEFUNKČNÍ - SIM neplatná'),
-                    not_connected: t('net.lte_backup_not_connected', 'NEFUNKČNÍ - modem není přihlášen do sítě'),
-                    interface_down: t('net.lte_backup_iface_down', 'NEFUNKČNÍ - rozhraní vypnuté'),
-                    no_internet: t('net.lte_backup_no_internet', 'NEFUNKČNÍ - data neprojdou'),
-                  }[b.reason ?? 'not_connected'];
-                return d.lte_up === true ? t('net.lte_backup_unverified', 'Neověřeno - modem nehlásí stav SIM') : null;
-              })()}
+              value={last(
+                (() => {
+                  const b = lteBackupState(d);
+                  if (b.ok === true && d.lte_internet === true)
+                    return t('net.lte_backup_carries', 'Funkční - data procházejí');
+                  if (b.ok === true) return t('net.lte_backup_ok', 'Funkční - modem přihlášen, SIM připravená');
+                  if (b.ok === false)
+                    return {
+                      no_sim: t('net.lte_backup_no_sim', 'NEFUNKČNÍ - SIM karta nenalezena'),
+                      pin_required: t('net.lte_backup_pin', 'NEFUNKČNÍ - SIM čeká na PIN'),
+                      puk_required: t('net.lte_backup_puk', 'NEFUNKČNÍ - SIM zablokovaná (PUK)'),
+                      invalid: t('net.lte_backup_invalid', 'NEFUNKČNÍ - SIM neplatná'),
+                      not_connected: t('net.lte_backup_not_connected', 'NEFUNKČNÍ - modem není přihlášen do sítě'),
+                      interface_down: t('net.lte_backup_iface_down', 'NEFUNKČNÍ - rozhraní vypnuté'),
+                      no_internet: t('net.lte_backup_no_internet', 'NEFUNKČNÍ - data neprojdou'),
+                    }[b.reason ?? 'not_connected'];
+                  return d.lte_up === true
+                    ? t('net.lte_backup_unverified', 'Neověřeno - modem nehlásí stav SIM')
+                    : null;
+                })()
+              )}
             />
             <Row label={t('net.lte_ip', 'LTE adresa')} value={d.lte_ipv4} />
             {/* Three raw numbers used to sit here with no scale and no verdict.
@@ -2652,13 +2788,13 @@ function NetworkTab({
             />
             <Row
               label={t('rsvc.registration', 'Registrace v síti')}
-              value={
+              value={last(
                 d.lte_connected == null
                   ? null
                   : `${d.lte_connected ? t('rsvc.registered', 'přihlášen') : t('rsvc.not_registered', 'nepřihlášen')}${
                       d.lte_conn_code != null ? ` (${d.lte_conn_code})` : ''
                     }`
-              }
+              )}
             />
             <Row label="RSSI" value={d.lte_rssi != null ? `${d.lte_rssi} dBm` : null} />
             <Row label={t('rsvc.bandwidth', 'Šířka pásma')} value={d.lte_bandwidth || null} />
@@ -3215,11 +3351,12 @@ function isKnownTimeRange(value: string | null): value is TimeRange {
 
 function timeAgo(
   isoOrDate: string | null,
-  t: (key: string, params?: Record<string, string | number> | string, fallback?: string) => string
+  t: (key: string, params?: Record<string, string | number> | string, fallback?: string) => string,
+  now: number
 ): string {
   if (!isoOrDate) return t('common.unknown', 'Neznámo');
   const d = new Date(isoOrDate);
-  const diff = Math.floor((Date.now() - d.getTime()) / 1000);
+  const diff = Math.max(0, Math.floor((now - d.getTime()) / 1000));
   if (diff < 60) return t('asset.ago_seconds', { s: diff }, `Před ${diff} s`);
   if (diff < 3600) return t('asset.ago_minutes', { m: Math.floor(diff / 60) }, `Před ${Math.floor(diff / 60)} min`);
   if (diff < 86400)
@@ -3240,8 +3377,9 @@ function timeAgo(
 function buildDynamicAsset(
   m: ApiMonitor,
   t: (key: string, params?: Record<string, string | number> | string, fallback?: string) => string,
-  siblings: ApiMonitor[] = [],
-  lang: string = 'cs'
+  siblings: ApiMonitor[],
+  lang: string,
+  now: number
 ): AssetDetail {
   const numLang = lang === 'en' ? 'en' : 'cs';
   // Every status the API can report. 'maintenance' and 'unknown' used to be
@@ -3270,10 +3408,10 @@ function buildDynamicAsset(
       minute: '2-digit',
     });
   const lastCheckDisplay = m.lastCheck
-    ? `${timeAgo(m.lastCheck, t)} (${stamp(m.lastCheck)})`
+    ? `${timeAgo(m.lastCheck, t, now)} (${stamp(m.lastCheck)})`
     : t('asset.never_checked', 'Zatím nebyl zkontrolován');
   const lastChangeDisplay = m.lastStatusChange
-    ? `${timeAgo(m.lastStatusChange, t)} (${stamp(m.lastStatusChange)})`
+    ? `${timeAgo(m.lastStatusChange, t, now)} (${stamp(m.lastStatusChange)})`
     : '—';
 
   // The agent sends two TOP rankings (5 by CPU, 5 by RAM) - not a complete
@@ -3328,8 +3466,13 @@ function buildDynamicAsset(
       (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
     ) ?? null;
 
+  // What came in a report that is too old is a dash like CPU and RAM beside
+  // it: "Teplota 56 °C" and "Uptime 40 d" stood under a router's "Výpadek".
+  const reportOld = reportIsOld(m);
   const isTS3 = isTeamSpeakMonitor(m);
   const ts3Counts = ts3ClientCounts(m.details);
+  // Cron stores new counts only while the server answers it.
+  const ts3Counted = status === 'up' || status === 'warning';
   // The SoC temperature is read by its payload key (G22) and the CPU tile says
   // which core was busy while the all-core average stayed calm.
   const os = (m.os ?? '').trim();
@@ -3346,7 +3489,6 @@ function buildDynamicAsset(
   // CPU and memory of a watched process live in its parent agent's rankings -
   // the dashboard has read them from there all along, the detail page did not.
   const usage = profile.processes === 'parent' ? processUsage(m, [m, ...siblings]) : { cpu: m.cpu, ram: m.ram };
-  const parentMonitor = siblings.find((sib) => ['vps', 'openwrt'].includes((sib.type ?? '').toLowerCase())) ?? null;
   const typeLabel = monitorTypeLabel(m.type, t);
 
   return {
@@ -3361,7 +3503,9 @@ function buildDynamicAsset(
     subtitle: [osLabel, m.target, m.category ?? 'Monitory'].filter(Boolean).join(' · '),
     status,
     statusKey: monitorStatusKey(m),
-    breadcrumb: [m.category ?? 'Monitory'],
+    breadcrumb: [
+      m.server ? { label: m.server.name, to: `/infrastructure/${m.server.id}` } : { label: m.category ?? 'Monitory' },
+    ],
     // The KPI row per the mockup: time in state, device uptime, latency, CPU,
     // RAM, disk, temperature. No status here - the hero badge already shows
     // it; the Health Score tile is added by OverviewTab from server insights.
@@ -3389,7 +3533,7 @@ function buildDynamicAsset(
             {
               key: 'device_uptime',
               label: t('asset.device_uptime', 'Uptime zařízení'),
-              value: formatDuration(deviceUptime, lang),
+              value: reportOld ? '—' : formatDuration(deviceUptime, lang),
             },
           ]
         : []),
@@ -3408,11 +3552,13 @@ function buildDynamicAsset(
             {
               key: 'ts3_clients',
               label: t('asset.ts3_clients', 'Připojení klienti TS3'),
-              value: t(
-                'asset.ts3_clients_value',
-                { online: ts3Counts.online, max: ts3Counts.max },
-                `${ts3Counts.online} / ${ts3Counts.max} uživatelů`
-              ),
+              value: ts3Counted
+                ? t(
+                    'asset.ts3_clients_value',
+                    { online: ts3Counts.online, max: ts3Counts.max },
+                    `${ts3Counts.online} / ${ts3Counts.max} uživatelů`
+                  )
+                : '—',
               tone: 'latency' as const,
             },
           ]
@@ -3464,7 +3610,7 @@ function buildDynamicAsset(
             {
               key: 'temp',
               label: t('asset.temperature', 'Teplota'),
-              value: `${formatNumber(socTemp, numLang, 0)} °C`,
+              value: reportOld ? '—' : `${formatNumber(socTemp, numLang, 0)} °C`,
               tone: 'temperature' as const,
             },
           ]
@@ -3476,7 +3622,7 @@ function buildDynamicAsset(
       // Stored for years, never displayed: watched processes that are not
       // running belong at first sight. A server awaiting a restart is in the
       // findings right below, with the day it started.
-      ...(Array.isArray(m.details?.missing_processes) && m.details.missing_processes.length > 0
+      ...(!reportOld && Array.isArray(m.details?.missing_processes) && m.details.missing_processes.length > 0
         ? [
             {
               label: `${t('asset.missing_processes', 'Neběží hlídané procesy')}: ${m.details.missing_processes.join(', ')}`,
@@ -3519,6 +3665,10 @@ function buildDynamicAsset(
     cpanelStats: m.details?.cpanel_stats ?? null,
     cpanelStatsError: m.details?.cpanel_stats_error ?? null,
     lastCheck: m.lastCheck ?? null,
+    // cron checks a game server every minute, so the time of its check said
+    // "a minute ago" over the processes of an agent silent for days.
+    dataAt: m.agentLastSeen != null ? new Date(m.agentLastSeen * 1000).toISOString() : (m.lastCheck ?? null),
+    reportOld,
     lastStatusChange: m.lastStatusChange ?? null,
     thresholds: m.effectiveThresholds,
     rawDetails: m.details && typeof m.details === 'object' ? m.details : {},
@@ -3547,18 +3697,13 @@ function buildDynamicAsset(
     // in AssetDetailPage) from action=events, instead of a synthetic entry.
     events: [],
     processes: parsedProcesses,
-    // Monitors on the same asset: the TeamSpeak server running on the VPS the
-    // agent reports about, the web check on the same machine. Their own status
-    // is shown, not the parent's.
     typeProfile: profile,
-    parent: parentMonitor ? { id: parentMonitor.id, name: parentMonitor.name } : null,
-    related: siblings.map((s) => ({
-      name: s.name,
-      // The card next to it used to read "AGENT_SERVICE · nginx:443".
-      kind: monitorTypeLabel(s.type, t),
-      statusKey: monitorStatusKey(s),
-      detail: [s.target, s.port ? `:${s.port}` : null].filter(Boolean).join('') || (s.hostname ?? ''),
-    })),
+    server: m.server ?? null,
+    advice: m.advice ?? null,
+    // Monitors on the same asset: the TeamSpeak running on the server the
+    // agent reports about, the web check of the same machine.
+    services: servicesOn(m.id, siblings),
+    others: siblings.filter((s) => s.id !== m.server?.id && s.server?.id !== m.id),
   };
 }
 

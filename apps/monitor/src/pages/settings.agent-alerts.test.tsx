@@ -127,26 +127,20 @@ describe('Nastavení: upozornění z agentů (W1-D1)', () => {
     await openNotifications();
     await agentBox();
 
-    const body = await save();
-    // Never '' - the server reads a stored '' as "off".
-    expect(body.agent_notifications_enabled).toBe('1');
-    expect(body.agent_notify_admin_only).toBe('1');
-    expect(body.alert_grouping).toBe('1');
-    expect(body.quiet_hours_enabled).toBe('0');
-    expect(body.daily_reminder_enabled).toBe('1');
-    expect(body.escalation_enabled).toBe('0');
+    // Nothing was moved, so nothing goes out: never '' (the server reads a
+    // stored '' as "off") and no default frozen as if somebody had chosen it.
+    expect(await save()).toEqual({});
   });
 
-  it('vypnuté přepínače zůstanou vypnuté a uloží se jako 0', async () => {
+  it('vypnuté přepínače zůstanou vypnuté a zapnutý se uloží jako 1', async () => {
     serveSettings({ ...NEVER_SAVED, agent_notifications_enabled: '0', agent_notify_admin_only: '0' });
     await openNotifications();
 
     expect((await agentBox()).checked).toBe(false);
     expect(adminOnlyBox().checked).toBe(false);
 
-    const body = await save();
-    expect(body.agent_notifications_enabled).toBe('0');
-    expect(body.agent_notify_admin_only).toBe('0');
+    fireEvent.click(adminOnlyBox());
+    expect(await save()).toEqual({ agent_notify_admin_only: '1' });
   });
 
   it('odškrtnutí zapnutého přepínače se uloží jako 0', async () => {
@@ -155,9 +149,15 @@ describe('Nastavení: upozornění z agentů (W1-D1)', () => {
 
     fireEvent.click(await agentBox());
     fireEvent.click(screen.getByLabelText(/poslat v jedné zprávě/));
-    const body = await save();
-    expect(body.agent_notifications_enabled).toBe('0');
-    expect(body.alert_grouping).toBe('0');
+    expect(await save()).toEqual({ agent_notifications_enabled: '0', alert_grouping: '0' });
+  });
+
+  it('přepínač vrácený zpátky se neposílá', async () => {
+    serveSettings(NEVER_SAVED);
+    await openNotifications();
+    fireEvent.click(await agentBox());
+    fireEvent.click(await agentBox());
+    expect(await save()).toEqual({});
   });
 });
 
@@ -174,8 +174,8 @@ describe('Nastavení: tiché hodiny', () => {
     fireEvent.click(box);
     expect([hour('Začínají v').value, hour('Končí v').value]).toEqual(['22', '7']);
     fireEvent.change(hour('Končí v'), { target: { value: '6' } });
-    const body = await save();
-    expect([body.quiet_hours_enabled, body.quiet_hours_from, body.quiet_hours_to]).toEqual(['1', '22', '6']);
+    // The start stays as the server has it.
+    expect(await save()).toEqual({ quiet_hours_enabled: '1', quiet_hours_to: '6' });
   });
 
   it('začátek a konec nejde nastavit na stejnou hodinu', async () => {

@@ -76,7 +76,8 @@ export function MetricsTokenActions({
             {url}
           </code>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={() => void copy()} className="gap-1.5">
+            {/* type="button" on all of these: they stand inside the settings form and would save it. */}
+            <Button type="button" size="sm" variant="outline" onClick={() => void copy()} className="gap-1.5">
               {copied ? <Check aria-hidden="true" className="text-up" /> : <Copy aria-hidden="true" />}
               {copied ? t('common.copied', 'Zkopírováno!') : t('reports.copy_url', 'Kopírovat URL metrik')}
             </Button>
@@ -101,10 +102,10 @@ export function MetricsTokenActions({
               'Starý token přestane platit hned a scraper, který ho používá, dostane 403, dokud mu nedáte nový.'
             )}
           </p>
-          <Button size="sm" variant="outline" onClick={() => setConfirming(false)}>
+          <Button type="button" size="sm" variant="outline" onClick={() => setConfirming(false)}>
             {t('common.cancel', 'Zrušit')}
           </Button>
-          <Button size="sm" onClick={() => void generate()} disabled={busy} className="gap-1.5">
+          <Button type="button" size="sm" onClick={() => void generate()} disabled={busy} className="gap-1.5">
             {busy ? <RefreshCw aria-hidden="true" className="animate-spin" /> : <Key aria-hidden="true" />}
             {t('settings.prom_replace_confirm', 'Vygenerovat nový')}
           </Button>

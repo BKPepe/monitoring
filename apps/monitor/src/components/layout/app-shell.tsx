@@ -6,10 +6,13 @@ import { Footer } from './footer';
 import { UserMenu } from './user-menu';
 import { TabBar } from './tab-bar';
 import { ServerStatusCard } from './server-status-card';
+import { UpdateLink } from '@/components/update-notice';
+import { useUpdateStatus } from '@/api/use-update-status';
 import { AskDialog } from '@/components/ask-dialog';
+import { CollectorHealthBanner } from '@/components/collector-health-banner';
 import { ReauthDialog } from '@/components/reauth-dialog';
 import { ShellProvider, useShellChrome } from './shell-context';
-import { useShellCounts } from './use-shell-counts';
+import { knownAttention, useShellCounts } from './use-shell-counts';
 
 /**
  * App shell (NetPulse look): the collapsible sidebar, the header with the
@@ -160,6 +163,7 @@ function AppShellInner() {
   const userRole =
     session?.authenticated && session.user ? session.user.role : t('user_menu.please_login', 'Přihlaste se');
   const counts = useShellCounts(!isLoggedOut);
+  const update = useUpdateStatus(isAdmin);
   const chrome = useShellChrome();
 
   // Refresh: the page's own refetch when it registered one (usePageChrome),
@@ -245,6 +249,12 @@ function AppShellInner() {
     return <Navigate to={`/setup${next && next !== '/' ? `?next=${encodeURIComponent(next)}` : ''}`} replace />;
   }
 
+  const statusCard = (collapsedRail: boolean) => (
+    <>
+      <ServerStatusCard version={__APP_VERSION__} collapsed={collapsedRail} />
+      <UpdateLink newer={update?.state === 'ok' ? update.data.newer : null} collapsed={collapsedRail} />
+    </>
+  );
   const userMenu = (collapsedRail: boolean) => (
     <UserMenu name={userName} role={userRole} collapsed={collapsedRail} isLoggedOut={isLoggedOut} />
   );
@@ -263,7 +273,7 @@ function AppShellInner() {
           isAdmin={isAdmin}
           incidentCount={counts.openIncidents}
           findings={counts.findings}
-          statusCard={<ServerStatusCard version={__APP_VERSION__} collapsed={collapsed} />}
+          statusCard={statusCard(collapsed)}
           userMenu={userMenu(collapsed)}
         />
       </div>
@@ -293,7 +303,7 @@ function AppShellInner() {
               showCollapse={false}
               incidentCount={counts.openIncidents}
               findings={counts.findings}
-              statusCard={<ServerStatusCard version={__APP_VERSION__} />}
+              statusCard={statusCard(false)}
               userMenu={userMenu(false)}
             />
           </div>
@@ -318,6 +328,7 @@ function AppShellInner() {
           findingsState={counts.findingsState}
           openIncidents={counts.openIncidents}
           incidentsState={counts.incidentsState}
+          collectionStopped={counts.collectionStopped}
           onRefresh={onRefresh}
         />
 
@@ -325,12 +336,17 @@ function AppShellInner() {
           {/* The 12-column grid is available to pages inside; the shell just
               holds the max width and padding. */}
           <div className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 print:max-w-none print:px-0 print:py-0">
+            {/* Louder than any single monitor, and on every page: with cron
+                stopped each of them shows the last known state and looks calm. */}
+            <div className="mb-6 empty:hidden">
+              <CollectorHealthBanner isAdmin={isAdmin} stopped={counts.collectionStopped} />
+            </div>
             {/* Pages load on visit (React.lazy in routes.tsx), so between the
                 click and the render there is a short pause while their code
                 downloads. Without this boundary React would throw. */}
             <React.Suspense fallback={<LoadingState size="page" label={t('shell.loading_page', 'Načítám stránku…')} />}>
               <React.Fragment key={pageKey}>
-                <Outlet />
+                <Outlet context={knownAttention(counts)} />
               </React.Fragment>
             </React.Suspense>
           </div>

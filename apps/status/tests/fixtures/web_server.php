@@ -12,6 +12,11 @@
  * /endless   a page that never ends, sent as fast as the client reads it
  * /late      "Blood Kings" after 3 MB of other text
  * /to?ADDRESS  a redirect to that address
+ * /circle    a redirect to itself
+ * /error     an error page
+ * /exporter  the figures of a hosting, as cpanel_stats.php sends them
+ *
+ * Somebody who speaks TLS to the plain port gets the 400 of a common web server.
  *
  * No functions on purpose: find_dead_code.php does not read this directory.
  */
@@ -31,13 +36,22 @@ while ($conn = @stream_socket_accept($listen, 60)) {
         fclose($conn);
         continue;
     }
+    if (!$tls && stream_socket_recvfrom($conn, 1, STREAM_PEEK) === "\x16") {
+        fwrite($conn, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+        fclose($conn);
+        continue;
+    }
     $head = '';
     while (!str_contains($head, "\r\n\r\n") && ($line = fgets($conn)) !== false) {
         $head .= $line;
     }
     if (preg_match('~^GET (/[a-z]*)(?:\?(\S+))? ~', $head, $m) === 1) {
-        if ($m[1] === '/to') {
-            fwrite($conn, "HTTP/1.1 302 Found\r\nLocation: {$m[2]}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        if ($m[1] === '/to' || $m[1] === '/circle') {
+            fwrite($conn, 'HTTP/1.1 302 Found' . "\r\nLocation: " . ($m[2] ?? $m[1]) . "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        } elseif ($m[1] === '/error') {
+            fwrite($conn, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        } elseif ($m[1] === '/exporter') {
+            fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n" . '{"status":"ok","disk":{"percent":41.5}}');
         } else {
             fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n");
             $filler = str_repeat('x', 65536);

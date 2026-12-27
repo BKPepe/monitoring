@@ -93,7 +93,7 @@ function nextText(power: ServerPower, t: T, lang: 'cs' | 'en'): string {
         ? t('power.back', 'Server se po zapnutí ozval, některá služba na něm ale ještě neběží.')
         : t(
             'power.answers',
-            'Ze serveru se před chvílí ještě něco ozvalo. Jestli se opravdu vypnul, bude tu do tří minut tlačítko.'
+            'Ze serveru se před chvílí ještě něco ozvalo. Jestli se opravdu vypnul, bude tu do sedmi minut tlačítko.'
           );
     case 'maintenance':
       return t('power.maintenance', 'Správce má server v údržbě, zatím ho zapnout nejde.');

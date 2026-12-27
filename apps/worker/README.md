@@ -20,7 +20,8 @@ an address a visitor sends.
 
 A cron trigger (`*/5 * * * *` in `wrangler.jsonc`) checks the status API at
 `WATCHDOG_TARGET_URL` and sends an alert to `WATCHDOG_DISCORD_WEBHOOK` when it
-fails. Without a target it watches bloodkings.eu, so a self-hosted install sets
+fails. A server that does not answer is asked three times within a minute first,
+and its alert says so, not that the collection stopped. Without a target it watches bloodkings.eu, so a self-hosted install sets
 its own before deploying.
 
 With `WATCHDOG_HEALTHCHECK_URL` set (a healthchecks.io ping URL, period 5 min),

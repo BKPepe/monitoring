@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type * as React from 'react';
 import { LanguageProvider } from '@/context/language-context';
 import { ADMIN_NAV, PRIMARY_NAV, isActivePath, routeMeta } from './nav-config';
-import { attentionCount, readFindingsSummary } from './use-shell-counts';
+import { attentionCount, knownAttention, readFindingsSummary } from './use-shell-counts';
 import { TabBar } from './tab-bar';
 import { Sidebar } from './sidebar';
 import { ShellProvider, usePageChrome, useShellChrome } from './shell-context';
@@ -83,7 +83,22 @@ describe('Souhrn upozornění pro zvonek (findings&summary=1)', () => {
     expect(readFindingsSummary({ total: 3, counts: { critical: 1, warning: 2 }, sourceErrors: [] })).toEqual({
       counts: { critical: 1, warning: 2, info: 0 },
       incomplete: false,
+      collectionStopped: false,
     });
+  });
+
+  it('zastavený sběr dat: nalezené platí, nula není „vše v pořádku“', () => {
+    const summary = (total: number, collectionFresh?: boolean) =>
+      readFindingsSummary({ total, counts: { warning: total }, sourceErrors: [], collectionFresh });
+    expect(summary(0, false)?.collectionStopped).toBe(true);
+    expect(summary(0, true)?.collectionStopped).toBe(false);
+    // A server from before this change says nothing about it.
+    expect(summary(0)?.collectionStopped).toBe(false);
+    const known = (warning: number, collectionStopped: boolean) =>
+      knownAttention({ findings: { critical: 0, warning, info: 0 }, findingsState: 'ok', collectionStopped });
+    expect(known(0, false)).toBe(0);
+    expect(known(0, true)).toBeNull();
+    expect(known(2, true)).toBe(2);
   });
 
   it('cokoli jiného než souhrn je „neznámo“, ne nula', () => {

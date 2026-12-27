@@ -43,6 +43,37 @@ function bk_session_harden(): void {
 }
 bk_session_harden();
 
+/** What a session keeps of the password it was signed in with, only to see that it has changed. */
+function bk_password_mark(string $password_hash): string {
+    return substr(hash('sha256', $password_hash), 0, 16);
+}
+
+/**
+ * The role of the account this session is signed in to, or null when it is
+ * signed in to none.
+ *
+ * It comes from the users table and not from the session, where it was written
+ * at the sign-in: an administrator demoted to a user, or deleted, would keep
+ * every right until they logged out. A session signed in with an older
+ * password ends too, a stolen one may be the reason why it was changed. One
+ * without the mark is from before it was kept, so nobody knows which password
+ * it was.
+ *
+ * @throws PDOException when the table cannot be read
+ */
+function bk_session_role(PDO $pdo): ?string {
+    if (empty($_SESSION['admin_logged_in'])) {
+        return null;
+    }
+    $stmt = $pdo->prepare("SELECT role, password_hash FROM users WHERE id = ? LIMIT 1");
+    $stmt->execute([(int)($_SESSION['admin_id'] ?? 0)]);
+    $account = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!is_array($account) || bk_password_mark((string)$account['password_hash']) !== ($_SESSION['admin_password_mark'] ?? null)) {
+        return null;
+    }
+    return (string)$account['role'];
+}
+
 /**
  * After config.php: a session for whoever needs one, and for nobody else.
  *
@@ -743,7 +774,7 @@ try {
     // bk_schema_migrations_version() there. Thanks to this, migrations run
     // only once, not on every request: the version is stored after a run
     // without a real error.
-    define('BK_SCHEMA_VERSION', '20261227r202');
+    define('BK_SCHEMA_VERSION', '20261227r301');
 
     $bk_current_schema = false;
     $bk_schema_rows = [];
@@ -975,6 +1006,8 @@ function bk_settings_keys(): array {
         // fires only on a CHANGE of state, so without it a running outage is
         // announced once and then never mentioned again.
         'daily_reminder_enabled', 'daily_reminder_hour',
+        // Once a day a copy installed from the ZIP asks GitHub for a newer release.
+        'update_notice',
         'collection_max_age_secs', 'trusted_proxies',
         'process_history_days', 'process_history_peak_after_days', 'process_history_peak_pct',
         // The privacy page: who runs the site, how to reach them, and an
@@ -1024,6 +1057,7 @@ function bk_settings_defaults(): array {
         'escalation_after_mins' => '15',
         'daily_reminder_enabled' => '1',
         'daily_reminder_hour' => '8',
+        'update_notice' => '1',
         'collection_max_age_secs' => '900',
         'process_history_days' => '30',
         'process_history_peak_after_days' => '0',
@@ -1038,7 +1072,28 @@ function bk_settings_defaults(): array {
  */
 function bk_settings_boolean_keys(): array {
     return ['agent_notifications_enabled', 'agent_notify_admin_only', 'alert_grouping', 'quiet_hours_enabled', 'escalation_enabled',
-        'daily_reminder_enabled'];
+        'daily_reminder_enabled', 'update_notice'];
+}
+
+/**
+ * Settings that are whole numbers, by the name their field has in the form.
+ * save_settings refuses anything else: a word was read as 0, which for the
+ * history of processes means to delete it. An empty one is its default.
+ */
+function bk_settings_whole_number_keys(): array {
+    return [
+        'smtp_port' => 'SMTP Port',
+        'agent_offline_timeout' => 'Časový limit pro označení agenta za offline',
+        'alert_confirm_failures' => 'Potvrdit výpadek až po N neúspěšných kontrolách',
+        'alert_confirm_recoveries' => 'Potvrdit obnovení až po N úspěšných kontrolách',
+        'ssl_alert_days' => 'Varování před vypršením SSL',
+        'domain_alert_days' => 'Varování před koncem domény',
+        'daily_reminder_hour' => 'Hodina odeslání',
+        'collection_max_age_secs' => 'Limit stáří sběru dat',
+        'process_history_days' => 'Historie procesů',
+        'process_history_peak_after_days' => 'Prořezat na špičky po',
+        'process_history_peak_pct' => 'Co je špička',
+    ];
 }
 
 /**

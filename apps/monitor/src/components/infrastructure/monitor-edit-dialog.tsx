@@ -28,9 +28,11 @@ import { ServiceRestartSection } from '@/components/infrastructure/service-resta
 import { apiBody, appApi, type ApiMonitor } from '@/api/app-api';
 import { useLanguage } from '@/context/language-context';
 import {
+  canRunOnServer,
   emptyMonitorForm,
   formFromMonitor,
   formToPayload,
+  targetOptional,
   withMonitorType,
   type MonitorForm,
 } from '@/lib/monitor-form';
@@ -100,8 +102,17 @@ export function MonitorEditDialog({
   const setField = <K extends keyof MonitorForm>(key: K, value: MonitorForm[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
   const [addedSuccess, setAddedSuccess] = React.useState(false);
-  // The device the monitor stands on. The form does not change it.
-  const assetId = editingId != null ? (monitors.find((m) => m.id === editingId)?.assetId ?? null) : null;
+  // One press is one request: while a slow server thought about the first one,
+  // a second press made a second monitor. The ref stops two presses in one
+  // frame, before the button is drawn as disabled.
+  const [saving, setSaving] = React.useState(false);
+  const savingRef = React.useRef(false);
+  // The device the monitor is on, and the servers it may be put under. A
+  // monitor on a server is on that one's device.
+  const edited = editingId != null ? monitors.find((m) => m.id === editingId) : undefined;
+  const assetId = edited?.assetId ?? null;
+  const currentServer = edited?.server ? String(assetId) : '';
+  const servers = monitors.filter((m) => m.isServer).sort((a, b) => a.name.localeCompare(b.name));
   // What a password field shows when the server says one is stored.
   const savedPasswordHint = t(
     'infra.password_saved_placeholder',
@@ -124,12 +135,28 @@ export function MonitorEditDialog({
 
   const handleSaveMonitor = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await saveMonitor();
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const saveMonitor = async () => {
     if (!isAdmin) {
       await tell(t('infra.admin_required', 'Pro přidávání a úpravu monitorů musíte mít roli administrátora.'));
       return;
     }
-    if (!form.name || (!form.target && form.type !== 'vps' && form.type !== 'openwrt' && form.type !== 'heartbeat')) {
-      await tell(t('infra.name_target_required', 'Zadejte název a cílovou adresu monitoru.'));
+    if (!form.name || (!form.target && !targetOptional(form))) {
+      await tell(
+        form.type === 'agent_service'
+          ? t('infra.name_process_required', 'Zadejte název monitoru a název procesu, nebo port služby.')
+          : t('infra.name_target_required', 'Zadejte název a cílovou adresu monitoru.')
+      );
       return;
     }
     if (form.type === 'heartbeat' && !(parseInt(form.heartbeatIntervalMins, 10) > 0)) {
@@ -355,6 +382,35 @@ export function MonitorEditDialog({
                   </div>
                 </div>
 
+                {servers.length > 0 && !edited?.isServer && canRunOnServer(form.type) && (
+                  <div>
+                    <label htmlFor="monitor-server" className="block text-xs font-medium text-muted-foreground mb-1">
+                      {t('infra.server_label', 'Na kterém serveru běží')}
+                    </label>
+                    <select
+                      id="monitor-server"
+                      value={form.onServer ?? currentServer}
+                      onChange={(e) => setField('onServer', e.target.value === currentServer ? null : e.target.value)}
+                      className="w-full rounded-md bg-background border border-border px-3 py-2 text-xs cursor-pointer max-sm:min-h-11 max-sm:text-base"
+                    >
+                      {/* What an agent looks after has to be where one is. */}
+                      <option value="" disabled={form.type === 'agent_service'}>
+                        {t('infra.server_none', 'Na žádném z nich')}
+                      </option>
+                      {servers.map((m) => (
+                        <option key={m.id} value={String(m.assetId)}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-2xs text-muted-foreground">
+                      {form.type === 'agent_service'
+                        ? t('infra.server_agent_hint', 'Službu hlídá agent na tom serveru.')
+                        : t('infra.server_hint', 'Monitor se zařadí pod něj a uvidíte u něj i výpadek toho serveru.')}
+                    </p>
+                  </div>
+                )}
+
                 {/* A heartbeat has no target - the job reports itself. Instead of an address
                     configures how often it must report. */}
                 {form.type === 'heartbeat' ? (
@@ -408,12 +464,14 @@ export function MonitorEditDialog({
                   <div className="grid gap-3 sm:grid-cols-3">
                     <div className="col-span-2">
                       <label htmlFor="monitor-target" className="block text-xs font-medium text-muted-foreground mb-1">
-                        {t('infra.target_label', 'Cíl (URL / Hostname / IP / Guild ID)')}{' '}
-                        {form.type !== 'vps' && form.type !== 'openwrt' && '*'}
+                        {form.type === 'agent_service'
+                          ? t('infra.process_label', 'Název procesu')
+                          : t('infra.target_label', 'Cíl (URL / Hostname / IP / Guild ID)')}{' '}
+                        {!targetOptional(form) && '*'}
                       </label>
                       <Input
                         id="monitor-target"
-                        required={form.type !== 'vps' && form.type !== 'openwrt'}
+                        required={!targetOptional(form)}
                         value={form.target}
                         onChange={(e) => setField('target', e.target.value)}
                         placeholder={
@@ -425,9 +483,19 @@ export function MonitorEditDialog({
                                 ? 'server.domain.cz'
                                 : form.type === 'openwrt'
                                   ? '192.168.1.1'
-                                  : 'https://bloodkings.eu'
+                                  : form.type === 'agent_service'
+                                    ? 'sshd'
+                                    : 'https://bloodkings.eu'
                         }
                       />
+                      {form.type === 'agent_service' && (
+                        <p className="mt-1 text-3xs text-muted-foreground">
+                          {t(
+                            'infra.process_hint',
+                            'Agent na zařízení hledá běžící proces nebo otevřený port. Stačí vyplnit jedno z toho.'
+                          )}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label htmlFor="monitor-port" className="block text-xs font-medium text-muted-foreground mb-1">
@@ -448,7 +516,9 @@ export function MonitorEditDialog({
                               ? '10011'
                               : form.type === 'port'
                                 ? '80'
-                                : '80 / 443'
+                                : form.type === 'agent_service'
+                                  ? ''
+                                  : '80 / 443'
                         }
                       />
                     </div>
@@ -1527,8 +1597,8 @@ export function MonitorEditDialog({
             <Button type="button" variant="outline" className="ml-auto" onClick={onClose}>
               {t('common.cancel', 'Zrušit')}
             </Button>
-            <Button type="submit" form="monitor-settings-form" className="font-bold">
-              {t('infra.save_monitor_btn', 'Uložit monitor a nastavení')}
+            <Button type="submit" form="monitor-settings-form" className="font-bold" disabled={saving}>
+              {saving ? t('common.saving', 'Ukládám…') : t('infra.save_monitor_btn', 'Uložit monitor a nastavení')}
             </Button>
           </DialogFooter>
         )}

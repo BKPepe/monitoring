@@ -1,18 +1,24 @@
 <?php
 /**
- * Cron script running the periodic checks of monitored services
- * Recommended interval: every 1 to 5 minutes.
- * Invocation: php cron.php or curl https://status.bloodkings.eu/cron.php
+ * Cron script running the periodic checks of monitored services, once a minute.
+ * Invocation: `php -q cron.php`, or a call of
+ * https://YOUR-DOMAIN/status/cron.php?key=... for a hosting that calls an
+ * address (the key is cron_key of the settings).
  */
 
 require_once __DIR__ . '/bootstrap.php';
 require_once __DIR__ . '/lang.php';
 require_once __DIR__ . '/cron_check.php';
 require_once __DIR__ . '/hosting_panel.php';
+require_once __DIR__ . '/service_restart.php';
 require_once __DIR__ . '/domains.php';
+require_once __DIR__ . '/update_notice.php';
 
-// Runs only from the CLI or with the correct security key in the URL
-$is_cli = (php_sapi_name() === 'cli' || !isset($_SERVER['HTTP_HOST']));
+// Runs only from the CLI or with the correct security key in the URL. A
+// hosting's cron may use the PHP of its web server (php-cgi), which has neither
+// a host nor a caller then. A web request without a Host header is no command
+// line: HTTP/1.0 may leave it out, but the caller always has an address.
+$is_cli = php_sapi_name() === 'cli' || (!isset($_SERVER['HTTP_HOST']) && !isset($_SERVER['REMOTE_ADDR']));
 $cron_key = get_setting('cron_key', '');
 
 if (!$is_cli && !empty($cron_key)) {
@@ -26,6 +32,20 @@ if (!$is_cli && !empty($cron_key)) {
     $bk_cron_wait = bk_cron_open_wait((string)get_setting('last_cron_run', ''), (string)get_setting('last_cron_duration_ms', ''), time());
     if ($bk_cron_wait > 0) {
         exit("Poslední běh začal před chvílí, tento se přeskakuje. Další je možný za {$bk_cron_wait} s.\n");
+    }
+}
+
+// A caller over HTTP may hang up long before the checks are done, a scheduler
+// waits a few seconds at most. PHP then ended the run at its next line of
+// output: monitors stayed unchecked and nobody was told. Its time limit goes up
+// too, neither exists on the command line. A hosting may have either function
+// disabled, and calling one that is would end every run.
+if (!$is_cli) {
+    if (function_exists('ignore_user_abort')) {
+        ignore_user_abort(true);
+    }
+    if (function_exists('set_time_limit')) {
+        set_time_limit(300);
     }
 }
 
@@ -51,10 +71,29 @@ if ((string)$bk_cron_locked === '0') {
     exit(0);
 }
 
+// The lines of a run name every monitor with its address, also what the public
+// page hides, and a copy without a key answers whoever comes. So over HTTP the
+// answer says only how the run ended, and the rest is thrown away.
+if (!$is_cli) {
+    ob_start(static fn (): string => '');
+}
+
 echo "Spouštím kontrolu monitorů... \n";
 
 // Remember the run start for the write at the end (see `last_cron_run`).
 $bk_cron_started = microtime(true);
+
+// Before anybody is judged by a silence: for how long could nobody be heard?
+// The first run after an outage of this hosting used to take every server,
+// router and job down.
+try {
+    $bk_stood_still = bk_rhythm_mark($pdo, (int)$bk_cron_started);
+    if ($bk_stood_still > 0) {
+        echo 'Monitoring nemohl ' . bk_format_duration_secs($bk_stood_still) . " nikoho slyšet, tohle ticho se nikomu nepočítá.\n";
+    }
+} catch (Throwable $e) {
+    error_log('[cron] Rytmus běhů se nepodařilo zapsat: ' . $e->getMessage());
+}
 
 // --- Schema self-test (once a day) --- catches missing columns before an agent hits the error
 // Every table and column of schema.sql (bk_schema_missing), the same check
@@ -102,8 +141,10 @@ if ($last_schema_check === '' || strtotime($last_schema_check) < strtotime('-24 
 }
 
 // Load all monitors
-// Archived monitors are never checked and never alert.
-$stmt = $pdo->query("SELECT * FROM monitors WHERE archived_at IS NULL");
+// Archived monitors are never checked and never alert. The one checked longest
+// ago goes first: a hosting may end a run early, and in a fixed order the same
+// monitors would be left out every time.
+$stmt = $pdo->query("SELECT * FROM monitors WHERE archived_at IS NULL ORDER BY last_checked, id");
 $monitors = $stmt->fetchAll();
 
 $bk_cron_failed = bk_cron_check_all($pdo, $monitors);
@@ -126,17 +167,16 @@ try {
 // a moment later would never make it into the long-term history.
 //
 // The first pass walks the whole retained range (31 days) so history already
-// in the DB is not thrown away; afterwards the last 5 days suffice, which
-// also covers a few days of cron downtime. The flag lives in settings, not in
+// in the DB is not thrown away. Afterwards the last 5 days suffice, or all the
+// days cron did not run (bk_rollup_days). The flag lives in settings, not in
 // db.php - the function is not loaded there yet (functions.php comes after it).
 $backfill_done = get_setting('uptime_daily_backfilled', '');
-$rollup_days = $backfill_done === '1' ? 5 : 31;
+$rollup_days = $backfill_done === '1' ? bk_rollup_days((string)get_setting('last_cron_run', ''), time()) : 31;
 $rolled = bk_rollup_daily_uptime($pdo, $rollup_days);
 
 // Daily aggregation of agent metrics. Not every minute: it is 26 queries
 // (one per metric) over the same window, so a half-hour interval is
-// plenty - the window is five days, so even a few days of cron downtime
-// loses nothing.
+// plenty.
 try {
     $last_metrics_rollup = get_setting('last_metrics_rollup', '');
     $metrics_due = $last_metrics_rollup === '' || strtotime($last_metrics_rollup) < time() - 1800;
@@ -146,9 +186,14 @@ try {
         // starts now, would process just the last five of the existing 30 days.
         // Retention would silently delete the rest before anyone aggregated it.
         $metrics_backfilled = get_setting('metrics_daily_backfilled', '');
-        $metric_days = $metrics_backfilled === '1' ? 5 : 31;
+        $again_days = bk_rollup_days((string)$last_metrics_rollup, time());
+        $metric_days = $metrics_backfilled === '1' ? $again_days : 31;
 
         $metric_rows = bk_rollup_daily_metrics($pdo, $metric_days);
+        // The counters have their days since v0.1.6. The first pass goes back
+        // as far as whole days of readings are left.
+        $metric_rows += bk_rollup_counter_days($pdo, get_setting('counter_days_backfilled', '') === '1' ? $again_days : 29);
+        bk_setting_set($pdo, 'counter_days_backfilled', '1');
 
         if ($metrics_backfilled !== '1') {
             bk_setting_set($pdo, 'metrics_daily_backfilled', '1');
@@ -178,7 +223,7 @@ try {
     $time_backfilled = get_setting('uptime_daily_time_backfilled', '') === '1';
     $last_time_rollup = get_setting('last_uptime_time_rollup', '');
     if (!$time_backfilled || $last_time_rollup === '' || strtotime($last_time_rollup) < time() - 600) {
-        $time_days = $time_backfilled ? 5 : 29;
+        $time_days = $time_backfilled ? bk_rollup_days((string)$last_time_rollup, time()) : 29;
         $time_rows = bk_rollup_daily_uptime_time($pdo, $time_days);
         if ($time_rows >= 0) {
             bk_setting_set($pdo, 'last_uptime_time_rollup', date('Y-m-d H:i:s'));
@@ -196,29 +241,49 @@ try {
 
 // Prune old logs to save DB space, and to keep nothing about people for longer
 // than the privacy page says: it prints the same bk_personal_data_limits().
-try {
-    $limits = bk_personal_data_limits();
+//
+// Every part is on its own: a table that an upgrade could not make used to end
+// the whole clean-up there, and what was behind it stayed for good.
+$limits = bk_personal_data_limits();
+$bk_prune = static function (string $what, callable $part): void {
+    try {
+        $part();
+    } catch (Throwable $e) {
+        error_log("[cron] Úklid ({$what}) selhal: " . $e->getMessage());
+        echo "Chyba při čištění ({$what}): " . $e->getMessage() . "\n";
+    }
+};
+$bk_prune('měření', function () use ($pdo, $limits): void {
     $pdo->prepare("DELETE FROM monitor_logs WHERE checked_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['measurement_days']]);
     $pdo->prepare("DELETE FROM vps_metrics WHERE checked_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['measurement_days']]);
+});
+$bk_prune('bezpečnostní záznamy', function () use ($pdo): void {
     $audit_deleted = bk_prune_audit_log($pdo);
     echo "Bezpečnostní záznamy: smazáno {$audit_deleted}.\n";
-    // Event timeline: a year. It was never pruned at all - every threshold,
-    // agent reconnect and remote action since the install, forever.
+});
+// Event timeline: a year. It was never pruned at all - every threshold,
+// agent reconnect and remote action since the install, forever.
+$bk_prune('události', function () use ($pdo, $limits): void {
     $pdo->prepare("DELETE FROM monitor_events WHERE occurred_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['event_days']]);
+});
+$bk_prune('pokusy o zapnutí', function () use ($pdo, $limits): void {
     $pdo->prepare("DELETE FROM hosting_starts WHERE requested_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['event_days']]);
-    // Nothing shows an announcement that has ended.
+});
+// Nothing shows an announcement that has ended.
+$bk_prune('oznámení', function () use ($pdo, $limits): void {
     $pdo->prepare("DELETE FROM announcements WHERE ends_at < DATE_SUB(NOW(), INTERVAL ? DAY)")->execute([$limits['event_days']]);
-    echo "Vyčištění starých dat dokončeno.\n";
+});
 
-    // --- Process history --------------------------------------------------
-    //
-    // Retention is configurable because this table grows fastest of all
-    // (ten rows per monitor per minute). The default 30 days comes to roughly
-    // 1.7 million rows and 250 MB with four agents - measured, not estimated.
-    //
-    // Optional thinning keeps only peak samples after the configured days.
-    // Those carry kept_reason='peak', so "nothing really happened here" can
-    // be told apart from "we deleted this".
+// --- Process history ------------------------------------------------------
+//
+// Retention is configurable because this table grows fastest of all
+// (ten rows per monitor per minute). The default 30 days comes to roughly
+// 1.7 million rows and 250 MB with four agents - measured, not estimated.
+//
+// Optional thinning keeps only peak samples after the configured days.
+// Those carry kept_reason='peak', so "nothing really happened here" can
+// be told apart from "we deleted this".
+$bk_prune('procesy', function () use ($pdo): void {
     $proc = bk_prune_process_samples(
         $pdo,
         max(0, (int)get_setting('process_history_days', '30')),
@@ -231,34 +296,41 @@ try {
         echo "Historie procesů: smazáno {$proc['deleted']} po retenci, prořezáno {$proc['pruned']}"
             . " (ponecháno {$proc['marked']} špiček).\n";
     }
+});
 
-    // --- Router health ----------------------------------------------------
-    //
-    // Disk history two years, recommendation state 90 days after the item
-    // last fired (mutes never), speed tests 400 days with the per-test
-    // diagnostics nulled after 90. Both are functions so the API suite can
-    // call them with boundary rows; nothing in a suite ever runs this file.
+// --- Router health --------------------------------------------------------
+//
+// Disk history two years, recommendation state 90 days after the item
+// last fired (mutes never), speed tests 400 days with the per-test
+// diagnostics nulled after 90. Both are functions so the API suite can
+// call them with boundary rows.
+$bk_prune('zdraví routeru', function () use ($pdo): void {
     $health = bk_prune_router_health($pdo);
     echo "Zdraví routeru: smazáno {$health['disk_daily']} denních řádků disků, {$health['disks']} disků,"
         . " {$health['rec_state']} stavů doporučení.\n";
+});
+$bk_prune('měření WAN', function () use ($pdo): void {
     $wan = bk_prune_wan_data($pdo);
     echo "Měření WAN: smazáno {$wan['speedtests']} testů rychlosti, vymazána diagnostika u {$wan['diagnostics']}.\n";
+});
 
-    // --- Outgoing messages -------------------------------------------------
-    //
-    // Half a year, moved out of the inline DELETE above: the log stopped being
-    // an alert history when send_email() started writing every kind of message
-    // into it, and "did that invitation ever arrive?" gets asked months later.
+// --- Outgoing messages -----------------------------------------------------
+//
+// Half a year, moved out of the inline DELETE above: the log stopped being
+// an alert history when send_email() started writing every kind of message
+// into it, and "did that invitation ever arrive?" gets asked months later.
+$bk_prune('odchozí zprávy', function () use ($pdo): void {
     $notif = bk_prune_notification_log($pdo);
     echo "Protokol odchozích zpráv: smazáno {$notif['deleted']} starých řádků.\n";
+});
 
-    // --- Public subscribers ------------------------------------------------
+// --- Public subscribers ----------------------------------------------------
+$bk_prune('odběratelé', function () use ($pdo): void {
     $subs = bk_prune_public_subscribers($pdo);
     echo "Veřejní odběratelé: vymazáno {$subs['ips']} IP adres, smazáno {$subs['unconfirmed']} nepotvrzených, "
         . "v protokolu zpráv zamaskováno {$subs['masked']} adres.\n";
-} catch (PDOException $e) {
-    echo "Chyba při čištění starých logů: " . $e->getMessage() . "\n";
-}
+});
+echo "Vyčištění starých dat dokončeno.\n";
 
 // Check and send the scheduled digests (weekly on Monday, monthly on the 1st)
 try {
@@ -273,7 +345,7 @@ try {
         if ($last_weekly !== $current_week) {
             echo "Odesílám týdenní digest...\n";
             $digest_counts = null;
-            if (send_digest_report($pdo, 'weekly', $digest_counts)) {
+            if (send_digest_report($pdo, 'weekly', $digest_counts, scheduled: true)) {
                 bk_setting_set($pdo, 'last_weekly_digest_sent', $current_week);
             }
             echo bk_digest_result_message('weekly', $digest_counts, $GLOBALS['last_mail_method'] ?? null)['message'] . "\n";
@@ -287,7 +359,7 @@ try {
         if ($last_monthly !== $current_month) {
             echo "Odesílám měsíční digest...\n";
             $digest_counts = null;
-            if (send_digest_report($pdo, 'monthly', $digest_counts)) {
+            if (send_digest_report($pdo, 'monthly', $digest_counts, scheduled: true)) {
                 bk_setting_set($pdo, 'last_monthly_digest_sent', $current_month);
             }
             echo bk_digest_result_message('monthly', $digest_counts, $GLOBALS['last_mail_method'] ?? null)['message'] . "\n";
@@ -371,6 +443,16 @@ try {
     echo "Chyba při kontrole panelů hostingu: " . $e->getMessage() . "\n";
 }
 
+// --- Restarts of a service that the agent has not answered ----------------
+try {
+    $unanswered = bk_restart_unanswered($pdo, time());
+    if ($unanswered > 0) {
+        echo "Restarty služeb, na které agent neodpověděl: {$unanswered}\n";
+    }
+} catch (Throwable $e) {
+    error_log('[cron] Kontrola restartů služeb selhala: ' . $e->getMessage());
+}
+
 // --- Self-check of the site's own public API -------------------------------
 //
 // On 27 Sep 2026 every PHP answer began with two stray bytes for an hour: /app
@@ -405,6 +487,22 @@ try {
     error_log('[cron] Kontrola domén selhala: ' . $e->getMessage());
 }
 
+// --- A newer release of the monitoring -------------------------------------
+//
+// A copy installed from the ZIP stays as it is until somebody uploads another
+// one, and nobody looks at GitHub every day. That GitHub does not answer is no
+// fault of this installation, so it is only written in Settings.
+try {
+    $bk_release = bk_release_running();
+    bk_release_ask($pdo, $bk_release, time());
+    $bk_newer = bk_release_tell($pdo, $bk_release, time());
+    if ($bk_newer !== null) {
+        echo "Nová verze monitoringu {$bk_newer}: správci dostali e-mail.\n";
+    }
+} catch (Throwable $e) {
+    error_log('[cron] Kontrola nové verze selhala: ' . $e->getMessage());
+}
+
 // --- Alert channels that stopped working ----------------------------------
 //
 // WhatsApp refused 91 messages in a row in November 2026 and only /app said so.
@@ -422,6 +520,16 @@ try {
     error_log('[cron] Kontrola kanálů selhala: ' . $e->getMessage());
 }
 
+// --- The end of this run ---------------------------------------------------
+//
+// From here on the time without a run is counted. A run of many minutes is not
+// a standstill, the reports came in all that time (bk_rhythm_mark).
+try {
+    bk_setting_set($pdo, 'collection_rhythm', (string)json_encode(['at' => time()] + bk_rhythm()));
+} catch (Throwable $e) {
+    error_log('[cron] Konec běhu se nepodařilo zapsat: ' . $e->getMessage());
+}
+
 // --- Stamp of this run ----------------------------------------------------
 //
 // Without this record there is no way to tell that data collection stopped.
@@ -432,6 +540,9 @@ try {
 // not "the run started". An external watchdog (apps/worker) tracks it and
 // speaks up when the value grows stale. A run that checked nothing leaves it
 // alone (bk_cron_run_collected), so the watchdog speaks up then too.
+if (!$is_cli) {
+    ob_end_clean();
+}
 if (bk_cron_run_collected(count($monitors), count($bk_cron_failed))) {
     try {
         $bk_cron_duration_ms = (int)round((microtime(true) - $bk_cron_started) * 1000);

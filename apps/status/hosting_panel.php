@@ -24,7 +24,7 @@ const BK_HOSTING_SILENT_SECS = 660;
 const BK_HOSTING_OFF_SECS = 290;
 /** And nothing may be heard for longer than the five minutes between two reports of the slowest agent. */
 const BK_HOSTING_QUIET_SECS = 360;
-/** A device heard within two minutes is not off, whatever the panel says about it. */
+/** A panel that says "off" about a device heard within two minutes speaks of another server. */
 const BK_HOSTING_HEARD_SECS = 120;
 /** What a server gets to come up before it is switched on again, and how many times a day cron tries, or the users. */
 const BK_HOSTING_RETRY_SECS = 900;
@@ -359,19 +359,24 @@ function bk_hosting_ask(PDO $pdo, array $link, ?callable $request = null, ?int $
 /**
  * What the monitors of a device say about the machine itself. Pure.
  *
- * troubled: one of them is down, an agent is silent for longer than the
- * slowest one ever is, or a check fails and only the agent's last report still
- * keeps its monitor up (bk_agent_backup_says_up). troubleAt is the newest of
- * the first two, the third has no time of its own.
+ * troubled: one of them is down, no agent has reported for longer than the
+ * slowest one ever takes, or a check fails and only the agent's last report
+ * still keeps its monitor up (bk_agent_backup_says_up). troubleAt is the newest
+ * of the first two, the third has no time of its own. One agent that reports is
+ * enough: another may have been taken off, or moved to the next monitor.
  *
  * aliveAt: when the machine was last heard. An agent's report, a check it
  * answered, a job's signal. The agent's word for a failed check is none.
+ *
+ * An agent could not be heard while the monitoring itself stood still, so its
+ * trouble is as old as the time since then in which it could (bk_listened_secs).
  *
  * @param list<array<string, mixed>> $monitors rows of `monitors`, the archived ones left out
  * @return array{maintenance: bool, troubled: bool, troubleAt: ?int, aliveAt: ?int, aliveBy: ?string}
  */
 function bk_hosting_device_state(array $monitors, int $now): array {
     $out = ['maintenance' => false, 'troubled' => false, 'troubleAt' => null, 'aliveAt' => null, 'aliveBy' => null];
+    $reported = 0;
     foreach ($monitors as $monitor) {
         $type = strtolower((string)$monitor['type']);
         if (in_array($type, ['discord', 'node', 'probe'], true)) {
@@ -379,13 +384,11 @@ function bk_hosting_device_state(array $monitors, int $now): array {
         }
         $details = bk_monitor_details($monitor);
         $agent_at = bk_agent_alive_at($details);
+        $reported = max($reported, bk_agent_silent_since($details));
         $passes = in_array($monitor['status'], ['up', 'warning'], true);
         $vouched = $passes && ($details['api_fallback'] ?? false) === true;
-        $trouble = max(
-            $agent_at > 0 && $now - $agent_at > BK_HOSTING_SILENT_SECS ? $agent_at + BK_HOSTING_SILENT_SECS : 0,
-            // Down without the time of it is down for long.
-            $monitor['status'] === 'down' ? (strtotime((string)$monitor['last_status_change']) ?: 1) : 0
-        );
+        // Down without the time of it is down for long.
+        $trouble = $monitor['status'] === 'down' ? (strtotime((string)$monitor['last_status_change']) ?: 1) : 0;
         $heard = max($agent_at, match (true) {
             !$passes, $vouched, $type === 'vps', $type === 'openwrt' => 0,
             $type === 'heartbeat' => (int)strtotime((string)$monitor['last_heartbeat']),
@@ -400,6 +403,11 @@ function bk_hosting_device_state(array $monitors, int $now): array {
             $out['aliveAt'] = $heard;
             $out['aliveBy'] = (string)$monitor['name'];
         }
+    }
+    $silent = $reported > 0 ? bk_listened_secs($reported, $now) - BK_HOSTING_SILENT_SECS : 0;
+    if ($silent > 0) {
+        $out['troubled'] = true;
+        $out['troubleAt'] = max((int)$out['troubleAt'], $now - $silent);
     }
     return $out;
 }
@@ -429,14 +437,16 @@ function bk_hosting_device(PDO $pdo, int $asset_id, int $now): ?array {
  * @param array<string, string|int|null> $link bk_hosting_link()
  * @param array{maintenance: bool, troubled: bool, troubleAt: ?int, aliveAt: ?int} $device bk_hosting_device()
  * @param list<array{by: string, at: int}> $starts bk_hosting_starts()
- * @return array{state: ?string, error: ?string, askedAt: ?int, offlineSince: ?int, told: list<string>,
+ * @param bool $again the question before the last one was left unanswered too
+ * @return array{state: ?string, error: ?string, again: bool, askedAt: ?int, offlineSince: ?int, told: list<string>,
  *               starts: list<array{by: string, at: int}>, maintenance: bool, troubled: bool, troubleAt: ?int, aliveAt: ?int}
  */
-function bk_hosting_situation(array $link, array $device, array $starts): array {
+function bk_hosting_situation(array $link, array $device, array $starts, bool $again = false): array {
     $at = static fn (mixed $time): ?int => $time === null ? null : (int)strtotime((string)$time);
     return [
         'state' => $link['state'],
         'error' => $link['error'],
+        'again' => $again,
         'askedAt' => $at($link['checked_at']),
         'offlineSince' => $at($link['offline_since']),
         'told' => array_values(array_filter(explode(',', (string)$link['told']))),
@@ -458,7 +468,8 @@ function bk_hosting_situation(array $link, array $device, array $starts): array 
  * going down, or its host is. The other answers are not asked for so often. A
  * device that is fine is asked about once a day: that the key stopped working
  * must not come out in an outage. The end of an outage asks once more, or its
- * last "off" would stay as the truth.
+ * last "off" would stay as the truth. An "off" from a maintenance or from
+ * somebody's click is asked again soon after the device is heard.
  *
  * @param array<string, mixed> $s bk_hosting_situation()
  */
@@ -468,7 +479,11 @@ function bk_hosting_ask_due(array $s, int $now): bool {
     }
     $age = $now - $s['askedAt'];
     if (!$s['troubled'] || $s['maintenance']) {
-        return (!$s['troubled'] && $s['told'] !== []) || $age >= ($s['state'] === 'online' ? 86400 : 1790);
+        return (!$s['troubled'] && $s['told'] !== []) || $age >= match (true) {
+            $s['state'] === 'online' => 86400,
+            $s['state'] === 'offline' && $s['aliveAt'] > $s['askedAt'] => 290,
+            default => 1790,
+        };
     }
     if (!in_array('asked', $s['told'], true) || ($s['troubleAt'] !== null && $s['askedAt'] < $s['troubleAt'])) {
         return true;
@@ -506,7 +521,8 @@ function bk_hosting_may_start(array $starts, string $by, int $now): array {
  * The one rule both for the button and for the command itself.
  *
  * fine: the monitoring misses nothing on the device. answers: something on it
- * was heard just now, so it is not off and only one of its services is.
+ * was heard so lately that its agent may only be between two reports. Then it is
+ * not off, only one of its services is.
  *
  * @param array{maintenance: bool, troubled: bool, aliveAt: ?int} $device bk_hosting_device()
  * @param list<array{by: string, at: int}> $starts bk_hosting_starts()
@@ -516,7 +532,7 @@ function bk_hosting_user_next(array $device, array $starts, int $now): array {
     return match (true) {
         $device['maintenance'] => ['maintenance', null],
         !$device['troubled'] => ['fine', null],
-        $now - (int)$device['aliveAt'] < BK_HOSTING_HEARD_SECS => ['answers', null],
+        $now - (int)$device['aliveAt'] < BK_HOSTING_QUIET_SECS => ['answers', null],
         default => bk_hosting_may_start($starts, 'user', $now),
     };
 }
@@ -529,7 +545,8 @@ function bk_hosting_user_next(array $device, array $starts, int $now): array {
  * answers. The key belongs to another server, or the provider's own machine
  * answers for this one. Nothing is started then, and that has to be told.
  * no_answer and online matter only when the machine is silent: one that
- * reports has no need of the panel.
+ * reports has no need of the panel. One lost answer is no trouble of the
+ * panel, the next question comes in five minutes.
  *
  * @param array<string, mixed> $s bk_hosting_situation(), after the question
  * @return string start, wait, or a situation to tell once: gave_up, disabled, no_answer, still_answers, online
@@ -542,7 +559,7 @@ function bk_hosting_next(array $s, int $now): string {
     // How long both last: the trouble, as far as it has a time, and the silence.
     $lasts = min($quiet, $s['troubleAt'] !== null ? $now - $s['troubleAt'] : 0);
     if ($s['error'] !== null) {
-        return $lasts >= 900 ? 'no_answer' : 'wait';
+        return $s['again'] && $lasts >= 900 && !in_array('gave_up', $s['told'], true) ? 'no_answer' : 'wait';
     }
     if ($s['state'] === 'disabled') {
         return 'disabled';
@@ -792,11 +809,12 @@ function bk_hosting_run_device(PDO $pdo, int $asset_id, int $now, ?callable $req
     }
     $starts = bk_hosting_starts($pdo, $asset_id, $now);
 
-    // Heard for the first time after the last command. An hour later it was
-    // somebody else who switched it on.
+    // Heard for the first time after the last command, and so after those sent
+    // before it. An hour later it was somebody else who switched it on.
     $last = $starts[0] ?? null;
     if ($last !== null && $last['back'] === null && $now - $last['at'] < 3600 && $device['aliveAt'] > $last['at']) {
-        $pdo->prepare("UPDATE hosting_starts SET back_at = ? WHERE id = ?")->execute([date('Y-m-d H:i:s', $device['aliveAt']), $last['id']]);
+        $pdo->prepare("UPDATE hosting_starts SET back_at = ? WHERE asset_id = ? AND back_at IS NULL AND requested_at > ?")
+            ->execute([date('Y-m-d H:i:s', $device['aliveAt']), $asset_id, date('Y-m-d H:i:s', $now - 3600)]);
         // A monitor that was down has just announced its own recovery, and an administrator who clicked is watching.
         $announced = array_filter($device['monitors'], fn (array $m): bool => $m['status'] === 'up'
             && strtotime((string)$m['last_status_change']) >= $last['at']) !== [];
@@ -808,15 +826,22 @@ function bk_hosting_run_device(PDO $pdo, int $asset_id, int $now, ?callable $req
     if (!$link['auto_start'] || !bk_hosting_ask_due(bk_hosting_situation($link, $device, $starts), $now)) {
         return null;
     }
+    $unanswered = $link['error'] !== null;
     $says = bk_hosting_ask($pdo, $link, $request, $now)['state'];
     // told is about one outage. "asked" says there was a question in it, so
     // that a device without an outage has an answer that knows of none. For a
     // server that is on again it is over too, whatever else on it stays broken.
     // One that goes off again before anybody has heard it is still the same.
-    $stays = $last !== null && (int)$device['aliveAt'] <= $last['at'] ? ['start', 'start_failed'] : [];
-    $told = !$device['troubled'] ? '' : implode(',', $says === 'online'
-        ? ['asked', ...array_intersect(['online', 'no_answer', ...$stays], explode(',', (string)$link['told']))]
-        : [$link['told'] !== '' ? $link['told'] : 'asked']);
+    $told = array_diff(explode(',', (string)$link['told']), ['', 'asked']);
+    if ($says === 'online') {
+        $stays = $last !== null && (int)$device['aliveAt'] <= $last['at'] ? ['start', 'start_failed'] : [];
+        $told = array_intersect($told, ['online', 'no_answer', ...$stays]);
+    }
+    // These two are told of a silent machine. Once it is heard, the next silence is another outage.
+    if ($now - (int)$device['aliveAt'] < BK_HOSTING_QUIET_SECS) {
+        $told = array_diff($told, ['online', 'no_answer']);
+    }
+    $told = $device['troubled'] ? implode(',', ['asked', ...$told]) : '';
     if ($told !== $link['told']) {
         $pdo->prepare("UPDATE hosting_links SET told = ? WHERE asset_id = ?")->execute([$told, $asset_id]);
     }
@@ -827,7 +852,7 @@ function bk_hosting_run_device(PDO $pdo, int $asset_id, int $now, ?callable $req
     if ($link === null || $device === null) {
         return null;
     }
-    $situation = bk_hosting_situation($link, $device, $starts);
+    $situation = bk_hosting_situation($link, $device, $starts, $unanswered);
     $next = bk_hosting_next($situation, $now);
     $what = $next;
     $with = ['error' => $link['error']];
@@ -855,9 +880,11 @@ function bk_hosting_run_device(PDO $pdo, int $asset_id, int $now, ?callable $req
 
 /**
  * What is wrong with the links the automatic start relies on, as reasons for
- * the findings (bk_attention_reason_text) by the id of their device.
+ * the findings (bk_attention_reason_text) by the id of their device. Since when
+ * is not known, only when the panel was asked last. One "off" says nothing
+ * about the key, the server may have been off just then.
  *
- * @return array<int, list<array{kind: string, severity: string, params: list<string>, since: int}>>
+ * @return array<int, list<array{kind: string, severity: string, params: list<string>}>>
  */
 function bk_hosting_reasons(PDO $pdo, int $now): array {
     $out = [];
@@ -868,12 +895,13 @@ function bk_hosting_reasons(PDO $pdo, int $now): array {
             continue;
         }
         $said_at = (int)strtotime((string)$link['checked_at']);
-        if ($link['error'] === null && ($device['troubled'] || $link['told'] !== '' || $device['aliveAt'] <= $said_at)) {
+        if ($link['error'] === null && ($device['troubled'] || $link['told'] !== '' || $device['aliveAt'] <= $said_at
+            || ($link['state'] === 'offline' && $said_at <= (int)strtotime((string)$link['offline_since'])))) {
             continue; // Off or blocked in an outage that lasts, or has just begun or ended.
         }
         // Otherwise the panel speaks about another server than the one that answers here.
         $out[(int)$asset_id] = [['kind' => $link['error'] !== null ? 'hosting_link_broken' : 'hosting_link_mismatch', 'severity' => 'warning',
-            'params' => $link['error'] !== null ? [(string)$link['error']] : [], 'since' => $said_at]];
+            'params' => $link['error'] !== null ? [(string)$link['error']] : []]];
     }
     return $out;
 }

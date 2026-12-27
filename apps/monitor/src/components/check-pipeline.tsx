@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Activity, Check, TriangleAlert, X, ChevronDown } from 'lucide-react';
 import { useLanguage } from '@/context/language-context';
 import { certificateProblem } from '@/lib/certificate';
+import { localStamp } from '@/lib/local-stamp';
 import { cn } from '@/lib/utils';
 import { LoadingState } from '@/components/ui/states';
 
@@ -103,7 +104,9 @@ export function CheckPipeline({ monitorId }: { monitorId: number }) {
             {t('pipeline.subtitle', 'Kolik času zabrala která fáze poslední kontroly.')}
           </p>
         </div>
-        {data.checkedAt && <span className="text-muted-foreground ml-auto font-mono text-2xs">{data.checkedAt}</span>}
+        {data.checkedAt && (
+          <span className="text-muted-foreground ml-auto font-mono text-2xs">{localStamp(data.checkedAt)}</span>
+        )}
       </div>
 
       <div className="flex flex-col gap-2">

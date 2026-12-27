@@ -16,6 +16,7 @@ import { faqJsonLd } from '../../lib/faq';
       <Fold id="quickstart" title="První monitor">
         <p>Nejdřív nainstalujte server, postup je na stránce <a href="/cs/download/">Instalace</a>. Potom v aplikaci otevřete <strong>Infrastruktura → Přidat nový monitor</strong>.</p>
         <p>Hlídat můžete weby, TCP porty, servery Minecraft, TeamSpeak a Discord, servery a routery se skriptem a <a href="#heartbeat">zálohy a úlohy</a>, které se hlásí samy. Aplikace je v češtině i v angličtině.</p>
+        <p>Běží hlídaná služba na serveru se skriptem? Vyberte ho ve formuláři v poli <strong>Na kterém serveru běží</strong>. Při výpadku pak uvidíte, jestli stojí celý server, nebo jen ta služba.</p>
       </Fold>
 
       <Fold id="requirements" title="Co potřebuje">
@@ -122,7 +123,7 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://vas-server/status/api.ph
 
     <DocsPart title="Skripty na strojích">
       <Fold id="agent-install" title="Registrace víc strojů">
-        <p>Agenti jsou samostatné skripty pro Bash, Python, PowerShell a routery s OpenWrt. Postup pro každou platformu je na stránce <a href="/cs/download/#agents">Instalace</a>: tytéž kroky, které aplikace vypíše při přidání monitoru, tam s vaší adresou a klíčem.</p>
+        <p>Agenti jsou samostatné skripty pro Bash, Python, PowerShell a routery s OpenWrt. Postup pro každou platformu i odkaz na zdrojový kód je na stránce <a href="/cs/download/#agents">Instalace</a>. Aplikace vypíše stejné kroky při přidání monitoru, i s vaší adresou a klíčem.</p>
         <p>Pro víc strojů se agenti pro Bash a OpenWrt umí zaregistrovat sami registračním tokenem (viz <a href="#server-env">Klíče a tokeny</a>). Oba argumenty jsou poziční a druhý je <code>agent_api.php</code> vašeho serveru:</p>
         <div class="code">
           <pre><code>/opt/bk-agent/agent.sh --register YOUR_REGISTRATION_TOKEN https://YOUR-DOMAIN/status/agent_api.php</code></pre>

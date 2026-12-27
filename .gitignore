@@ -19,3 +19,7 @@ apps/status/agent.py
 apps/status/agent.ps1
 apps/status/agent_openwrt.sh
 apps/status/docker-compose.agent.yml
+
+# PHPMailer comes from scripts/php-lib/composer.lock (scripts/assemble-php-lib.sh).
+apps/status/lib/
+scripts/php-lib/vendor/

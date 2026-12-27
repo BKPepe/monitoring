@@ -11,7 +11,8 @@
  *   install_write_config   POST  test again, then write config.php - or return
  *                                its text for copying when PHP cannot write
  *   install_import_schema  POST  import schema.sql into the configured database
- *   install_cron           GET   the exact cron line for this directory
+ *   install_cron           GET   the exact cron line for this directory, and for
+ *                                the administrator the address with the key
  *
  * The first account is the existing action=setup (409 once a user exists), and
  * the "first run" poll is the public action=collection_health.
@@ -479,9 +480,9 @@ function bk_install_shell_word(string $word): string {
 }
 
 /**
- * The cron job for this directory: cPanel takes the schedule and the command
- * separately, crontab -e takes one line. Every minute, as the docs say; the
- * output goes nowhere so cron does not mail every run.
+ * The cron job for this directory: a hosting panel takes the schedule and the
+ * command separately, crontab -e takes one line. Every minute, as the docs say,
+ * and the output goes nowhere so cron does not mail every run.
  */
 function bk_install_cron(string $php, string $dir): array {
     $script = rtrim($dir, '/') . '/cron.php';
@@ -494,15 +495,20 @@ function bk_install_cron(string $php, string $dir): array {
     ];
 }
 
-/** An administrator's session, checked against the users table (a demoted admin keeps the old session). */
+/**
+ * The same job for a hosting that calls an address instead of running a
+ * command: the path of cron.php next to the script that answers, with the key.
+ * Only the path, the app puts the origin it was opened at in front of it.
+ */
+function bk_install_cron_url_path(string $script_name, string $key): string {
+    $dir = rtrim(str_replace('\\', '/', dirname($script_name)), '/');
+    return $dir . '/cron.php' . ($key === '' ? '' : '?key=' . rawurlencode($key));
+}
+
+/** An administrator's session, checked against the users table (bk_session_role). */
 function bk_install_is_admin(?PDO $pdo): bool {
-    if ($pdo === null || empty($_SESSION['admin_logged_in'])) {
-        return false;
-    }
     try {
-        $stmt = $pdo->prepare("SELECT role FROM users WHERE id = ? LIMIT 1");
-        $stmt->execute([(int)($_SESSION['admin_id'] ?? 0)]);
-        return $stmt->fetchColumn() === 'admin';
+        return $pdo !== null && bk_session_role($pdo) === 'admin';
     } catch (PDOException $e) {
         return false;
     }
@@ -580,8 +586,13 @@ function bk_install_dispatch(string $action, ?PDO $pdo, string $dir): never {
                 bk_install_fail(409, 'installer_locked');
             }
             $php = bk_install_php_cli();
+            // The address holds the key. Before the first account exists anybody
+            // may ask, and the key would outlive the install.
+            $url_path = $is_admin
+                ? bk_install_cron_url_path((string)($_SERVER['SCRIPT_NAME'] ?? ''), (string)get_setting('cron_key', ''))
+                : null;
             bk_install_respond(200, bk_install_cron($php['path'], $dir)
-                + ['phpBinary' => $php['path'], 'phpBinaryFound' => $php['found']]);
+                + ['phpBinary' => $php['path'], 'phpBinaryFound' => $php['found'], 'urlPath' => $url_path]);
         }
 
         // The writes. The lock answers first - a finished install says 409 to

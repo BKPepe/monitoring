@@ -49,6 +49,40 @@ function useLoginSession(): LoginSession {
   return session;
 }
 
+/**
+ * Why the server refused a sign-in, in the language of the page. Its own
+ * sentence is in English and stands in only for a code this page does not know.
+ */
+function refusalText(
+  data: { code?: string; message?: string; retryMins?: number },
+  t: ReturnType<typeof useLanguage>['t']
+): string {
+  switch (data.code) {
+    case 'bad_credentials':
+      return t('setup.refused_credentials', 'Nesprávné uživatelské jméno nebo heslo.');
+    case 'bad_code':
+      return t(
+        'setup.refused_code',
+        'Kód nesedí. Zadejte ten, který aplikace ukazuje právě teď, nebo záložní kód, který jste ještě nepoužili.'
+      );
+    case 'totp_used':
+      return t(
+        'setup.refused_used',
+        'Tenhle kód už jednou přihlásil a podruhé neplatí. Počkejte na další, aplikace ho ukáže do půl minuty.'
+      );
+    case 'locked':
+      return t(
+        'setup.refused_locked',
+        { n: data.retryMins ?? 15 },
+        `Příliš mnoho neúspěšných pokusů. Zkuste to znovu za ${data.retryMins ?? 15} min.`
+      );
+    case 'no_pending':
+      return t('setup.refused_no_pending', 'Přihlášení už na kód nečeká. Začněte prosím znovu jménem a heslem.');
+    default:
+      return data.message || t('setup.login_failed', 'Přihlášení selhalo. Zkontrolujte své přihlašovací údaje.');
+  }
+}
+
 /** The sign-in form with 2FA, the forgotten-password request and the configured OAuth providers. */
 export function LoginForm() {
   const { t } = useLanguage();
@@ -77,17 +111,16 @@ export function LoginForm() {
     }, 800);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const signIn = async (action: 'login' | 'login_2fa', body: Record<string, string>) => {
     setLoading(true);
     setError('');
     setSuccess('');
     try {
-      const res = await fetch('/status/api.php?action=login', {
+      const res = await fetch(`/status/api.php?action=${action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ username, password, totp_code: totpCode || '' }),
+        body: JSON.stringify(body),
       });
       const data = await apiBody(res);
       if (res.ok && data.requires2fa) {
@@ -101,9 +134,11 @@ export function LoginForm() {
         return;
       }
       if (!res.ok || !data.success) {
-        throw new Error(
-          data.message || t('setup.login_failed', 'Přihlášení selhalo. Zkontrolujte své přihlašovací údaje.')
-        );
+        // A used code never passes again, so the field waits for the next one.
+        // When nothing waits for a code, the name and the password are asked for.
+        if (data.code === 'totp_used' || data.code === 'no_pending') setTotpCode('');
+        if (data.code === 'no_pending') setOtherWay(true);
+        throw new Error(refusalText(data, t));
       }
       signedIn();
     } catch (err) {
@@ -117,35 +152,15 @@ export function LoginForm() {
     }
   };
 
-  // The code alone, for a sign-in the session already holds (action=login_2fa).
-  const submitCode = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
-    setError('');
-    setSuccess('');
-    try {
-      const res = await fetch('/status/api.php?action=login_2fa', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ totp_code: totpCode }),
-      });
-      const data = await apiBody(res);
-      if (!res.ok || !data.success) {
-        throw new Error(
-          data.message || t('setup.login_failed', 'Přihlášení selhalo. Zkontrolujte své přihlašovací údaje.')
-        );
-      }
-      signedIn();
-    } catch (err) {
-      setError(
-        err instanceof Error && err.message
-          ? err.message
-          : t('setup.login_failed', 'Přihlášení selhalo. Zkontrolujte své přihlašovací údaje.')
-      );
-    } finally {
-      setLoading(false);
-    }
+    void signIn('login', { username, password, totp_code: totpCode });
+  };
+
+  // The code alone, for a sign-in the session already holds.
+  const submitCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    void signIn('login_2fa', { totp_code: totpCode });
   };
 
   // No numeric keypad: a recovery code (xxxxx-xxxxx) has letters.

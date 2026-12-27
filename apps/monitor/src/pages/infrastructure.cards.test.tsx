@@ -63,7 +63,7 @@ const HEALTH = {
   generatedAt: '2026-09-23T10:00:00+02:00',
 };
 
-function stubApi(health: { body: unknown; status?: number } = { body: HEALTH }) {
+function stubApi(health: { body: unknown; status?: number } = { body: HEALTH }, monitors: unknown[] = MONITORS) {
   const fetchMock = vi.fn((input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes('action=session')) {
@@ -76,7 +76,7 @@ function stubApi(health: { body: unknown; status?: number } = { body: HEALTH }) 
         })
       );
     }
-    if (url.includes('action=monitors')) return Promise.resolve(json({ monitors: MONITORS }));
+    if (url.includes('action=monitors')) return Promise.resolve(json({ monitors }));
     if (url.includes('action=health')) return Promise.resolve(json(health.body, health.status ?? 200));
     if (url.includes('action=discovered_services')) return Promise.resolve(json({ services: [] }));
     return Promise.resolve(json({}));
@@ -128,6 +128,8 @@ describe('Infrastruktura: karty zařízení ve vzhledu NetPulse', () => {
     expect(all.textContent).toContain('4');
     const down = within(states).getByRole('button', { name: /Výpadek/ });
     expect(down.textContent).toContain('1');
+    // A service is a monitor and no device.
+    expect(screen.getByText(/^Monitorů 4 · Online 2 · Výpadek 1 · /)).toBeTruthy();
 
     fireEvent.click(down);
     expect(await screen.findByRole('link', { name: /Databáze/ })).toBeTruthy();
@@ -138,6 +140,7 @@ describe('Infrastruktura: karty zařízení ve vzhledu NetPulse', () => {
         .getAttribute('aria-pressed')
     ).toBe('true');
     // The filter is also said as a removable chip.
+    expect(screen.getByText('Monitorů: 1')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Zrušit filtr' }));
     expect(await screen.findByRole('link', { name: /E-shop/ })).toBeTruthy();
   });
@@ -181,5 +184,64 @@ describe('Infrastruktura: karty zařízení ve vzhledu NetPulse', () => {
     const shop = screen.getByRole('link', { name: /E-shop/ });
     expect(within(shop).queryAllByRole('meter')).toHaveLength(0);
     expect(shop.textContent).toContain('184 ms');
+  });
+});
+
+describe('Infrastruktura: služby pod svým serverem', () => {
+  const web01 = { id: 1, name: 'web01', type: 'vps', state: 'up', since: null, heardAt: '2026-09-23T10:00:00Z' };
+  const on = (id: number, name: string, status = 'up', extra: Record<string, unknown> = {}) =>
+    monitor(id, name, 'agent_service', status, { category: 'Služby', server: web01, ...extra });
+  const machine = monitor(1, 'web01', 'vps', 'up');
+  const list = () => screen.findByRole('list', { name: 'Služby na tomto serveru: web01' }, { timeout: 3000 });
+  const hrefs = (links: HTMLElement[]) => links.map((a) => a.getAttribute('href'));
+
+  it('služba stojí v kartě svého serveru, ne jako další zařízení ve své kategorii', async () => {
+    stubApi(undefined, [
+      machine,
+      on(2, 'nginx'),
+      on(3, 'Broker', 'down', { sinceStatusChangeSeconds: 600 }),
+      monitor(4, 'E-shop', 'web', 'up', { category: 'Weby' }),
+    ]);
+    renderAt('/infrastructure');
+    const services = within(await list()).getAllByRole('link');
+    expect(hrefs(services)).toEqual(['/infrastructure/3', '/infrastructure/2']);
+    expect(services[0].textContent).toBe('BrokerVýpadek10 min');
+    // The card itself stays one link to the server, and no link sits in another.
+    const cards = document.querySelectorAll<HTMLElement>('[data-slot="device-card"]');
+    expect(hrefs([...cards])).toEqual(['/infrastructure/1', '/infrastructure/4']);
+    expect(document.querySelector('a a')).toBeNull();
+    // Their own category would be empty. The counts still add up to the four in the title.
+    expect(screen.getAllByRole('region').map((r) => r.querySelector('h2')?.textContent)).toEqual(['Servery3', 'Weby1']);
+  });
+
+  it('ve filtru má každá svou kartu a říká, na čem běží', async () => {
+    stubApi(undefined, [{ ...machine, status: 'down' }, on(2, 'nginx'), on(3, 'Broker', 'down')]);
+    renderAt('/infrastructure?status=down');
+    // One link, so it is not listed once more in the card of the server.
+    const card = await screen.findByRole('link', { name: /Broker/ }, { timeout: 3000 });
+    expect(card.textContent).toContain('na serveru web01');
+    expect(document.querySelectorAll('[data-slot="device-card"]')).toHaveLength(2);
+  });
+
+  it('z mnoha služeb ukáže pět a cestu k dalším, ale nic, co je dole, nevynechá', async () => {
+    const calm = [2, 3, 4, 5, 6, 7, 8].map((id) => on(id, `služba ${id}`));
+    stubApi(undefined, [machine, ...calm]);
+    renderAt('/infrastructure');
+    expect(within(await list()).getAllByRole('link')).toHaveLength(5);
+    expect(screen.getByRole('link', { name: 'a další (2)' }).getAttribute('href')).toBe('/infrastructure/1');
+    cleanup();
+    stubApi(undefined, [machine, ...calm.map((m, i) => (i === 0 ? m : { ...m, status: 'down' }))]);
+    renderAt('/infrastructure');
+    expect(hrefs(within(await list()).getAllByRole('link'))).not.toContain('/infrastructure/2');
+    expect(within(await list()).getAllByRole('link')).toHaveLength(6);
+    expect(screen.getByRole('link', { name: 'a další (1)' })).toBeTruthy();
+  });
+
+  it('služba serveru, který v seznamu není, má kartu ve své kategorii', async () => {
+    stubApi(undefined, [on(3, 'Broker'), monitor(4, 'E-shop', 'web', 'up', { category: 'Weby' })]);
+    renderAt('/infrastructure');
+    const card = await screen.findByRole('link', { name: /Broker/ }, { timeout: 3000 });
+    expect(card.closest('section')?.getAttribute('aria-label')).toBe('Služby');
+    expect(card.textContent).toContain('na serveru web01');
   });
 });

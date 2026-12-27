@@ -37,9 +37,13 @@ export function escapeHtml(value: unknown): string {
 /** A web address in escaped text. It ends before the full stop or the bracket of the sentence it stands in. */
 const ADDRESS = /https:\/\/(?:[^\s<&]|&amp;)*(?:[^\s<&.,:;!?)*]|&amp;)/g;
 
-/** Release notes use two marks inside a line: bold (GitHub's own "**Full Changelog**") and a bare address. */
+/**
+ * Release notes use three marks inside a line: a command in backticks, bold
+ * (GitHub's own "**Full Changelog**") and a bare address.
+ */
 const inline = (text: string): string =>
   escapeHtml(text)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
     .replace(ADDRESS, '<a href="$&" rel="noopener">$&</a>');
 

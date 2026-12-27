@@ -90,6 +90,26 @@ describe('API a agenti: seznam agentů', () => {
     expect(screen.getByText('Auto-updates: Vypnuto')).toBeTruthy();
   });
 
+  it('aktualizace, která se nepovedla, pošle pro důvod na stránku zařízení', async () => {
+    show(() =>
+      json({
+        monitors: [
+          monitor(7, 'Router', 'openwrt', {
+            details: { agent_version: '0.1.17', auto_update: 1 },
+            agentLatestVersion: '0.1.18',
+            agentUpdateAvailable: '0.1.18',
+            agentUpdateFailed: true,
+          }),
+        ],
+      })
+    );
+    expect(await screen.findByText(/Agent se zkusil aktualizovat sám, ale nepovedlo se to\./)).toBeTruthy();
+    expect(screen.queryByText(/Agent se má aktualizovat sám/)).toBeNull();
+    expect(screen.getByRole('link', { name: 'Důvod je na stránce zařízení' }).getAttribute('href')).toBe(
+      '/infrastructure/7'
+    );
+  });
+
   it('starý agent: kdo se aktualizuje sám, a komu se nová verze stahuje ručně', async () => {
     const old = (id: number, name: string, auto: unknown) =>
       monitor(id, name, 'openwrt', {

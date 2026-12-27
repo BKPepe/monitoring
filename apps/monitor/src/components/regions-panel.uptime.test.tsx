@@ -40,4 +40,25 @@ describe('Měřicí místa: úspěšnost s jediným selháním', () => {
     expect(await screen.findByText('99,99 %')).toBeTruthy();
     expect(screen.queryByText('100,00 %')).toBeNull();
   });
+
+  it('chyba z minula zmizí, jakmile další odpověď projde', async () => {
+    let ok = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve({ ok, status: ok ? 200 : 500, json: () => Promise.resolve({ regions: [] }) } as Response)
+      )
+    );
+    const at = (refreshKey: number) => (
+      <LanguageProvider>
+        <RegionsPanel refreshKey={refreshKey} />
+      </LanguageProvider>
+    );
+    const { rerender } = render(at(0));
+    expect(await screen.findByText('Přehled měřicích míst se nepodařilo načíst.')).toBeTruthy();
+    ok = true;
+    rerender(at(1));
+    expect(await screen.findByText('Za posledních 7 dní neproběhla žádná kontrola.')).toBeTruthy();
+    expect(screen.queryByText('Přehled měřicích míst se nepodařilo načíst.')).toBeNull();
+  });
 });

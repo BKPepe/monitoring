@@ -80,11 +80,15 @@ export function agoText(at: Date, now: number, lang: string): string {
   return days < 60 ? words.format(-days, 'day') : words.format(-Math.round(days / 30.4), 'month');
 }
 
-/** "11:31" today, "9. 12. 23:40" on another day, with the year only when it is not this one. */
-export function stampText(at: Date, now: number, lang: string): string {
+/**
+ * "11:31" today, "9. 12. 23:40" on another day, with the year only when it is
+ * not this one. `dated` gives today its date too, where another day stands
+ * beside it.
+ */
+export function stampText(at: Date, now: number, lang: string, dated = false): string {
   const today = new Date(now);
   const time = { hour: 'numeric', minute: '2-digit' } as const;
-  if (midnight(at) === midnight(today)) return at.toLocaleTimeString(localeFor(lang), time);
+  if (!dated && midnight(at) === midnight(today)) return at.toLocaleTimeString(localeFor(lang), time);
   return at.toLocaleString(localeFor(lang), {
     day: 'numeric',
     month: lang === 'en' ? 'short' : 'numeric',
@@ -93,8 +97,12 @@ export function stampText(at: Date, now: number, lang: string): string {
   });
 }
 
-/** "28. 12. 10:00 – 12:00", the second date only when the window ends on another day. */
+/**
+ * "28. 12. 10:00 – 12:00", the second date only when the window ends on
+ * another day, and then also when that day is today: "25. 12. 18:00 – 12:00"
+ * reads as if it had ended before it began.
+ */
 export function windowText(from: Date, to: Date, now: number, lang: string): string {
   const sameDay = midnight(from) === midnight(to);
-  return `${stampText(from, now, lang)} – ${stampText(to, sameDay ? to.getTime() : now, lang)}`;
+  return `${stampText(from, now, lang)} – ${stampText(to, sameDay ? to.getTime() : now, lang, !sameDay)}`;
 }

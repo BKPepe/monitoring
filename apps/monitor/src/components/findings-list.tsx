@@ -23,7 +23,8 @@ import { cn } from '@/lib/utils';
  */
 type FindingsState = { status: 'loading' } | { status: 'error' } | { status: 'ready'; data: FindingsResponse };
 
-export function useFindings(opts: { monitorId?: number; limit?: number } = {}) {
+/** @param refreshKey Changes when the list is worth asking for again. The old one stays until the next arrives. */
+export function useFindings(opts: { monitorId?: number; limit?: number } = {}, refreshKey = 0) {
   const { lang } = useLanguage();
   const { monitorId, limit } = opts;
   const [state, setState] = React.useState<FindingsState>({ status: 'loading' });
@@ -44,7 +45,7 @@ export function useFindings(opts: { monitorId?: number; limit?: number } = {}) {
     return () => {
       active = false;
     };
-  }, [lang, monitorId, limit, token]);
+  }, [lang, monitorId, limit, token, refreshKey]);
 
   const reload = React.useCallback(() => setToken((n) => n + 1), []);
   return { state, reload };
@@ -141,6 +142,13 @@ function FindingRow({
   );
 }
 
+/** What an empty list means: nothing to do, or nobody has looked since cron stopped. */
+export function nothingFound(data: FindingsResponse, t: TranslateFn): string {
+  return data.collectionFresh === false
+    ? t('collector.unverified', 'Sběr dat neběží, stav služeb nelze ověřit.')
+    : t('findings.none', 'Nic k řešení - žádné zjištění.');
+}
+
 /** Says out loud which source failed: the list is then incomplete, never "clean". */
 function SourceErrors({ data }: { data: FindingsResponse }) {
   const { t } = useLanguage();
@@ -173,6 +181,7 @@ export function FindingsList({
   monitorId,
   sources,
   limit = 3,
+  refreshKey,
 }: {
   density: 'top' | 'all' | 'device';
   /** 'device' only: whose findings. */
@@ -181,10 +190,12 @@ export function FindingsList({
   sources?: readonly FindingSource[];
   /** 'top' only: how many rows. */
   limit?: number;
+  refreshKey?: number;
 }) {
   const { t, lang } = useLanguage();
   const { state, reload } = useFindings(
-    density === 'device' ? { monitorId, limit: 100 } : { limit: density === 'all' ? 500 : 50 }
+    density === 'device' ? { monitorId, limit: 100 } : { limit: density === 'all' ? 500 : 50 },
+    refreshKey
   );
   const [muting, setMuting] = React.useState<Finding | null>(null);
   const [busyKey, setBusyKey] = React.useState<string | null>(null);
@@ -247,17 +258,19 @@ export function FindingsList({
   const locale = lang === 'en' ? 'en-GB' : 'cs-CZ';
   const muted = (Array.isArray(data.muted) ? data.muted : []).filter((f) => f.rec);
   const others = devicesWithoutFindings(data);
+  const incomplete = (data.sourceErrors ?? []).length > 0;
+  // What the page asked to leave out it tells in another place: that the
+  // monitor is down, above all. An all-clear next to it would deny it.
+  const toldElsewhere = findings.length === 0 && findingsFrom(data).length > 0;
+  if (toldElsewhere && !incomplete && muted.length === 0) return null;
 
   return (
     <div className="space-y-4">
       <SourceErrors data={data} />
-      {findings.length === 0 && (data.sourceErrors ?? []).length > 0 ? null : findings.length === 0 ? (
+      {findings.length === 0 && (incomplete || toldElsewhere) ? null : findings.length === 0 ? (
         // An all-clear only when every source answered: next to "the list is
         // not complete" it would be a verdict nobody measured (CR-12).
-        <EmptyState
-          size={density === 'device' ? 'inline' : 'block'}
-          title={t('findings.none', 'Nic k řešení - žádné zjištění.')}
-        />
+        <EmptyState size={density === 'device' ? 'inline' : 'block'} title={nothingFound(data, t)} />
       ) : density === 'device' ? (
         <ul className="divide-border divide-y">
           {findings.map((f) => (
@@ -281,7 +294,7 @@ export function FindingsList({
           </section>
         ))
       )}
-      {density === 'all' && others > 0 && (data.sourceErrors ?? []).length === 0 && (
+      {density === 'all' && others > 0 && !incomplete && (
         <p className="text-muted-foreground text-xs">
           {t('findings.others_clean', { n: others }, `Ostatní zařízení bez nálezů (${others})`)}
         </p>

@@ -424,12 +424,24 @@ export function ApiAgentsPage() {
                           { version, latest: latestVersion ?? '' },
                           `Běží verze v${version}, na serveru je připravená v${latestVersion}.`
                         )}{' '}
-                        {autoUpdateEnabled
-                          ? t(
-                              'api_agents.outdated_updates_itself',
-                              'Agent se má aktualizovat sám. Když tu stará verze zůstane do druhého dne, stáhněte novou ručně.'
-                            )
-                          : t('api_agents.outdated_download', 'Novou verzi stáhněte ručně.')}
+                        {a.agentUpdateFailed ? (
+                          <>
+                            {t('api_agents.outdated_failed', 'Agent se zkusil aktualizovat sám, ale nepovedlo se to.')}{' '}
+                            <Link
+                              to={`/infrastructure/${a.id}`}
+                              className="font-semibold underline underline-offset-2 max-sm:flex max-sm:min-h-11 max-sm:w-fit max-sm:items-center"
+                            >
+                              {t('api_agents.outdated_failed_why', 'Důvod je na stránce zařízení')}
+                            </Link>
+                          </>
+                        ) : autoUpdateEnabled ? (
+                          t(
+                            'api_agents.outdated_updates_itself',
+                            'Agent se má aktualizovat sám. Když tu stará verze zůstane do druhého dne, stáhněte novou ručně.'
+                          )
+                        ) : (
+                          t('api_agents.outdated_download', 'Novou verzi stáhněte ručně.')
+                        )}
                       </span>
                     </div>
                   )}
@@ -450,7 +462,7 @@ export function ApiAgentsPage() {
           <p className="text-muted-foreground text-xs leading-relaxed">
             {t(
               'api_agents.privacy_desc',
-              'Naměřená data se ukládají do databáze na vašem serveru, pod vaší kontrolou. Aplikace neposílá žádnou telemetrii; třetí strana dostane jen upozornění, která sami nastavíte.'
+              'Naměřená data se ukládají do databáze na vašem serveru, pod vaší kontrolou, a aplikace neposílá žádnou telemetrii. Ven jdou upozornění, která si nastavíte, a pár dotazů, třeba registru, kdy končí vaše doména. Celý seznam je v dokumentaci.'
             )}
           </p>
         </Panel>
