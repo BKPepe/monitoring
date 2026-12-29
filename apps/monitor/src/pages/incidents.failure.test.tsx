@@ -129,6 +129,21 @@ describe('Incidenty: selhání není „bez výpadků“ (W1-A3)', () => {
     expect(screen.queryByText('Všechny služby OK')).toBeNull();
   });
 
+  it('nový incident bez seznamu monitorů: formulář řekne, proč nabízí jen všechny služby', async () => {
+    let fail = true;
+    const monitors = [{ id: 7, name: 'E-shop', type: 'web', status: 'up', target: 'https://e.example.test' }];
+    vi.stubGlobal('fetch', vi.fn(api({ monitors: () => (fail ? json({ error: 'DB' }, 500) : json({ monitors })) })));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Nahlásit nový incident' }));
+    const form = within(document.querySelector('form') as HTMLFormElement);
+    expect((await form.findByRole('alert')).textContent).toContain('Seznam monitorů se nepodařilo načíst.');
+    expect(form.getAllByRole('option')).toHaveLength(1);
+    fail = false;
+    fireEvent.click(form.getByRole('button', { name: 'Zkusit znovu' }));
+    expect(await form.findByRole('option', { name: /E-shop/ })).toBeTruthy();
+    expect(form.queryByRole('alert')).toBeNull();
+  });
+
   it('úspěšná prázdná odpověď smí ukázat zelený box', async () => {
     vi.stubGlobal('fetch', vi.fn(api()));
     renderPage();
@@ -152,7 +167,7 @@ describe('Incidenty: selhání není „bez výpadků“ (W1-A3)', () => {
     const [prague, frankfurt] = rows;
     expect(within(prague).getByText('Měří')).toBeTruthy();
     expect(within(prague).getByText('před 3 min')).toBeTruthy();
-    expect(within(prague).getByText('99.5 %')).toBeTruthy();
+    expect(within(prague).getByText('99,50 %')).toBeTruthy();
     expect(within(prague).getByText('84 ms')).toBeTruthy();
 
     // Silent for 40 minutes when the answer was built: past two 5-minute intervals.

@@ -154,7 +154,7 @@ export const en = {
         items: [
           {
             name: 'Response',
-            text: 'Whether the website responds, how fast, and if you like, whether a certain word is on the page.',
+            text: 'Whether the website responds and how fast. If you like, also whether a certain text is on the page, or that a database error, for example, is not.',
           },
           {
             name: 'Certificate',
@@ -230,7 +230,7 @@ export const en = {
         items: [
           {
             name: 'Where they go',
-            text: 'E-\u2060mail, SMS (Twilio or SMSbrána.cz), WhatsApp (CallMeBot), Telegram, Discord, Slack, Pushover and PagerDuty.',
+            text: 'E-\u2060mail, SMS (Twilio or SMSbrána.cz), WhatsApp (CallMeBot), Telegram, Discord, Slack, Pushover and PagerDuty. In Telegram everybody has a chat of their own.',
           },
           {
             name: 'Fewer messages',
@@ -329,7 +329,7 @@ export const en = {
           'No release has been published yet, so the button has nothing to download. Until the first one, build it from the source as shown below.',
         lineError:
           'The latest version could not be loaded. The button still downloads the latest release, if there is one.',
-        text: 'Unzip `bloodkings-monitoring.zip` and upload the folders `status/` and `app/` to the root of your website, usually `public_html/`. Do not leave out the hidden file `app/.htaccess`.',
+        text: 'Unzip `bloodkings-monitoring.zip` and upload the folders `status/` and `app/` to the root of your website, usually `public_html/`. Do not leave out the hidden files `app/.htaccess`, `status/.htaccess`, `status/.user.ini` and `status/uploads/.htaccess`. FTP programs often do not show them.',
       },
       setup: {
         title: 'Open the installer',
@@ -367,7 +367,7 @@ export const en = {
         panel:
           'In your hosting panel enter this command and let it run every minute. `USER` is your account at the hosting:',
         url: 'Some hosting companies do not run a command, they call an address instead. The installer shows all of it with the key, and later the app does under Settings → General:',
-        crontab: 'On your own server add the command to the crontab, with the stars:',
+        crontab: 'On your own server add the command to the crontab of the user the website runs as, with the stars:',
       },
       source: {
         title: 'Build it from the source',
@@ -466,6 +466,7 @@ export const en = {
     releases: {
       title: 'Releases',
       waiting: 'Loading the releases…',
+      noScript: 'The list of releases needs JavaScript, which does not run in this browser.',
       old: 'GitHub is not responding right now. The list is from {date}, a newer release may be missing.',
       none: 'No version has been released yet.',
       error: 'The releases could not be loaded.',

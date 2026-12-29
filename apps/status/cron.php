@@ -101,7 +101,8 @@ try {
 // metrics INSERT (ingest_dropped), and the hand-picked list kept here only
 // ever named the first and the last column of each block.
 $last_schema_check = get_setting('last_schema_check', '');
-if ($last_schema_check === '' || strtotime($last_schema_check) < strtotime('-24 hours')) {
+$bk_schema_day = $last_schema_check === '' || strtotime($last_schema_check) < strtotime('-24 hours');
+if ($bk_schema_day) {
     try {
         $schema_missing = bk_schema_missing($pdo);
         if ($schema_missing === null) {
@@ -110,7 +111,7 @@ if ($last_schema_check === '' || strtotime($last_schema_check) < strtotime('-24 
             echo "VAROVÁNÍ: $warn\n";
         } elseif ($schema_missing['tables'] !== [] || $schema_missing['columns'] !== []) {
             $warn = 'SCHEMA DRIFT: the database lacks what schema.sql defines - tables: '
-                . (implode(', ', $schema_missing['tables']) ?: 'none') . '; columns: '
+                . (implode(', ', $schema_missing['tables']) ?: 'none') . '. Columns: '
                 . (implode(', ', $schema_missing['columns']) ?: 'none') . '.';
             error_log('[cron] ' . $warn);
             echo "VAROVÁNÍ: $warn\n";
@@ -171,7 +172,15 @@ try {
 // days cron did not run (bk_rollup_days). The flag lives in settings, not in
 // db.php - the function is not loaded there yet (functions.php comes after it).
 $backfill_done = get_setting('uptime_daily_backfilled', '');
-$rollup_days = $backfill_done === '1' ? bk_rollup_days((string)get_setting('last_cron_run', ''), time()) : 31;
+// A day's average response counts only the checks from the hosting since v0.1.6.
+// The days whose checks are all still here are counted once more: the trend of
+// two weeks would otherwise compare one way of counting with the other.
+$response_own = get_setting('uptime_daily_response_hosting', '') === '1';
+$rollup_days = match (true) {
+    $backfill_done !== '1' => 31,
+    !$response_own => 29,
+    default => bk_rollup_days((string)get_setting('last_cron_run', ''), time()),
+};
 $rolled = bk_rollup_daily_uptime($pdo, $rollup_days);
 
 // Daily aggregation of agent metrics. Not every minute: it is 26 queries
@@ -204,14 +213,16 @@ try {
 } catch (Throwable $e) {
     error_log('[cron] Agregace metrik selhala: ' . $e->getMessage());
 }
-if ($backfill_done !== '1') {
+if ($rolled >= 0 && ($backfill_done !== '1' || !$response_own)) {
     try {
         bk_setting_set($pdo, 'uptime_daily_backfilled', '1');
+        bk_setting_set($pdo, 'uptime_daily_response_hosting', '1');
     } catch (Throwable $e) {
-        // Bez priznaku se backfill priste zopakuje - je idempotentni.
+        // Without the flag it is done again next time, which changes nothing.
     }
 }
-echo "Denní souhrny dostupnosti: {$rolled} zápisů (okno {$rollup_days} dní).\n";
+echo $rolled >= 0 ? "Denní souhrny dostupnosti: {$rolled} zápisů (okno {$rollup_days} dní).\n"
+    : "Denní souhrny dostupnosti se nepřepočítaly (viz error_log).\n";
 
 // The same days in time (W1-B1): what the percentage is computed from, now
 // that a silent agent's blackout counts. Every ten minutes, not every run -
@@ -314,6 +325,11 @@ $bk_prune('měření WAN', function () use ($pdo): void {
     echo "Měření WAN: smazáno {$wan['speedtests']} testů rychlosti, vymazána diagnostika u {$wan['diagnostics']}.\n";
 });
 
+$bk_prune('souhrny smazaných monitorů', function () use ($pdo): void {
+    $days = bk_prune_deleted_monitors($pdo);
+    echo "Denní souhrny smazaných monitorů: smazáno {$days} řádků.\n";
+});
+
 // --- Outgoing messages -----------------------------------------------------
 //
 // Half a year, moved out of the inline DELETE above: the log stopped being
@@ -332,40 +348,12 @@ $bk_prune('odběratelé', function () use ($pdo): void {
 });
 echo "Vyčištění starých dat dokončeno.\n";
 
-// Check and send the scheduled digests (weekly on Monday, monthly on the 1st)
+// Check and send the scheduled digests: weekly on Monday, monthly on the 1st (bk_digest_due()).
 try {
-    $today_day = date('w'); // 0 (Sun) - 6 (Sat)
-    $today_date = date('j'); // 1 - 31
-    $current_hour = (int)date('G');
-    
-    // Weekly digest - every Monday (day 1) between 08:00 and 12:00
-    if ($today_day == 1 && $current_hour >= 8 && $current_hour < 12) {
-        $last_weekly = get_setting('last_weekly_digest_sent', '');
-        $current_week = date('Y-W');
-        if ($last_weekly !== $current_week) {
-            echo "Odesílám týdenní digest...\n";
-            $digest_counts = null;
-            if (send_digest_report($pdo, 'weekly', $digest_counts, scheduled: true)) {
-                bk_setting_set($pdo, 'last_weekly_digest_sent', $current_week);
-            }
-            echo bk_digest_result_message('weekly', $digest_counts, $GLOBALS['last_mail_method'] ?? null)['message'] . "\n";
-        }
+    foreach (bk_digest_cron($pdo) as $line) {
+        echo $line . "\n";
     }
-    
-    // Monthly digest - 1st day of the month between 08:00 and 12:00
-    if ($today_date == 1 && $current_hour >= 8 && $current_hour < 12) {
-        $last_monthly = get_setting('last_monthly_digest_sent', '');
-        $current_month = date('Y-m');
-        if ($last_monthly !== $current_month) {
-            echo "Odesílám měsíční digest...\n";
-            $digest_counts = null;
-            if (send_digest_report($pdo, 'monthly', $digest_counts, scheduled: true)) {
-                bk_setting_set($pdo, 'last_monthly_digest_sent', $current_month);
-            }
-            echo bk_digest_result_message('monthly', $digest_counts, $GLOBALS['last_mail_method'] ?? null)['message'] . "\n";
-        }
-    }
-} catch (Exception $e) {
+} catch (Throwable $e) {
     echo "Chyba při automatickém odesílání digestů: " . $e->getMessage() . "\n";
 }
 
@@ -376,18 +364,19 @@ try {
 // outage stayed invisible. This is the recurring half: once a day, from the
 // configured hour, and ONLY while something really is wrong.
 //
-// The date stamp is written whichever way it ends, including "there was
-// nothing to send". This cron runs every minute on a router: without the
-// stamp the healthy case would write a skipped row every minute, and a
-// refused channel would be retried until midnight and bury its own failure
-// under hundreds of rows. One decision a day - and the outgoing message log
-// says how that decision ended.
+// The date stamp is written before the first message and whichever way it
+// ends, including "there was nothing to send". This cron runs every minute:
+// without the stamp the healthy case would write a skipped row every minute,
+// a refused channel would be retried until midnight and bury its own failure
+// under hundreds of rows, and a run that the hosting ends while it sends would
+// send the same first mails again a minute later. One decision a day - and the
+// outgoing message log says how that decision ended.
 try {
     if (get_setting('daily_reminder_enabled', '1') === '1'
         && bk_daily_reminder_due((string)get_setting('last_daily_reminder_sent', ''),
             (int)get_setting('daily_reminder_hour', '8'))) {
-        $reminder = bk_send_daily_reminder($pdo);
-        bk_setting_set($pdo, 'last_daily_reminder_sent', date('Y-m-d'));
+        $reminder = bk_send_daily_reminder($pdo,
+            before: static fn () => bk_setting_set($pdo, 'last_daily_reminder_sent', date('Y-m-d')));
         if ($reminder['problems'] === 0) {
             echo "Denní připomínka: nic rozbitého, neodesílá se.\n";
         } elseif ($reminder['sent']) {
@@ -422,7 +411,7 @@ try {
         echo "VAROVÁNÍ: eskalační webhook zprávu nepřijal (" . ($esc['error'] ?? 'bez důvodu') . "), příští běh to zkusí znovu.\n";
     }
     if ($esc['unknown'] > 0) {
-        echo "VAROVÁNÍ: eskalační webhook po odeslání zprávy neodpověděl; možná odešla, znovu se posílat nebude a ostatní incidenty počkají na příští běh (důvod je v protokolu odchozích zpráv).\n";
+        echo "VAROVÁNÍ: eskalační webhook po odeslání zprávy neodpověděl. Možná odešla, znovu se posílat nebude a ostatní incidenty počkají na příští běh (důvod je v protokolu odchozích zpráv).\n";
     }
 } catch (Throwable $e) {
     error_log('[cron] Eskalace selhala: ' . $e->getMessage());
@@ -503,6 +492,16 @@ try {
     error_log('[cron] Kontrola nové verze selhala: ' . $e->getMessage());
 }
 
+// --- People who link their chat in Telegram --------------------------------
+//
+// The open profile asks every few seconds whether Start was pressed. Somebody
+// who has closed it meanwhile is linked here. Nobody waiting, nothing asked.
+try {
+    bk_telegram_collect($pdo, time());
+} catch (Throwable $e) {
+    error_log('[cron] Propojení s Telegramem selhalo: ' . $e->getMessage());
+}
+
 // --- Alert channels that stopped working ----------------------------------
 //
 // WhatsApp refused 91 messages in a row in November 2026 and only /app said so.
@@ -560,6 +559,19 @@ if (bk_cron_run_collected(count($monitors), count($bk_cron_failed))) {
         http_response_code(500);
     }
     exit(1);
+}
+
+// --- Indexes of the checks, once after an update ---------------------------
+//
+// The last thing of a run, behind its stamp: a big table takes a while.
+if ($bk_schema_day || !$response_own) {
+    try {
+        if (bk_logs_index_source($pdo)) {
+            error_log('[cron] monitor_logs: the covering indexes hold source as well now');
+        }
+    } catch (Throwable $e) {
+        error_log('[cron] monitor_logs: source could not be added to the covering indexes: ' . $e->getMessage());
+    }
 }
 
 echo "Kontrola dokončena.\n";

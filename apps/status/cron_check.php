@@ -78,6 +78,38 @@ function bk_rollup_days(string $last, int $now): int {
     return $at === false ? 29 : max(5, min(29, (int)ceil(($now - $at) / 86400)));
 }
 
+/**
+ * Adds `source` to the two covering indexes of monitor_logs, once. The charts
+ * and the averages of the response take only the checks from the hosting, and
+ * with `source` outside the index each of them reads the row as well.
+ *
+ * Here and not among the migrations: those run in whichever request comes
+ * first, and the others wait for them. LOCK=NONE makes sure that the site
+ * reads and writes meanwhile, a server that cannot do it refuses. The names
+ * stay, for the version before this one asks for them (FORCE INDEX), and what
+ * it reads from them is the same.
+ *
+ * @return bool whether there was anything to do
+ */
+function bk_logs_index_source(PDO $pdo): bool {
+    $shapes = $pdo->query("SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'monitor_logs' GROUP BY INDEX_NAME")->fetchAll(PDO::FETCH_KEY_PAIR);
+    $changes = [];
+    foreach ([
+        'idx_logs_cover_latency' => 'monitor_id,status,checked_at,response_time',
+        'idx_logs_regions' => 'checked_at,checked_from,status,response_time,monitor_id',
+    ] as $name => $columns) {
+        if (($shapes[$name] ?? '') === $columns) {
+            $changes[] = "DROP INDEX {$name}, ADD INDEX {$name} ({$columns},source)";
+        }
+    }
+    if ($changes === []) {
+        return false;
+    }
+    $pdo->exec('ALTER TABLE monitor_logs ' . implode(', ', $changes) . ', LOCK=NONE');
+    return true;
+}
+
 /** Seconds between two runs over HTTP while no key is set. */
 const BK_CRON_OPEN_GAP = 45;
 
@@ -243,13 +275,18 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
         return;
     }
     
+    // Only a report of the agent ends the state 'maintenance'. With the detection
+    // of silent agents off a window that was over long ago stayed on the page for
+    // good. In a window every run counts as a check, so it starts with the last.
+    $last_checked_ts = $monitor['last_checked'] ? (int)strtotime($monitor['last_checked']) : 0;
+    $silent_since_window = $old_status === 'maintenance' && bk_listened_secs($last_checked_ts) > BK_CHECK_AGENT_SILENT_SECS;
+
     // Agent-side check (LAN services unreachable from the hosting): the state
     // is written by agent_api on the agent's report. Cron only watches
     // freshness here - when results stop arriving (the agent is silent), the
     // monitor must not keep its last colour forever. 'unknown' does not count into SLA.
     if ($type === 'agent_service') {
-        $last_checked_ts = $monitor['last_checked'] ? strtotime($monitor['last_checked']) : 0;
-        if ($offline_secs !== null && bk_listened_secs((int)$last_checked_ts) > $offline_secs && $monitor['status'] !== 'unknown') {
+        if ($silent_since_window || ($offline_secs !== null && bk_listened_secs($last_checked_ts) > $offline_secs && $monitor['status'] !== 'unknown')) {
             // Nothing was measured: last_checked keeps the agent's last result.
             bk_apply_check_result($pdo, $monitor, 'unknown', null,
                 'Zdrojový agent přestal posílat výsledky kontroly - stav služby není známý.', 'cron',
@@ -265,7 +302,7 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
     // clock. Evaluation lives in bk_heartbeat_evaluate() so it can be tested
     // without a database and without waiting for a real delay.
     if ($type === 'heartbeat') {
-        $hb = bk_heartbeat_evaluate($monitor);
+        $hb = bk_heartbeat_evaluate($monitor + ['maintained' => bk_maintenance_of($pdo, (int)$id, (int)strtotime((string)$monitor['last_heartbeat']))]);
         $new_status = $hb['status'];
 
         $hb_details = bk_monitor_details($monitor);
@@ -306,6 +343,9 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
     if ($type === 'vps' || $type === 'openwrt') {
         // Timeout 0 = inactivity detection is off - the monitor stays in its last reported state
         if ($offline_secs === null) {
+            if ($silent_since_window) {
+                bk_apply_check_result($pdo, $monitor, 'unknown', null, bk_agent_label((string)$type) . ' se po údržbě zatím neohlásil.', 'cron', ['measured' => false]);
+            }
             echo "OK (Detekce neaktivity vypnuta)\n";
         } elseif ($old_status !== 'down' && bk_agent_alive_at(bk_monitor_details($monitor)) === 0) {
             // Nobody has installed the agent yet. Nothing went down, so the
@@ -357,13 +397,6 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
         echo "SKIP (typ '{$type}' nemá aktivní kontrolu)\n";
         return;
     }
-    if ($type === 'web') {
-        detect_config_changes($pdo, $monitor, $check_result);
-        // The SSL-expiry warning lives in the details block below (latched
-        // to once a day, honouring ssl_alert_days). A second copy used to
-        // sit here, unlatched and labelled "up": every run inside the
-        // window sent a "back online" notification to every channel.
-    }
 
     // Immediate retry on failure - a single transient 5s timeout (network
     // hiccup, momentary shared-hosting overload) used to flip the state
@@ -377,6 +410,18 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
             $check_result = $retry_result;
         }
     }
+    if (($check_result['status'] ?? '') === 'unknown') {
+        // Nobody was allowed to look (bk_discord_widget_result). The state
+        // stays with the time of the last check, and the page says why it is old.
+        bk_cron_details_put($pdo, (int)$id, ['check_refused_at' => time()]);
+        echo 'NEZMĚŘENO (' . ($check_result['error'] ?? 'bez důvodu') . ")\n";
+        return;
+    }
+    if ($type === 'web') {
+        // Only now: one question without an answer used to leave "DNS stopped
+        // answering" and "DNS answers again" at a site that never went down.
+        detect_config_changes($pdo, $monitor, $check_result);
+    }
 
     // The cPanel exporter on the same hosting is asked in an outage as well, so
     // its figures go on. When the HTTP check failed twice and the exporter
@@ -387,6 +432,8 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
     // a more precise notification.
     // (bk_agent_backup_says_up() enforces that: it never vouches for a web.)
     $cp_details = [];
+    // Whether the measured values were stored, null while there are none.
+    $stored = null;
     if ($type === 'web') {
         $web_down = ($check_result['status'] ?? '') === 'down';
         $cp_res = empty($monitor['cpanel_stats_url']) ? null
@@ -394,7 +441,7 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
         $cp_details = bk_cpanel_details($cp_res, bk_monitor_details($monitor), time());
         if ($cp_res !== null && $cp_res['status'] === 'up') {
             // Into vps_metrics for chart history.
-            bk_cpanel_metrics_insert($pdo, (int)$id, $cp_res);
+            $stored = bk_cpanel_metrics_insert($pdo, (int)$id, $cp_res);
             if ($web_down) {
                 $check_result['error'] = ($check_result['error'] ?? 'Web nedostupný')
                     . ' | Server samotný běží (cPanel exporter odpovídá) - problém je pravděpodobně v HTTP vrstvě/CDN, ne ve stroji.';
@@ -479,18 +526,13 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
             // The load of the machine goes with it when an agent reports into
             // this monitor, as it does for TeamSpeak below: the lists read the
             // newest row, and the load came and went with who wrote it.
-            if (isset($check_result['players_online']) && $check_result['players_online'] !== null) {
-                try {
-                    [$mc_cpu, $mc_ram, $mc_hdd] = bk_ts3_host_metrics(bk_monitor_details($monitor), time());
-                    $stmt_mc = $pdo->prepare("INSERT INTO vps_metrics (monitor_id, cpu_usage, ram_usage, hdd_usage, ts_clients_online, ts_clients_max) VALUES (?, ?, ?, ?, ?, ?)");
-                    $stmt_mc->execute([
-                        $id, $mc_cpu, $mc_ram, $mc_hdd,
-                        (int)$check_result['players_online'],
-                        isset($check_result['players_max']) ? (int)$check_result['players_max'] : null,
-                    ]);
-                } catch (Throwable $e) {
-                    error_log('[cron] Minecraft player metric skipped: ' . $e->getMessage());
-                }
+            if (isset($check_result['players_online'])) {
+                [$mc_cpu, $mc_ram, $mc_hdd] = bk_ts3_host_metrics(bk_monitor_details($monitor), time());
+                $stored = bk_cron_metrics_row($pdo, (int)$id, [
+                    'cpu_usage' => $mc_cpu, 'ram_usage' => $mc_ram, 'hdd_usage' => $mc_hdd,
+                    'ts_clients_online' => (int)$check_result['players_online'],
+                    'ts_clients_max' => isset($check_result['players_max']) ? (int)$check_result['players_max'] : null,
+                ]);
             }
         } elseif ($type === 'teamspeak') {
             $details = json_encode([
@@ -512,14 +554,10 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
             bk_enrich_monitor_details($pdo, $monitor, $ts3_agent_details, true);
             [$ts3_host_cpu, $ts3_host_ram, $ts3_host_hdd, $ts3_process_cpu, $ts3_process_ram] =
                 bk_ts3_host_metrics(is_array($ts3_agent_details) ? $ts3_agent_details : [], time());
-            $stmt_ts3_metrics = $pdo->prepare("
-                INSERT INTO vps_metrics (monitor_id, cpu_usage, ram_usage, hdd_usage, ts_clients_online, ts_clients_max, ts_process_cpu, ts_process_ram)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ");
-            $stmt_ts3_metrics->execute([
-                $id, $ts3_host_cpu, $ts3_host_ram, $ts3_host_hdd,
-                $check_result['clients_online'] ?? null, $check_result['clients_max'] ?? null,
-                $ts3_process_cpu, $ts3_process_ram,
+            $stored = bk_cron_metrics_row($pdo, (int)$id, [
+                'cpu_usage' => $ts3_host_cpu, 'ram_usage' => $ts3_host_ram, 'hdd_usage' => $ts3_host_hdd,
+                'ts_clients_online' => $check_result['clients_online'] ?? null, 'ts_clients_max' => $check_result['clients_max'] ?? null,
+                'ts_process_cpu' => $ts3_process_cpu, 'ts_process_ram' => $ts3_process_ram,
             ]);
         } elseif ($type === 'discord') {
             $details = json_encode([
@@ -539,13 +577,8 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
             // so Discord had no chart except latency - data was collected every
             // minute and thrown away. It goes into the same column TeamSpeak
             // uses (how many people are online).
-            if (isset($check_result['presence_count']) && $check_result['presence_count'] !== null) {
-                try {
-                    $stmt_dc = $pdo->prepare("INSERT INTO vps_metrics (monitor_id, ts_clients_online) VALUES (?, ?)");
-                    $stmt_dc->execute([$id, (int)$check_result['presence_count']]);
-                } catch (Throwable $e) {
-                    error_log('[cron] Discord presence metric skipped: ' . $e->getMessage());
-                }
+            if (isset($check_result['presence_count'])) {
+                $stored = bk_cron_metrics_row($pdo, (int)$id, ['ts_clients_online' => (int)$check_result['presence_count']]);
             }
         } elseif ($type === 'web') {
             $details_arr = [
@@ -630,6 +663,9 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
             // invisible from git except through this trace in the data.
             @include_once __DIR__ . '/version.php';
             $merged_details_arr['cron_version'] = defined('APP_VERSION_HASH') ? APP_VERSION_HASH : 'dev';
+            if ($stored !== null) {
+                $merged_details_arr['metrics_lost_at'] = $stored ? null : time();
+            }
             $details = json_encode($merged_details_arr, JSON_UNESCAPED_UNICODE);
         }
     } else {
@@ -683,20 +719,42 @@ function bk_cron_check_monitor(PDO $pdo, array $monitor, ?callable $check = null
                 $notify($pdo, $monitor, $lat['status'], $lat['message']);
             }
 
-            // Sending the alert takes seconds (SMS and WhatsApp gateways), and an
-            // agent report landing meanwhile stores its own latches in the same
-            // column. Only the latency latch is this block's to change, so it goes
-            // onto a fresh read instead of writing back the copy from before.
-            $stmt_fresh_details->execute([$id]);
-            $lat_fresh = json_decode((string)($stmt_fresh_details->fetchColumn() ?: '{}'), true);
-            if (!is_array($lat_fresh)) {
-                $lat_fresh = [];
-            }
-            $lat_fresh['latency_alert_sent'] = $lat['sent'];
-            $stmt_lat = $pdo->prepare("UPDATE monitors SET last_details = ? WHERE id = ?");
-            $stmt_lat->execute([json_encode($lat_fresh, JSON_UNESCAPED_UNICODE), $id]);
+            bk_cron_details_put($pdo, (int)$id, ['latency_alert_sent' => $lat['sent']]);
             echo '  ODEZVA -> ' . ($lat['status'] === null ? "BEZ LIMITU\n" : ($lat['sent'] ? 'DEGRADED' : 'RECOVERED') . " ({$lat['avg_ms']} ms)\n");
         }
+    }
+}
+
+/**
+ * Puts keys of cron's own into last_details as they are now. Asking a server or
+ * sending an alert (SMS and WhatsApp gateways) takes seconds, and a report of
+ * the agent that lands meanwhile stores its own latches in the same column, so
+ * the copy from before must not be written back.
+ *
+ * @param array<string, mixed> $keys
+ */
+function bk_cron_details_put(PDO $pdo, int $id, array $keys): void {
+    $stmt = $pdo->prepare('SELECT last_details FROM monitors WHERE id = ?');
+    $stmt->execute([$id]);
+    $fresh = bk_monitor_details(['last_details' => $stmt->fetchColumn() ?: null]);
+    $pdo->prepare('UPDATE monitors SET last_details = ? WHERE id = ?')->execute([json_encode($keys + $fresh, JSON_UNESCAPED_UNICODE), $id]);
+}
+
+/**
+ * One row of measured values in vps_metrics. One that cannot be stored must not
+ * take the check with it: a server that went down or came back would keep its
+ * old state. Returns whether it was stored, the page says that the charts miss it.
+ *
+ * @param array<string, int|float|null> $values by the column
+ */
+function bk_cron_metrics_row(PDO $pdo, int $monitor_id, array $values): bool {
+    try {
+        $pdo->prepare('INSERT INTO vps_metrics (monitor_id, ' . implode(', ', array_keys($values)) . ') VALUES (?' . str_repeat(', ?', count($values)) . ')')
+            ->execute([$monitor_id, ...array_values($values)]);
+        return true;
+    } catch (Throwable $e) {
+        error_log("[cron] Naměřené hodnoty monitoru {$monitor_id} se neuložily: " . $e->getMessage());
+        return false;
     }
 }
 
@@ -714,7 +772,7 @@ function bk_cron_active_check(array $monitor, int $attempt = 1): ?array {
     }
     switch ($monitor['type']) {
         case 'web':
-            return check_http($target, $timeout, $monitor['body_keyword'] ?? null, (int)($monitor['cert_check'] ?? 1) === 1);
+            return check_http($target, $timeout, $monitor['body_keyword'] ?? null, (int)($monitor['cert_check'] ?? 1) === 1, $monitor['body_forbidden'] ?? null);
         case 'port':
             return check_socket($target, $port ?: 80, $timeout);
         case 'minecraft':
@@ -819,13 +877,9 @@ function bk_cpanel_details(?array $res, array $old, int $now): array {
  * a "CPU 310 %" of everybody's sites read as this website's. Those stay in
  * the details, labelled "celý server", and stay out of the history.
  */
-function bk_cpanel_metrics_insert(PDO $pdo, int $monitor_id, array $res): void {
+function bk_cpanel_metrics_insert(PDO $pdo, int $monitor_id, array $res): bool {
     $own = fn (string $key): ?float => isset($res[$key]['percent'])
         && !in_array($res[$key]['source'] ?? null, ['loadavg', 'meminfo', 'filesystem'], true)
         ? floatval($res[$key]['percent']) : null;
-    $cpu_val = $own('cpu');
-    $ram_val = $own('memory');
-    $hdd_val = $own('disk');
-    $stmt_metrics = $pdo->prepare("INSERT INTO vps_metrics (monitor_id, cpu_usage, ram_usage, hdd_usage) VALUES (?, ?, ?, ?)");
-    $stmt_metrics->execute([$monitor_id, $cpu_val, $ram_val, $hdd_val]);
+    return bk_cron_metrics_row($pdo, $monitor_id, ['cpu_usage' => $own('cpu'), 'ram_usage' => $own('memory'), 'hdd_usage' => $own('disk')]);
 }

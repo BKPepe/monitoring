@@ -1,5 +1,5 @@
 import type { ApiMonitor } from '@/api/app-api';
-import { monitorTypeProfile } from '@/lib/monitor-type';
+import { monitorTypeProfile, ownCategory, splitTarget } from '@/lib/monitor-type';
 
 /**
  * The monitor editor's form: one object, filled from a monitor or for a new
@@ -29,7 +29,8 @@ export interface MonitorForm {
   onServer: string | null;
   target: string;
   port: string;
-  category: string;
+  /** '' for none. null = nobody has chosen one here, so a new monitor gets its type's. */
+  category: string | null;
   /** Seconds. */
   timeout: string;
   emailNotifications: boolean;
@@ -52,11 +53,15 @@ export interface MonitorForm {
   heartbeatGraceMins: string;
   cpanelStatsUrl: string;
   bodyKeyword: string;
+  /** The text that is an outage when the page holds it. Null when the server did not say. */
+  bodyForbidden: string | null;
   sqUsername: string;
   /** A new password only; empty keeps the stored one. */
   sqPassword: string;
   /** A password is stored (it never travels back, only this flag). */
   sqPasswordSet: boolean;
+  /** The stored one goes with the save, unless a new one was typed. */
+  removeSqPassword: boolean;
   /**
    * TeamSpeak's voice port. It is stored in the target as host:voice_port
    * (the port column holds the ServerQuery port), as admin.php stores it.
@@ -67,6 +72,7 @@ export interface MonitorForm {
   rconPort: string;
   rconPassword: string;
   rconPasswordSet: boolean;
+  removeRconPassword: boolean;
   monitoredProcesses: string;
   /**
    * Preset: a named set of metrics and thresholds. Empty = the monitor keeps
@@ -120,7 +126,8 @@ export interface MonitorPayload {
   target: string;
   port: number | null;
   category: string;
-  asset_id: number | null;
+  /** Left out = it stays on the device it is on. */
+  asset_id?: number | null;
   /** A device of its own, for one that leaves its server. */
   new_asset_name?: string;
   timeout: number;
@@ -137,11 +144,14 @@ export interface MonitorPayload {
   heartbeat_grace: number | null;
   sq_username: string | null;
   sq_password: string | null;
+  /** Without it an empty password keeps the stored one. */
+  remove_sq_password?: true;
   /** TeamSpeak only; save_monitor writes the target as host:voice_port. */
   teamspeak_voice_port?: number | null;
   ts3_filetransfer_port: number;
   rcon_port: number;
   rcon_password: string | null;
+  remove_rcon_password?: true;
   monitored_processes: string | null;
   preset_id: number | null;
   latency_threshold_ms: number | null;
@@ -153,6 +163,7 @@ export interface MonitorPayload {
   log_lines_enabled?: 0 | 1;
   restart_wan?: 0 | 1;
   cert_check?: 0 | 1;
+  body_forbidden?: string | null;
   is_public?: 0 | 1;
   allowed_actions: string[];
   enabled_metrics: string[];
@@ -162,9 +173,26 @@ export interface MonitorPayload {
   telegram_chat_id: string;
 }
 
-const DEFAULT_CATEGORY = 'Webové Portály & API';
+/** The categories on offer from the start. A new monitor goes into the one of its type, save_monitor has the same three. */
+export const DEFAULT_CATEGORIES = [
+  'Webové Portály & API',
+  'Komunikační & Herní Servery',
+  'Síťová Infrastruktura & Routery',
+];
 
-/** The Remote Actions a new router allows, once they are switched on. */
+/** The category the form shows and saves. */
+export function categoryOf(form: Pick<MonitorForm, 'type' | 'category'>): string {
+  if (form.category !== null) return form.category;
+  const [web, games, network] = DEFAULT_CATEGORIES;
+  return form.type === 'web' ? web : ['teamspeak', 'minecraft', 'discord'].includes(form.type) ? games : network;
+}
+
+/** Whether the type has a port of its own, the list of BK_TYPES_WITH_PORT. A website has it in its address. */
+export function usesPort(type: string): boolean {
+  return ['port', 'minecraft', 'teamspeak', 'agent_service'].includes(type);
+}
+
+/** The Remote Actions a router allows when they are switched on for the first time. */
 const DEFAULT_ALLOWED_ACTIONS = [
   'restart_wan',
   'restart_wireguard',
@@ -197,7 +225,7 @@ export function emptyMonitorForm(): MonitorForm {
     onServer: null,
     target: '',
     port: '',
-    category: DEFAULT_CATEGORY,
+    category: null,
     timeout: '5',
     emailNotifications: true,
     smsNotifications: false,
@@ -210,9 +238,11 @@ export function emptyMonitorForm(): MonitorForm {
     heartbeatGraceMins: '5',
     cpanelStatsUrl: '',
     bodyKeyword: '',
+    bodyForbidden: '',
     sqUsername: 'serveradmin',
     sqPassword: '',
     sqPasswordSet: false,
+    removeSqPassword: false,
     // Empty, not admin.php's 9987: a default nobody chose would replace a
     // port typed into the target (save_monitor writes host:voice_port).
     ts3VoicePort: '',
@@ -220,6 +250,7 @@ export function emptyMonitorForm(): MonitorForm {
     rconPort: '25575',
     rconPassword: '',
     rconPasswordSet: false,
+    removeRconPassword: false,
     monitoredProcesses: '',
     presetId: '',
     latencyThresholdMs: '',
@@ -286,28 +317,21 @@ export function settingsCame(mon: ApiMonitor): boolean {
  * Actions...) with that default.
  */
 export function formFromMonitor(mon: ApiMonitor): MonitorForm {
-  const typeLower = (mon.type || '').toLowerCase();
-  const rawT = mon.target || '';
-  let target = rawT;
-  let port = mon.port ? String(mon.port) : '';
-  let ts3VoicePort = '';
-  // A host:port target is split for the two inputs; a URL keeps its colon.
-  if (typeLower !== 'web' && !rawT.startsWith('http') && rawT.includes(':')) {
-    const lastColon = rawT.lastIndexOf(':');
-    target = rawT.slice(0, lastColon);
-    // TeamSpeak's is the voice port: moved into the ServerQuery port field,
-    // it was saved as the query port and the voice port was lost (R344).
-    if (typeLower === 'teamspeak') ts3VoicePort = rawT.slice(lastColon + 1);
-    else port = mon.port ? String(mon.port) : rawT.slice(lastColon + 1);
-  }
+  const type = (mon.type || 'web').toLowerCase();
+  // The port in the target goes into the field it belongs to, and it is the
+  // one the check goes to, whatever is stored beside it. TeamSpeak's is the
+  // voice port: moved into the ServerQuery port field, it was saved as the
+  // query port and the voice port was lost (R344).
+  const split = usesPort(type) && type !== 'agent_service' ? splitTarget(mon.target ?? '') : null;
+  const voice = type === 'teamspeak' ? split : null;
 
   return {
-    type: (mon.type || 'web').toLowerCase(),
+    type,
     name: mon.name,
     onServer: null,
-    target,
-    port,
-    category: mon.category || DEFAULT_CATEGORY,
+    target: split ? split.host : (mon.target ?? ''),
+    port: split && !voice ? split.port : mon.port ? String(mon.port) : '',
+    category: ownCategory(mon.category),
     timeout: mon.timeout != null ? String(mon.timeout) : '5',
     emailNotifications: mon.emailNotifications ?? true,
     smsNotifications: mon.smsNotifications ?? false,
@@ -325,14 +349,17 @@ export function formFromMonitor(mon: ApiMonitor): MonitorForm {
     heartbeatGraceMins: minutesUp(mon.heartbeatGraceSecs),
     cpanelStatsUrl: mon.cpanelStatsUrl ?? '',
     bodyKeyword: mon.bodyKeyword ?? '',
+    bodyForbidden: mon.bodyForbidden === undefined ? null : (mon.bodyForbidden ?? ''),
     sqUsername: mon.sqUsername ?? 'serveradmin',
     sqPassword: '',
     sqPasswordSet: mon.sqPasswordSet ?? false,
-    ts3VoicePort,
+    removeSqPassword: false,
+    ts3VoicePort: voice ? voice.port : '',
     ts3FiletransferPort: mon.ts3FiletransferPort != null ? String(mon.ts3FiletransferPort) : '30033',
     rconPort: mon.rconPort != null ? String(mon.rconPort) : '25575',
     rconPassword: '',
     rconPasswordSet: mon.rconPasswordSet ?? false,
+    removeRconPassword: false,
     monitoredProcesses: mon.monitoredProcesses ?? '',
     presetId: mon.presetId != null ? String(mon.presetId) : '',
     latencyThresholdMs: mon.latencyThresholdMs != null ? String(mon.latencyThresholdMs) : '',
@@ -376,9 +403,33 @@ export function withMonitorType(form: MonitorForm, type: string): MonitorForm {
 }
 
 /**
+ * The form after the switch of the remote actions. Switched on with nothing
+ * allowed, it starts with what a new router allows: the switch alone would
+ * let nobody do anything, and say nothing about it.
+ */
+export function withRemoteActions(form: MonitorForm, on: boolean): MonitorForm {
+  const allowedActions = on && form.allowedActions.length === 0 ? [...DEFAULT_ALLOWED_ACTIONS] : form.allowedActions;
+  return { ...form, remoteActionsEnabled: on, allowedActions };
+}
+
+/**
+ * The form to save when the maintenance it opened with has ended since: without
+ * it, as cron leaves the monitor. Its window would be a new maintenance that is
+ * already over. An end somebody typed stays, and the server refuses a past one.
+ */
+export function withoutEndedWindow(form: MonitorForm, mon: ApiMonitor | null, nowMs: number): MonitorForm {
+  const stored = mon?.maintenanceEnd ?? '';
+  const over = Date.parse(stored) <= nowMs && form.maintenanceEnd === toLocalInput(stored);
+  if (!form.maintenance || !over) return form;
+  return { ...form, maintenance: false, maintenanceDescription: '', maintenanceStart: '', maintenanceEnd: '' };
+}
+
+/**
  * The save_monitor body. `id` null is a new monitor, sent as 0. `assetId` is
  * the device it has, which it keeps unless another server was chosen. Null
- * gives a new one a device of its own.
+ * gives a new one a device of its own. An edited one whose device is not known
+ * here, saved again before the list came back with it, says nothing about it
+ * and stays where it is: null would take it off its device.
  */
 export function formToPayload(form: MonitorForm, id: number | null, assetId: number | null): MonitorPayload {
   const heartbeat = form.type === 'heartbeat';
@@ -389,9 +440,11 @@ export function formToPayload(form: MonitorForm, id: number | null, assetId: num
     name: form.name,
     type: form.type,
     target: form.target,
-    port: form.port ? parseInt(form.port, 10) : null,
-    category: form.category,
-    asset_id: server === null ? assetId : server === '' ? null : parseInt(server, 10),
+    port: usesPort(form.type) && form.port ? parseInt(form.port, 10) : null,
+    category: categoryOf(form),
+    ...(server === null && assetId === null && id !== null
+      ? {}
+      : { asset_id: server === null ? assetId : server === '' ? null : parseInt(server, 10) }),
     ...(server === '' ? { new_asset_name: form.name } : {}),
     timeout: parseInt(form.timeout, 10) || 5,
     email_notifications: form.emailNotifications ? 1 : 0,
@@ -411,12 +464,14 @@ export function formToPayload(form: MonitorForm, id: number | null, assetId: num
       heartbeat && form.heartbeatGraceMins !== '' ? (parseInt(form.heartbeatGraceMins, 10) || 0) * 60 : null,
     sq_username: form.sqUsername || null,
     sq_password: form.sqPassword || null,
+    ...(form.removeSqPassword && !form.sqPassword ? { remove_sq_password: true as const } : {}),
     // TeamSpeak only, so every other type's body stays as it was. Empty is
     // null: the target is saved as it is, without a voice port.
     ...(form.type === 'teamspeak' ? { teamspeak_voice_port: parseInt(form.ts3VoicePort, 10) || null } : {}),
     ts3_filetransfer_port: form.ts3FiletransferPort ? parseInt(form.ts3FiletransferPort, 10) : 30033,
     rcon_port: form.rconPort ? parseInt(form.rconPort, 10) : 25575,
     rcon_password: form.rconPassword || null,
+    ...(form.removeRconPassword && !form.rconPassword ? { remove_rcon_password: true as const } : {}),
     monitored_processes: form.monitoredProcesses || null,
     preset_id: form.presetId === '' ? null : parseInt(form.presetId, 10),
     // Where nothing measures a response, a limit of it would never be judged.
@@ -440,6 +495,7 @@ export function formToPayload(form: MonitorForm, id: number | null, assetId: num
     ...(form.type === 'web' && form.certCheck !== null
       ? { cert_check: form.certCheck ? (1 as const) : (0 as const) }
       : {}),
+    ...(form.type === 'web' && form.bodyForbidden !== null ? { body_forbidden: form.bodyForbidden || null } : {}),
     ...(form.publicChoice !== null ? { is_public: form.publicChoice ? (1 as const) : (0 as const) } : {}),
     allowed_actions: form.allowedActions,
     enabled_metrics: form.enabledMetrics,
@@ -450,6 +506,12 @@ export function formToPayload(form: MonitorForm, id: number | null, assetId: num
     telegram_bot_token: form.telegramBotToken,
     telegram_chat_id: form.telegramChatId,
   };
+}
+
+/** The text a page must not hold is in the one it must hold, so the page could never be up. */
+export function pageTextsClash(form: Pick<MonitorForm, 'type' | 'bodyKeyword' | 'bodyForbidden'>): boolean {
+  const unwanted = (form.bodyForbidden ?? '').trim();
+  return form.type === 'web' && unwanted !== '' && form.bodyKeyword.includes(unwanted);
 }
 
 /**

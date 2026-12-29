@@ -167,8 +167,7 @@ function bk_release_message(string $running, string $newer): array {
 function bk_release_tell(PDO $pdo, ?string $running, int $now, ?callable $notify = null): ?string {
     $state = bk_release_state();
     $newer = get_setting('update_notice', '1') === '1' ? bk_release_newer($running, $state['newest']) : null;
-    if ($newer === null || $newer === $state['told'] || bk_quiet_until($now) !== null
-        || !bk_daily_reminder_due($state['triedOn'], (int)get_setting('daily_reminder_hour', '8'), $now)) {
+    if ($newer === null || $newer === $state['told'] || !bk_daily_notice_due($state['triedOn'], $now)) {
         return null;
     }
     // Written down before it is sent: an e-mail that ends the run must not come back every minute.

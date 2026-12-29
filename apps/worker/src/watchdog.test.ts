@@ -9,10 +9,12 @@ import {
   sendWatchdogAlert,
   timingSafeEqual,
   watchdogAlertToSend,
-  watchdogMemoryAfter,
+  watchdogTestText,
   watchdogTick,
   type WatchdogCache,
   type WatchdogDeps,
+  type WatchdogKv,
+  type WatchdogResult,
 } from './watchdog';
 
 // The watchdog is the one alert left when cron on the hosting dies. Every
@@ -21,17 +23,29 @@ const WEBHOOK = 'https://discord.com/api/webhooks/1/test';
 const HEALTHCHECK = 'https://hc-ping.com/00000000-0000-4000-8000-000000000000';
 const STATUS_OK = { stale: false, lastRunAt: '2026-11-01T10:00:00+01:00', ageSecs: 42, maxAgeSecs: 900 };
 
-/** The Cache API as a Map: what was put is matched until deleted. */
+/** The Cache API of one data centre as a Map: what was put is matched until its max-age ends. */
 class FakeCache implements WatchdogCache {
-  readonly entries = new Map<string, Response>();
+  readonly entries = new Map<string, { response: Response; until: number }>();
   async match(key: string) {
-    return this.entries.get(key)?.clone();
+    const entry = this.entries.get(key);
+    return entry && entry.until > Date.now() ? entry.response.clone() : undefined;
   }
   async put(key: string, response: Response) {
-    this.entries.set(key, response.clone());
+    const seconds = Number(/max-age=(\d+)/.exec(response.headers.get('Cache-Control') ?? '')?.[1]);
+    this.entries.set(key, { response: response.clone(), until: Date.now() + seconds * 1000 });
   }
-  async delete(key: string) {
-    return this.entries.delete(key);
+}
+
+/** Workers KV as a Map, the same one for every data centre. */
+class FakeKv implements WatchdogKv {
+  readonly entries = new Map<string, string>();
+  readonly ttls: number[] = [];
+  async get(key: string) {
+    return this.entries.get(key) ?? null;
+  }
+  async put(key: string, value: string, options: { expirationTtl: number }) {
+    this.entries.set(key, value);
+    this.ttls.push(options.expirationTtl);
   }
 }
 
@@ -60,7 +74,9 @@ function deps(
   options: {
     webhook?: string | null;
     cache?: WatchdogCache | null;
+    kv?: WatchdogKv;
     healthcheck?: string;
+    lang?: string;
     wait?: WatchdogDeps['wait'];
   } = {}
 ) {
@@ -69,6 +85,8 @@ function deps(
     env: {
       ...(webhook === null ? {} : { WATCHDOG_DISCORD_WEBHOOK: webhook }),
       ...(options.healthcheck ? { WATCHDOG_HEALTHCHECK_URL: options.healthcheck } : {}),
+      ...(options.lang ? { WATCHDOG_LANG: options.lang } : {}),
+      ...(options.kv ? { WATCHDOG_STATE: options.kv } : {}),
     },
     fetch,
     cache: options.cache === undefined ? new FakeCache() : options.cache,
@@ -93,6 +111,7 @@ const discordPosts = (fetch: ReturnType<typeof fakeFetch>) =>
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('kontrola sběru dat', () => {
@@ -162,18 +181,49 @@ describe('kontrola sběru dat', () => {
 });
 
 describe('rozhodnutí o alertu', () => {
+  /** A check at `checkedAt`. Without `lastRunAt` the server did not answer. */
+  const check = (healthy: boolean, checkedAt: string, lastRunAt: string | null): WatchdogResult => ({
+    healthy,
+    answered: lastRunAt !== null,
+    reason: healthy ? null : 'x',
+    latencyMs: null,
+    lastRunAt,
+    ageSecs: null,
+    checkedAt,
+  });
+  const down = check(false, '2026-12-29T10:20:00.000Z', '2026-12-29T11:00:00+01:00');
+  const later = check(false, '2026-12-29T10:25:00.000Z', '2026-12-29T11:00:00+01:00');
+  const up = check(true, '2026-12-29T10:30:00.000Z', '2026-12-29T11:29:00+01:00');
+
   it('výpadek jednou, obnova jen po ohlášeném výpadku', () => {
-    expect(watchdogAlertToSend(false, false)).toBe('outage');
-    expect(watchdogAlertToSend(false, true)).toBeNull();
-    expect(watchdogAlertToSend(true, true)).toBe('recovery');
-    expect(watchdogAlertToSend(true, false)).toBeNull();
+    expect(watchdogAlertToSend(down, null)).toBe('outage');
+    expect(watchdogAlertToSend(later, down)).toBeNull();
+    expect(watchdogAlertToSend(up, down)).toBe('recovery');
+    expect(watchdogAlertToSend(up, up)).toBeNull();
+    expect(watchdogAlertToSend(up, null)).toBeNull();
+    expect(watchdogAlertToSend(down, up)).toBe('outage');
   });
 
-  it('paměť změní jen zpráva, která do Discordu došla (R184)', () => {
-    expect(watchdogMemoryAfter('outage', true)).toBe(true);
-    expect(watchdogMemoryAfter('recovery', true)).toBe(false);
-    expect(watchdogMemoryAfter('outage', false)).toBeNull();
-    expect(watchdogMemoryAfter('recovery', false)).toBeNull();
+  it('sběr, který po ohlášeném výpadku běžel a zase stojí, je další výpadek', () => {
+    const another = check(false, '2026-12-29T12:00:00.000Z', '2026-12-29T12:40:00+01:00');
+    expect(watchdogAlertToSend(another, down)).toBe('outage');
+    // Once an hour at most: with a limit shorter than the interval of cron
+    // every run would look like the end of one outage and the start of another.
+    expect(watchdogAlertToSend({ ...another, checkedAt: '2026-12-29T11:15:00.000Z' }, down)).toBeNull();
+    // The server kept silent first, then it says when its collection stopped:
+    // before that silence it is the same outage, after it another one.
+    const silent = check(false, '2026-12-29T11:00:00.000Z', null);
+    expect(
+      watchdogAlertToSend(check(false, '2026-12-29T12:30:00.000Z', '2026-12-29T11:59:00+01:00'), silent)
+    ).toBeNull();
+    expect(watchdogAlertToSend(another, silent)).toBe('outage');
+    expect(watchdogAlertToSend(silent, down)).toBeNull();
+  });
+
+  it('výpadek, který trvá, se připomene po dni', () => {
+    const at = (checkedAt: string) => watchdogAlertToSend(check(false, checkedAt, down.lastRunAt), down);
+    expect(at('2026-12-30T10:15:00.000Z')).toBeNull();
+    expect(at('2026-12-30T10:20:00.000Z')).toBe('outage');
   });
 });
 
@@ -264,7 +314,7 @@ describe('běh hlídače', () => {
     expect((await watchdogTick(deps(fetch, { cache }))).alertSent).toBe(false);
     discord = new Response(null, { status: 204 });
     expect((await watchdogTick(deps(fetch, { cache }))).alertSent).toBe(true);
-    expect(cache.entries.size).toBe(0);
+    expect((await watchdogTick(deps(fetch, { cache }))).alertSent).toBe(false);
   });
 
   it('bez webhooku nic neodejde, zaloguje se to a výpadek se nepovažuje za ohlášený', async () => {
@@ -276,7 +326,7 @@ describe('běh hlídače', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(cache.entries.size).toBe(0);
     expect(error).toHaveBeenCalledWith(
-      '[watchdog] Není nastaven WATCHDOG_DISCORD_WEBHOOK, alert nemá kam odejít:',
+      '[watchdog] WATCHDOG_DISCORD_WEBHOOK není nastaven, alert nemá kam odejít:',
       expect.stringContaining('Monitoring nesbírá data')
     );
   });
@@ -285,6 +335,79 @@ describe('běh hlídače', () => {
     const fetch = fakeFetch(Response.json(STATUS_OK));
     expect((await watchdogTick(deps(fetch))).alertSent).toBe(false);
     expect(discordPosts(fetch)).toEqual([]);
+  });
+
+  /** One run of the cron trigger, five minutes after the last one. Tells whether it sent an alert. */
+  const nextRun = async (d: WatchdogDeps) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 300_000 });
+    return (await watchdogTick(d)).alertSent;
+  };
+
+  // Cloudflare picks the data centre of every run and each has its own cache.
+  it('s KV se výpadek i jeho konec ohlásí jednou, ať běh pustí kterékoli datacentrum', async () => {
+    const kv = new FakeKv();
+    const [prague, vienna] = [new FakeCache(), new FakeCache()];
+    let status: Response | Error = new Error('connect ECONNREFUSED');
+    const fetch = fakeFetch(() => {
+      if (status instanceof Error) throw status;
+      return status.clone();
+    });
+    const tick = (cache: FakeCache) => nextRun(deps(fetch, { cache, kv }));
+    expect([await tick(prague), await tick(vienna)]).toEqual([true, false]);
+    status = Response.json(STATUS_OK);
+    expect([await tick(vienna), await tick(prague)]).toEqual([true, false]);
+    // Prague remembers its first outage still, KV its end. A server that
+    // keeps silent again is another outage.
+    status = new Error('connect ECONNREFUSED');
+    expect([await tick(prague), await tick(vienna)]).toEqual([true, false]);
+    expect(discordPosts(fetch).map((post) => post.slice(0, 2))).toEqual(['🔴', '🟢', '🔴']);
+    // The entry outlives the reminder after a day, or the end would not be told.
+    expect(Math.min(...kv.ttls)).toBeGreaterThan(86_400);
+  });
+
+  it('KV, která selže, hlídače neumlčí ani nerozkřičí: zastoupí ji cache', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const refused = async () => {
+      throw new Error('KV PUT failed: 429 Too Many Requests');
+    };
+    // What breaks before the outage, and what only before its end.
+    for (const [first, then] of [
+      [{ put: refused }, {}],
+      [{ get: refused }, {}],
+      [{ get: refused, put: refused }, {}],
+      [{}, { put: refused }],
+    ]) {
+      const kv = Object.assign(new FakeKv(), first);
+      const cache = new FakeCache();
+      let status = Response.json({ ...STATUS_OK, stale: true });
+      const fetch = fakeFetch(() => status.clone());
+      const d = deps(fetch, { cache, kv });
+      expect([await nextRun(d), await nextRun(d)]).toEqual([true, false]);
+      status = Response.json(STATUS_OK);
+      Object.assign(kv, then);
+      expect([await nextRun(d), await nextRun(d)]).toEqual([true, false]);
+    }
+    expect(error).toHaveBeenCalledWith('[watchdog] KV did not keep what was told: Error');
+  });
+
+  it('záznam, kterému hlídač nerozumí, výpadek neumlčí ani nevymyslí', async () => {
+    for (const entry of ['', '1', '{}', '{"healthy":', 'null', '{"healthy":false}']) {
+      const sent = [];
+      for (const stale of [true, false]) {
+        const kv = new FakeKv();
+        kv.entries.set('last-told', entry);
+        const fetch = fakeFetch(Response.json({ ...STATUS_OK, stale }));
+        sent.push((await watchdogTick(deps(fetch, { cache: null, kv }))).alertSent);
+      }
+      expect(sent, entry).toEqual([true, entry === '{"healthy":false}']);
+    }
+  });
+
+  it('bez KV se výpadek, který trvá, ohlásí každou hodinu', async () => {
+    const d = deps(fakeFetch(Response.json({ ...STATUS_OK, stale: true })));
+    const sent = [];
+    for (let run = 0; run <= 24; run++) sent.push(await nextRun(d));
+    expect(sent.flatMap((yes, run) => (yes ? [run * 5] : []))).toEqual([0, 60, 120]);
   });
 
   it('bez Cache API hlídač nic nepamatuje a výpadek hlásí každý běh', async () => {
@@ -328,8 +451,18 @@ describe('odeslání a ověření webhooku', () => {
     expect(gone.detail).toContain('HTTP 404');
     const busy = await probeWebhook(deps(fakeFetch(Response.json(STATUS_OK), new Response(null, { status: 503 }))));
     expect(busy).toEqual({ valid: null, detail: 'Ověření nevyšlo (HTTP 503), platnost webhooku neznámá' });
-    const down = await probeWebhook(deps(fakeFetch(Response.json(STATUS_OK), new Error('timeout'))));
-    expect(down).toEqual({ valid: null, detail: 'Ověření nevyšlo: timeout' });
+    const late = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    const down = await probeWebhook(deps(fakeFetch(Response.json(STATUS_OK), late)));
+    expect(down).toEqual({ valid: null, detail: 'Ověření nevyšlo: TimeoutError' });
+  });
+
+  // The runtime puts a mistyped address into the message, and anyone may ask /api/watchdog.
+  it('adresu webhooku neřekne ani chyba, která ji nese v textu', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const d = deps(fakeFetch(Response.json(STATUS_OK), new TypeError(`Invalid URL: ${WEBHOOK}`)));
+    const said = [await probeWebhook(d), await sendWatchdogAlert(d, 'x')];
+    expect(said.map((s) => s.detail)).toEqual(['Ověření nevyšlo: TypeError', 'Odeslání selhalo: TypeError']);
+    expect(JSON.stringify([said, error.mock.calls])).not.toContain(WEBHOOK);
   });
 
   it('bez webhooku se nic neověřuje', async () => {
@@ -340,21 +473,21 @@ describe('odeslání a ověření webhooku', () => {
 });
 
 describe('externí hlídač hlídače', () => {
+  const set = { WATCHDOG_DISCORD_WEBHOOK: WEBHOOK };
   const state = {
-    webhookConfigured: true,
     webhookValid: true as boolean | null,
     alertDue: false,
     alertDelivered: false,
   };
 
-  it('signál: chybí webhook, alert nedošel, webhook neplatí = selhání; jinak v pořádku', () => {
-    expect(healthcheckSignal(state)).toEqual({ ok: true, reason: null });
-    expect(healthcheckSignal({ ...state, webhookValid: null })).toEqual({ ok: true, reason: null });
-    expect(healthcheckSignal({ ...state, webhookConfigured: false }).reason).toContain('WATCHDOG_DISCORD_WEBHOOK');
-    expect(healthcheckSignal({ ...state, alertDue: true }).reason).toContain('Discord ho nepřevzal');
-    expect(healthcheckSignal({ ...state, webhookValid: false }).reason).toContain('neplatí');
+  it('chybějící nebo neplatný webhook a nedoručený alert jsou selhání, zbytek je v pořádku', () => {
+    expect(healthcheckSignal(set, state)).toEqual({ ok: true, reason: null });
+    expect(healthcheckSignal(set, { ...state, webhookValid: null })).toEqual({ ok: true, reason: null });
+    expect(healthcheckSignal({}, state).reason).toContain('WATCHDOG_DISCORD_WEBHOOK');
+    expect(healthcheckSignal(set, { ...state, alertDue: true }).reason).toContain('Discord ho nepřevzal');
+    expect(healthcheckSignal(set, { ...state, webhookValid: false }).reason).toContain('neplatí');
     // A message that got through just now beats an hour-old probe.
-    expect(healthcheckSignal({ ...state, webhookValid: false, alertDue: true, alertDelivered: true }).ok).toBe(true);
+    expect(healthcheckSignal(set, { webhookValid: false, alertDue: true, alertDelivered: true }).ok).toBe(true);
   });
 
   it('bez adresy se nepinguje a webhook se při běhu neověřuje', async () => {
@@ -433,6 +566,75 @@ describe('externí hlídač hlídače', () => {
     await pingHealthcheck(deps(padded, { healthcheck: ` ${HEALTHCHECK}/ ` }), { ok: true, reason: null });
     expect(healthcheckPings(padded)).toEqual([{ url: HEALTHCHECK, body: '' }]);
     expect(await pingHealthcheck(deps(fakeFetch(Response.json(STATUS_OK))), { ok: true, reason: null })).toBeNull();
+  });
+});
+
+// The English documentation sends people to this Worker, and it spoke only Czech.
+describe('jazyk zpráv', () => {
+  const CZECH = /[á-ž]|Monitoring (?:nesb|zase)|Sb[eě]r|server vr/i;
+
+  it('s WATCHDOG_LANG=en jde anglicky výpadek, důvod i obnova', async () => {
+    let status = () => Response.json({ ...STATUS_OK, stale: true, ageSecs: 1800 });
+    const fetch = fakeFetch(() => status());
+    // The way it is typed into `wrangler secret put` does not matter.
+    const d = deps(fetch, { lang: ' EN ' });
+    await watchdogTick(d);
+    status = () => Response.json(STATUS_OK);
+    await watchdogTick(d);
+    const posts = discordPosts(fetch);
+    expect(posts[0]).toContain(
+      '**Monitoring is not collecting data**\nThe collection has stopped - the last run was 30 min ago (limit 15 min)'
+    );
+    expect(posts[1]).toBe(
+      '🟢 **Monitoring is running again** - the server answers and cron reported within the expected interval.'
+    );
+    expect(posts.join()).not.toMatch(CZECH);
+  });
+
+  it('anglicky mluví i server bez odpovědi, zkouška, ověření webhooku a ping', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const answers: [Answer, string][] = [
+      [new Response('error', { status: 503 }), 'The status server answered HTTP 503'],
+      [new Response('<html>'), 'The answer of the status server is no JSON'],
+      [Response.json({}), 'The answer of the status server does not say how the collection is (no field stale)'],
+      [new Error('timeout'), 'The status server does not answer: timeout'],
+      [Response.json({ stale: true, ageSecs: null }), 'The collection has stopped - cron has not run yet'],
+    ];
+    for (const [answer, reason] of answers) {
+      const fetch = fakeFetch(answer);
+      await watchdogTick(deps(fetch, { lang: 'en' }));
+      const [post] = discordPosts(fetch);
+      expect(post).toContain(reason);
+      expect(post).not.toMatch(CZECH);
+    }
+    expect(watchdogTestText({ WATCHDOG_LANG: 'en' })).not.toMatch(CZECH);
+    expect(watchdogTestText({})).toContain('Zkouška hlídače');
+
+    const probes: Answer[] = [
+      new Response(null, { status: 404 }),
+      new Response(null, { status: 503 }),
+      new Error('timeout'),
+    ];
+    for (const discord of probes) {
+      const { detail } = await probeWebhook(deps(fakeFetch(Response.json(STATUS_OK), discord), { lang: 'en' }));
+      expect(detail).toMatch(/^(The Discord webhook|The check of the webhook)/);
+      expect(detail).not.toMatch(CZECH);
+    }
+    const sends: [string | null, Answer][] = [
+      [null, new Response()],
+      [WEBHOOK, new Response('nope', { status: 404 })],
+      [WEBHOOK, new Error('timeout')],
+    ];
+    for (const [webhook, discord] of sends) {
+      const fetch = fakeFetch(Response.json({ ...STATUS_OK, stale: true }), discord);
+      const d = deps(fetch, { lang: 'en', healthcheck: HEALTHCHECK, webhook });
+      expect((await sendWatchdogAlert(d, 'x')).detail).not.toMatch(CZECH);
+      await watchdogTick(d);
+      expect(healthcheckPings(fetch)[0].body).toMatch(/^The watchdog /);
+    }
+    const gone = fakeFetch(Response.json(STATUS_OK), new Response(null, { status: 404 }));
+    await watchdogTick(deps(gone, { lang: 'en', healthcheck: HEALTHCHECK }));
+    expect(healthcheckPings(gone)[0].body).toMatch(/^The Discord webhook of the watchdog /);
   });
 });
 

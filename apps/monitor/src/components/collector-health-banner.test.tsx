@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { CollectorHealthBanner } from './collector-health-banner';
 
@@ -14,7 +15,9 @@ function serve(body: unknown, status = 200) {
 const renderBanner = (props: { isAdmin?: boolean; stopped?: boolean } = {}) =>
   render(
     <LanguageProvider>
-      <CollectorHealthBanner isAdmin={props.isAdmin ?? true} stopped={props.stopped ?? false} />
+      <MemoryRouter>
+        <CollectorHealthBanner isAdmin={props.isAdmin ?? true} stopped={props.stopped ?? false} />
+      </MemoryRouter>
     </LanguageProvider>
   );
 
@@ -37,6 +40,15 @@ describe('CollectorHealthBanner', () => {
     serve({ ...HEALTH, ageSecs: 3600, stale: true });
     renderBanner();
     expect((await screen.findByRole('alert')).textContent).toContain('Sběr dat neběží');
+  });
+
+  it('a cron that never reported in is not sent to check a scheduler it is missing from', async () => {
+    serve({ ...HEALTH, ageSecs: null, stale: true });
+    renderBanner();
+    const strip = await screen.findByRole('alert');
+    expect(strip.textContent).toContain('V plánovači hostingu nejspíš ještě není.');
+    expect(strip.textContent).not.toContain('se přestala spouštět');
+    expect(screen.getByRole('link', { name: 'Příkaz pro cron' }).getAttribute('href')).toBe('/settings#cron');
   });
 
   it('an ordinary user hears it too, without the details and without asking for them', async () => {

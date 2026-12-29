@@ -181,7 +181,9 @@ const STYLE_BASELINE = new Map();
 
 const hits = [];
 const stale = [];
+let read = 0;
 for (const file of walk(SRC)) {
+  read++;
   const text = readFileSync(file, 'utf8');
   const rel = relative(ROOT, file);
   text.split('\n').forEach((line, i) => {
@@ -194,6 +196,12 @@ for (const file of walk(SRC)) {
     continue;
   }
   for (const { line, hit } of inline) hits.push(`${rel}:${line}: ${hit} in style={{}}`);
+}
+
+// A folder that moved has no raw colours either.
+if (read === 0) {
+  console.error('Raw palette lint: nothing to read in apps/monitor/src.');
+  process.exit(1);
 }
 
 if (stale.length) {

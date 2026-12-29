@@ -27,6 +27,8 @@ function issueKindLabel(type: string, t: (key: string, fallback?: string) => str
     cpanel_stats: t('collection.kind_cpanel', 'Statistiky cPanel'),
     agent_silent: t('collection.kind_agent_silent', 'Agent'),
     checks_stalled: t('collection.kind_checks', 'Kontroly dostupnosti'),
+    type_unchecked: t('collection.kind_checks', 'Kontroly dostupnosti'),
+    metrics_unstored: t('collection.kind_metrics_unstored', 'Ukládání hodnot'),
     smart_probe_stuck: t('collection.kind_smart_probe', 'Čtení SMART'),
     smart_read_failing: t('collection.kind_smart_read', 'SMART disku'),
     storage_list_dropped: t('collection.kind_details_dropped', 'Podrobnosti routeru'),

@@ -2,6 +2,7 @@ import { LastKnownNote } from '@/components/last-known-note';
 import { StatBlock } from '@/components/stat-block';
 import { Gamepad2, Users, Gauge, MessageSquare } from 'lucide-react';
 import { useLanguage } from '@/context/language-context';
+import { formatNumber } from '@/lib/metric-format';
 
 /**
  * Detail Minecraft serveru.
@@ -22,7 +23,7 @@ export function MinecraftCard({
   status?: string;
   since?: string | null;
 }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
 
   const online = typeof d.players_online === 'number' ? d.players_online : null;
   const max = typeof d.players_max === 'number' ? d.players_max : null;
@@ -36,6 +37,8 @@ export function MinecraftCard({
     { key: '15m', label: t('mc.tps_15m', '15 min'), value: d.tps_15m },
   ];
   const hasTps = tps.some((x) => typeof x.value === 'number');
+  // A server that has not answered once has no last known figures.
+  const known = online !== null || Boolean(d.version || d.motd);
 
   // 20 TPS is the ceiling; lower means the server cannot tick on time.
   const tpsTone = (v: number) => (v >= 19.5 ? 'text-up' : v >= 18 ? 'text-warning' : 'text-down');
@@ -47,13 +50,13 @@ export function MinecraftCard({
       <div className="flex items-center gap-3 border-b border-border pb-3">
         <Gamepad2 className="text-muted-foreground size-5" aria-hidden="true" />
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold">{t('mc.title', 'Minecraft server')}</h3>
+          <h3 className="text-sm font-semibold">{t('montype.minecraft', 'Minecraft server')}</h3>
           <p className="text-muted-foreground text-xs">
             {d.version
-              ? t('mc.version', { version: d.version }, `Verze ${d.version}`)
+              ? t('common.version', { version: d.version }, `Verze ${d.version}`)
               : t('mc.subtitle', 'Stav serveru')}
           </p>
-          <LastKnownNote status={status} at={since} />
+          {known && <LastKnownNote status={status} at={since} />}
         </div>
       </div>
 
@@ -105,7 +108,7 @@ export function MinecraftCard({
                 <div key={x.key}>
                   <p className="text-muted-foreground text-2xs">{x.label}</p>
                   <p className={`font-mono text-lg font-bold ${typeof x.value === 'number' ? tpsTone(x.value) : ''}`}>
-                    {typeof x.value === 'number' ? x.value.toFixed(1) : '—'}
+                    {typeof x.value === 'number' ? formatNumber(x.value, lang, 1) : '—'}
                   </p>
                 </div>
               ))}

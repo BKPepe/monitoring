@@ -52,7 +52,9 @@ foreach ($budgets as $action => $budget) {
         $elapsed = microtime(true) - $start;
         $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
 
-        if ($body === false || $code >= 500) {
+        // Only a 200 is the page whose time counts. A missing file or a
+        // refused sign-in answers at once.
+        if ($body === false || $code !== 200) {
             $results[] = [$action, null, $budget, 'HTTP ' . $code];
             $failed++;
             $best = null;

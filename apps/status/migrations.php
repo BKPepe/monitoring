@@ -34,7 +34,7 @@ if (count(get_included_files()) === 1) {
  * fails every request that is due to migrate on the redeclaration.
  */
 function bk_schema_migrations_version(): string {
-    return '20261227r301';
+    return '20261229r102';
 }
 
 /**
@@ -371,6 +371,7 @@ function bk_schema_migrations(): array {
         // monitor_logs without a usable index - 3.7 s in production while the
         // other public page queries stay under a second. A covering index gives
         // MySQL everything the query reads without touching table rows.
+        // Its `source` came later and cron adds it (bk_logs_index_source()).
         "CREATE INDEX idx_logs_regions ON monitor_logs (checked_at, checked_from, status, response_time, monitor_id)",
 
         // Status page display options - which sections the public page shows.
@@ -524,7 +525,7 @@ function bk_schema_migrations(): array {
         "CREATE INDEX idx_vpsm_cover_cpuram ON vps_metrics (monitor_id, checked_at, cpu_usage, ram_usage)",
         // The same for the latency baseline: the query filters by status and
         // computes its statistics from response_time, so the index alone
-        // answers it and no row is read.
+        // answers it and no row is read. Cron adds `source` to this one too.
         "CREATE INDEX idx_logs_cover_latency ON monitor_logs (monitor_id, status, checked_at, response_time)",
 
         // --- Router release 20260920: Wi-Fi profile, disk health, WAN path -------
@@ -860,6 +861,19 @@ function bk_schema_migrations(): array {
         // did (20261227r301). NULL = none yet.
         "ALTER TABLE users ADD COLUMN totp_last_step INT UNSIGNED DEFAULT NULL",
 
+        // Every account may link a chat of its own in Telegram (20261229r101).
+        "ALTER TABLE users ADD COLUMN telegram_chat_id BIGINT DEFAULT NULL",
+        "ALTER TABLE users ADD COLUMN telegram_name VARCHAR(100) DEFAULT NULL",
+        "ALTER TABLE users ADD COLUMN telegram_linked_at DATETIME DEFAULT NULL",
+        "ALTER TABLE users ADD COLUMN telegram_notifications TINYINT(1) NOT NULL DEFAULT 1",
+        "ALTER TABLE users ADD COLUMN telegram_link_hash VARCHAR(64) DEFAULT NULL",
+        "ALTER TABLE users ADD COLUMN telegram_link_expires DATETIME DEFAULT NULL",
+        "ALTER TABLE user_subscriptions ADD COLUMN telegram_notifications TINYINT(1) DEFAULT NULL",
+
+        // A text that takes a website down when its page holds it, next to the
+        // one the page must hold (20261229r102).
+        "ALTER TABLE monitors ADD COLUMN body_forbidden VARCHAR(255) DEFAULT NULL",
+
         // A fresh install got monitor_logs.checked_at indexed twice and the
         // foreign key on monitors.asset_id twice (20261111r215): schema.sql
         // named them otherwise than the steps above, so to MySQL they were
@@ -1023,6 +1037,12 @@ function bk_data_fixes(): array {
                     $stmt->execute([json_encode($details, JSON_UNESCAPED_UNICODE), $m['id'], $m['last_details']]);
                 }
             }
+        },
+        // Whoever has switched every channel of a monitor off wants to hear
+        // nothing about it, and a chat linked later must not start with it.
+        'telegram-quiet-where-all-is-off' => static function (PDO $pdo): void {
+            $pdo->exec('UPDATE user_subscriptions SET telegram_notifications = 0 WHERE telegram_notifications IS NULL
+                AND email_notifications = 0 AND sms_notifications = 0 AND whatsapp_notifications = 0');
         },
     ];
 }

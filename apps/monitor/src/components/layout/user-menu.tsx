@@ -71,11 +71,7 @@ export function UserMenu({
   return (
     <div className="border-t border-sidebar-border p-1.5">
       <div className={cn('flex items-center gap-1', collapsed && 'flex-col')}>
-        <Link
-          to="/profile"
-          title={t('user_menu.profile_title', 'Můj účet')}
-          className={cn(linkClass, !collapsed && 'flex-1')}
-        >
+        <Link to="/profile" title={t('profile.title', 'Můj účet')} className={cn(linkClass, !collapsed && 'flex-1')}>
           {identity}
         </Link>
         {/* The outgoing message log, one click from every page: it answers
@@ -85,8 +81,8 @@ export function UserMenu({
         {role === 'admin' && (
           <Link
             to="/outgoing-messages"
-            title={t('user_menu.outgoing', 'Odchozí zprávy')}
-            aria-label={t('user_menu.outgoing', 'Odchozí zprávy')}
+            title={t('outgoing.title', 'Odchozí zprávy')}
+            aria-label={t('outgoing.title', 'Odchozí zprávy')}
             className="text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 focus-visible:ring-ring grid size-8 shrink-0 place-items-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 max-sm:size-10"
           >
             <Mail className="size-4" aria-hidden="true" data-icon="outgoing" />

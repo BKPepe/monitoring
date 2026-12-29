@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatPercent, formatRelative } from './utils';
+import { formatMs, formatPercent, formatRelative } from './utils';
 
 describe('formatPercent: výpadek se nezaokrouhlí na 100 %', () => {
   it('99,999 % na dvě místa je 99,99 %, ne 100,00 %', () => {
@@ -18,6 +18,23 @@ describe('formatPercent: výpadek se nezaokrouhlí na 100 %', () => {
   it('neměřeno je pomlčka', () => {
     expect(formatPercent(null, 2)).toBe('—');
     expect(formatPercent(undefined)).toBe('—');
+  });
+});
+
+describe('formatMs', () => {
+  it('writes a response as the language does, whole from a hundred up', () => {
+    expect([5.4, 45.62, 1204.6, null].map((ms) => formatMs(ms, 'cs'))).toEqual([
+      '5,4 ms',
+      '45,6 ms',
+      '1\u00a0205 ms',
+      '—',
+    ]);
+    expect([5.4, 45.62, 1204.6, undefined].map((ms) => formatMs(ms, 'en'))).toEqual([
+      '5.4 ms',
+      '45.6 ms',
+      '1,205 ms',
+      '—',
+    ]);
   });
 });
 

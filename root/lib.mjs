@@ -242,8 +242,9 @@ export function sitemapLocs(xml) {
  * Puts `block` (which starts with MARK_BEGIN and ends with MARK_END) into the
  * live root .htaccess of the game portal. Only the lines between the markers
  * are ever ours: an existing block is replaced in place, a missing one is
- * appended, and every other line stays byte for byte. Unbalanced or doubled
- * markers throw, because guessing where our lines end could cut the portal's.
+ * appended, and every other line stays byte for byte, its own line end too.
+ * Unbalanced or doubled markers throw, because guessing where our lines end
+ * could cut the portal's.
  * @param {string} live
  * @param {string} block
  * @returns {{ content: string, action: 'inserted' | 'updated' | 'unchanged' }}
@@ -254,22 +255,21 @@ export function mergeHtaccess(live, block) {
   if (blockLines[0] !== MARK_BEGIN || blockLines[blockLines.length - 1] !== MARK_END) {
     throw new Error('block must start with the BEGIN marker and end with the END marker');
   }
-  const lines = live === '' ? [] : live.split(/\r?\n/);
+  const lines = live.split(/(?<=\n)/);
   const begins = lines.flatMap((l, i) => (l.trim() === MARK_BEGIN ? [i] : []));
   const ends = lines.flatMap((l, i) => (l.trim() === MARK_END ? [i] : []));
   if (begins.length > 1 || ends.length > 1) throw new Error('the live .htaccess has more than one managed block');
   if (begins.length !== ends.length) throw new Error('the live .htaccess has an unbalanced managed block');
 
   if (begins.length === 0) {
-    // Keep the file's own last line intact and put the block after it.
-    const trimmed = lines.length > 0 && lines[lines.length - 1] === '' ? lines.slice(0, -1) : lines;
-    const out = [...trimmed, ...(trimmed.length > 0 ? [''] : []), ...blockLines, ''];
-    return { content: out.join(eol), action: 'inserted' };
+    // After the file's own last line, with an empty one between them.
+    const gap = live === '' ? '' : live.endsWith('\n') ? eol : eol + eol;
+    return { content: live + gap + blockLines.join(eol) + eol, action: 'inserted' };
   }
   const [b, e] = [begins[0], ends[0]];
   if (e < b) throw new Error('the END marker comes before the BEGIN marker');
-  const out = [...lines.slice(0, b), ...blockLines, ...lines.slice(e + 1)];
-  const content = out.join(eol);
+  const lastEnd = lines[e].match(/\r?\n$/)?.[0] ?? '';
+  const content = lines.slice(0, b).join('') + blockLines.join(eol) + lastEnd + lines.slice(e + 1).join('');
   return { content, action: content === live ? 'unchanged' : 'updated' };
 }
 

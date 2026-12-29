@@ -23,6 +23,7 @@ const RELEASE_TYPES: [string, string][] = [
   ['storage_list_dropped', 'Podrobnosti routeru'],
   ['ingest_dropped', 'Ukládání hlášení'],
   ['reports_missing', 'Minutová hlášení'],
+  ['type_unchecked', 'Kontroly dostupnosti'],
 ];
 
 describe('CollectionIssuesBanner', () => {

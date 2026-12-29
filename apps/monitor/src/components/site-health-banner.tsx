@@ -1,4 +1,4 @@
-import { FileWarning, Globe } from 'lucide-react';
+import { FileWarning, FileX2, Globe } from 'lucide-react';
 import type { ConfigOutput, SelfCheck, SiteHealth } from '@/api/types';
 import { useAdminProbe } from '@/api/use-admin-probe';
 import { useSession } from '@/api/use-session';
@@ -37,12 +37,22 @@ export function SiteHealthBanner() {
   const self = probe.data.selfCheck ?? null;
   const selfFailed = self?.state === 'failed';
   const selfOff = self?.state === 'unconfigured';
-  if (!out && !selfFailed && !selfOff) return null;
+  const missing = (probe.data.missingFiles ?? []).join(', ');
+  if (!out && !selfFailed && !selfOff && !missing) return null;
 
   return (
     <>
       {out && <ConfigOutputAlert out={out} />}
       {self && selfFailed && <SelfCheckFailedAlert check={self} />}
+      {missing && (
+        <AlertStrip
+          tone="warning"
+          icon={<FileX2 />}
+          title={t('sitehealth.hidden_title', 'Na serveru chybí skryté soubory')}
+        >
+          <p>{t('sitehealth.hidden_files', { files: missing }, `Ve složce status/ chybí: ${missing}.`)}</p>
+        </AlertStrip>
+      )}
       {selfOff && (
         <AlertStrip
           tone="warning"
@@ -127,7 +137,7 @@ function SelfCheckFailedAlert({ check }: { check: SelfCheck }) {
         {t(
           'sitehealth.self_failed_since',
           { since: when(check.since), n: check.failures, ok: when(check.lastOkAt) },
-          `Od ${when(check.since)}, ${check.failures}× za sebou; naposledy v pořádku ${when(check.lastOkAt)}.`
+          `Od ${when(check.since)}, ${check.failures}× za sebou. Naposledy v pořádku ${when(check.lastOkAt)}.`
         )}{' '}
         {check.alertResult
           ? `${told[check.alertResult] ?? check.alertResult} (${when(check.alertAttemptAt)}).`

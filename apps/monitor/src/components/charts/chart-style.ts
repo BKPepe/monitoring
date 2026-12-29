@@ -2,7 +2,7 @@ import type { ChartData, MetricPoint, MetricSeries, MetricTone } from '@/api/typ
 import { formatDuration, formatMetricValue, formatNumber } from '@/lib/metric-format';
 import { distinctTones } from '@/lib/metric-tone';
 import { convertRate, isRateMetric, suggestRateUnit } from '@/lib/rate-units';
-import { insertGaps, medianStep } from '@/lib/series-gaps';
+import { holeAfter, insertGaps, isDaily, medianStep } from '@/lib/series-gaps';
 import { escapeHtml, withAlpha } from './color';
 
 /**
@@ -193,6 +193,31 @@ export interface LineInput {
   step?: boolean;
   /** A dot on every sample - for a sparse series, where each point is a fact of its own. */
   symbols?: boolean;
+  /** The period of a chart with a slider (withEnds). */
+  window?: { from: number; to: number } | null;
+}
+
+/**
+ * The points as ECharts takes them. The slider stretches them over its whole
+ * width, so the silent start and end of the window have to be among them.
+ * Under a device silent for three days of seven it used to show seven days of
+ * data, and dragging it to the last peak led into the grey end of the chart.
+ */
+function withEnds(points: MetricPoint[], window: LineInput['window']): [number, number | null][] {
+  const drawn = points.map((p): [number, number | null] => [p.t, p.v]);
+  if (!window || points.length === 0) return drawn;
+  const hole = holeAfter(medianStep(points) ?? 0);
+  // One for every hundred points: of a long series the slider draws only every
+  // few of them and would miss a single one.
+  const n = Math.ceil(points.length / 100);
+  const silence = (from: number, to: number) =>
+    Array.from({ length: n }, (_, i): [number, null] => [from + ((to - from) * i) / n, null]);
+  const [first, last] = [points[0].t, points[points.length - 1].t];
+  return [
+    ...(first - window.from > hole ? silence(window.from, first) : []),
+    ...drawn,
+    ...(window.to - last > hole ? silence(window.to, last).reverse() : []),
+  ];
 }
 
 /**
@@ -211,11 +236,25 @@ export function lineSeries(theme: ChartTheme, s: LineInput) {
   const glow = dense || s.past ? 0 : theme.glow;
   const last = s.endDot ? summarizeSeries(points).last : null;
   const tail = points[points.length - 1];
+  // A sample with a hole on both sides. A line needs two of them, so without a
+  // dot of its own a day measured between two silent ones is not seen at all.
+  const lone =
+    s.symbols || dense
+      ? []
+      : points.filter((p, i) => p.v != null && points[i - 1]?.v == null && points[i + 1]?.v == null);
+  const dots = [
+    ...lone.map((p) => ({
+      coord: [p.t, p.v],
+      symbolSize: 4,
+      itemStyle: { color: s.color, borderWidth: 0, shadowBlur: 0, opacity: s.past ? 0.55 : 1 },
+    })),
+    ...(last && tail === last ? [{ coord: [last.t, last.v] }] : []),
+  ];
   return {
     name: s.name,
     type: 'line' as const,
     // [timestamp, value]; null stays null, so a gap is a break, not a drop to zero.
-    data: points.map((p) => [p.t, p.v]),
+    data: withEnds(points, s.window),
     connectNulls: false,
     showSymbol: s.symbols === true,
     symbol: 'circle',
@@ -244,7 +283,7 @@ export function lineSeries(theme: ChartTheme, s: LineInput) {
     itemStyle: { color: s.color, borderColor: theme.surface, borderWidth: 2 },
     areaStyle: s.area && !s.dashed && !s.past ? { color: areaGradient(s.color, theme.fill) } : undefined,
     markPoint:
-      last && tail === last && !s.stack
+      dots.length > 0 && !s.stack
         ? {
             silent: true,
             animation: false,
@@ -258,7 +297,7 @@ export function lineSeries(theme: ChartTheme, s: LineInput) {
               shadowBlur: theme.glow * 1.5,
               shadowColor: theme.glow ? s.color : 'transparent',
             },
-            data: [{ coord: [last.t, last.v] }],
+            data: dots,
           }
         : undefined,
   };
@@ -479,17 +518,23 @@ export function lastMeasuredAt(data: ChartData): number | null {
 
 /**
  * The stretch at the end of the window with no measurement, or null. The
- * chart shades it and says "bez dat od HH:MM": silence is information.
+ * chart shades it and says since when: silence is information.
  *
- * Shorter than two and a half samples (or 90 s) is ordinary cadence, not
- * silence - the same rule insertGaps uses for a hole inside the line.
+ * Anything shorter than a hole inside the line is ordinary cadence, not
+ * silence. A single sample has no cadence, so nobody can say that the next one
+ * is late. A daily point stands at midnight for the whole day behind it, so
+ * the silence begins with the day after it (`daily`).
  */
-export function silentTail(data: ChartData): { from: number; to: number } | null {
+export function silentTail(data: ChartData): { from: number; to: number; daily: boolean } | null {
   const win = data.window;
   const last = lastMeasuredAt(data);
-  if (!win || last == null) return null;
-  const step = medianStep(data.series[0]?.points.filter((p) => p.v != null) ?? []) ?? 60_000;
-  return win.to - last > Math.max(step * 2.5, 90_000) ? { from: Math.max(last, win.from), to: win.to } : null;
+  const step = medianStep(data.series[0]?.points.filter((p) => p.v != null) ?? []);
+  if (!win || last == null || step == null || win.to - last <= holeAfter(step)) return null;
+  const daily = isDaily(step);
+  const since = new Date(last);
+  // Not 24 hours: the day the clocks go back has 25.
+  if (daily) since.setDate(since.getDate() + 1);
+  return { from: Math.max(since.getTime(), win.from), to: win.to, daily };
 }
 
 type Translate = (key: string, params?: Record<string, string | number> | string, fallback?: string) => string;

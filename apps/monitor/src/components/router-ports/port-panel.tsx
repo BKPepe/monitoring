@@ -29,6 +29,7 @@ import { cn } from '@/lib/utils';
 import { Panel } from '@/components/ui/panel';
 import { EmptyState } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
+import { stampText } from '@/lib/public-time';
 import { buildPortPanel, rateLabel, type PortGroup, type PortPanel, type PortState } from '@/lib/router-ports/model';
 import { Led } from './glyphs';
 import { PortSocketButton, ageLabel, slowerNote, stateLabel } from './port-socket';
@@ -71,7 +72,7 @@ function LanEmpty({ panel, t, inline }: { panel: PortPanel; t: T; inline?: boole
       title={t('lan.no_switch', 'Router nehlásí žádné porty.')}
       hint={t(
         'lan.no_switch_why',
-        'Buď nemá řízený přepínač, nebo na něm chybí balíček bridge. Wi-Fi klienti se tu nepočítají.'
+        'Agent je čte jen z přepínače typu DSA s balíčkem bridge, a zatím ne z mostu s VLAN. Wi-Fi klienti se tu nepočítají.'
       )}
     />
   );
@@ -82,7 +83,8 @@ function Divider() {
   return <div className="bg-border-strong mx-1 my-3 w-px shrink-0 self-stretch" aria-hidden="true" />;
 }
 
-function SocketGroup({ group, panel, t }: { group: PortGroup; panel: PortPanel; t: T }) {
+function SocketGroup({ group, panel }: { group: PortGroup; panel: PortPanel }) {
+  const { t, lang } = useLanguage();
   const isLan = group.id === 'lan';
   return (
     <div
@@ -102,7 +104,7 @@ function SocketGroup({ group, panel, t }: { group: PortGroup; panel: PortPanel; 
           <div className="border-border-strong h-1.5 rounded-b-md border-x border-b" />
           <p className="text-muted-foreground mt-1 flex items-center justify-center gap-1 font-mono text-3xs">
             <Cable className="size-3" />
-            {[panel.conduit.devs, rateLabel(panel.conduit.rateMbit)].filter(Boolean).join(' · ')}
+            {[panel.conduit.devs, rateLabel(panel.conduit.rateMbit, lang)].filter(Boolean).join(' · ')}
             <span aria-hidden="true">→</span> CPU
           </p>
         </div>
@@ -132,7 +134,7 @@ function UsbGroup({ usb, stale, t }: { usb: NonNullable<PortPanel['usb']>; stale
         {usb.disks.map((name) => (
           <li key={name} className={chip}>
             <HardDrive aria-hidden="true" className="text-muted-foreground size-3" />
-            {t('public.disk', 'Disk')} <span className="font-mono">{name}</span>
+            {t('common.disk', 'Disk')} <span className="font-mono">{name}</span>
           </li>
         ))}
       </ul>
@@ -184,7 +186,9 @@ export function RouterPortPanel({
   const internet = panel.groups.find((g) => g.id === 'internet');
   const hasWan = internet?.sockets.some((s) => s.role === 'wan') ?? false;
   const hasActivityLed = panel.groups.some((g) => g.sockets.some((s) => s.activity !== null));
-  const notes = (lan?.sockets ?? []).map((s) => ({ id: s.id, text: slowerNote(s, t) })).filter((n) => n.text !== null);
+  const notes = (lan?.sockets ?? [])
+    .map((s) => ({ id: s.id, text: slowerNote(s, t, lang) }))
+    .filter((n) => n.text !== null);
   const legend = panel.legend.filter((s) => LAN_STATES.has(s));
 
   const { inUse, known, unknown } = panel.summary;
@@ -196,13 +200,8 @@ export function RouterPortPanel({
       : null,
   ].filter((s): s is string => s !== null);
 
-  const stamp =
-    reportedAt === null
-      ? null
-      : new Date(reportedAt * 1000).toLocaleTimeString(lang === 'en' ? 'en-GB' : 'cs-CZ', {
-          hour: '2-digit',
-          minute: '2-digit',
-        });
+  // With its day when that is not today: three days of silence read "z 08:39".
+  const stamp = reportedAt === null ? null : stampText(new Date(reportedAt * 1000), now * 1000, lang);
 
   return (
     <Panel
@@ -244,10 +243,10 @@ export function RouterPortPanel({
             )}
           >
             <div className="flex w-max items-start gap-1 px-2 py-3 sm:gap-2 sm:px-4 sm:py-4">
-              {internet && <SocketGroup group={internet} panel={panel} t={t} />}
+              {internet && <SocketGroup group={internet} panel={panel} />}
               {internet && <Divider />}
               {lan ? (
-                <SocketGroup group={lan} panel={panel} t={t} />
+                <SocketGroup group={lan} panel={panel} />
               ) : (
                 <div className="flex max-w-60 min-w-0 flex-col gap-1.5 self-center px-2 whitespace-normal">
                   <LanEmpty panel={panel} t={t} inline />
@@ -288,17 +287,17 @@ export function RouterPortPanel({
             </ul>
           )}
 
-          {(panel.conduit || notes.length > 0) && (
+          {(panel.conduit?.shared || notes.length > 0) && (
             <div className="text-muted-foreground space-y-1 text-2xs leading-relaxed">
-              {panel.conduit && (
+              {panel.conduit?.shared && (
                 <p className="flex items-start gap-1.5">
                   <Cable aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
                   <span>
                     {panel.conduit.rateMbit !== null
                       ? t(
                           'lan.conduit_rate',
-                          { dev: panel.conduit.devs, rate: rateLabel(panel.conduit.rateMbit) ?? '' },
-                          `Všechny porty vedou do procesoru routeru jedním spojem (${panel.conduit.devs}, ${rateLabel(panel.conduit.rateMbit)}) a kabelová zařízení si ho dělí – dohromady tudy víc neprojde.`
+                          { dev: panel.conduit.devs, rate: rateLabel(panel.conduit.rateMbit, lang) ?? '' },
+                          `Všechny porty vedou do procesoru routeru jedním spojem (${panel.conduit.devs}, ${rateLabel(panel.conduit.rateMbit, lang)}) a kabelová zařízení si ho dělí – dohromady tudy víc neprojde.`
                         )
                       : t(
                           'lan.conduit_plain',
@@ -309,7 +308,7 @@ export function RouterPortPanel({
                 </p>
               )}
               {notes.map((n) => (
-                <p key={n.id} className="pl-5">
+                <p key={n.id} className={panel.conduit?.shared ? 'pl-5' : undefined}>
                   {n.text}
                 </p>
               ))}

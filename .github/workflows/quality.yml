@@ -62,9 +62,13 @@ jobs:
 
       # The files served at the bloodkings.eu root (root/): the .htaccess merge
       # that must never touch the game portal's own lines, robots.txt rules,
-      # sitemap and security.txt generation, and the static error pages.
-      - name: Testy kořenových souborů bloodkings.eu (node --test)
-        run: node --test root/*.test.mjs
+      # sitemap and security.txt generation, and the static error pages. With
+      # them the checks in scripts/ that run below, over small trees. Without a
+      # file node --test passes, so failglob makes a moved folder an error.
+      - name: Testy kořenových souborů bloodkings.eu a kontrol (node --test)
+        run: |
+          shopt -s failglob
+          node --test root/*.test.mjs scripts/*.test.mjs
 
       - name: Build všech workspace aplikací
         run: npm run build
@@ -92,6 +96,10 @@ jobs:
 
       - name: Rozpočet velikosti buildu
         run: npm run check:bundle
+
+      # The release runs the same check over its package, long after the push.
+      - name: Naše doména v sestavené aplikaci
+        run: npm run check:domain
 
   php:
     name: PHP (testy, lint, mrtvý kód)

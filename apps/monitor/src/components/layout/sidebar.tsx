@@ -53,16 +53,24 @@ export function Sidebar({
   const [customLinks, setCustomLinks] = React.useState<{ name: string; url: string }[]>([]);
   React.useEffect(() => {
     let active = true;
-    fetch('/status/api.php?action=ui_config')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!active) return;
-        if (Array.isArray(data?.customNavLinks)) setCustomLinks(data.customNavLinks);
-        applyAccent(data?.accentColor);
-      })
-      .catch(() => {});
+    let again: ReturnType<typeof setTimeout>;
+    const ask = () =>
+      fetch('/status/api.php?action=ui_config')
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((data) => {
+          if (!active) return;
+          if (Array.isArray(data?.customNavLinks)) setCustomLinks(data.customNavLinks);
+          applyAccent(data?.accentColor);
+        })
+        // A refusal says nothing about the colour and the links: they stay,
+        // and it asks again in a minute.
+        .catch(() => {
+          if (active) again = setTimeout(ask, 60_000);
+        });
+    void ask();
     return () => {
       active = false;
+      clearTimeout(again);
     };
   }, []);
 
@@ -81,7 +89,7 @@ export function Sidebar({
       return {
         count: attention,
         tone: findings && findings.critical > 0 ? ('down' as const) : ('warning' as const),
-        label: t('nav.findings_badge', { count: attention }, `Upozornění k řešení: ${attention}`),
+        label: t('header.bell_count', { count: attention }, `Upozornění k řešení: ${attention}`),
       };
     }
     return null;

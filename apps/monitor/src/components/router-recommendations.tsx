@@ -16,6 +16,7 @@ import { appApi } from '@/api/app-api';
 import type { RecommendationArea, RouterRecommendation, RouterRecommendationsResponse } from '@/api/types';
 import { useLanguage } from '@/context/language-context';
 import { groupRecommendations, severityTone } from '@/lib/router-recs';
+import { useCopy } from '@/lib/use-copy';
 import { cn } from '@/lib/utils';
 
 /**
@@ -89,17 +90,7 @@ const ROW_TONE: Record<ReturnType<typeof severityTone>, string> = {
 
 export function CommandBlock({ command }: { command: string }) {
   const { t } = useLanguage();
-  const [copied, setCopied] = React.useState(false);
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(command);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-    }
-  };
+  const { copy, copied, copyLabel } = useCopy();
 
   return (
     <div className="mt-1.5 flex items-start gap-2">
@@ -108,11 +99,11 @@ export function CommandBlock({ command }: { command: string }) {
       </pre>
       <button
         type="button"
-        onClick={() => void copy()}
+        onClick={() => void copy(command)}
         className="border-primary/30 bg-primary/10 text-link hover:bg-primary/20 inline-flex shrink-0 items-center gap-1 rounded border px-2 py-0.5 text-2xs font-semibold"
       >
-        {copied ? <Check className="size-3" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
-        {copied ? t('rec.copied', 'Zkopírováno') : t('rec.copy', 'Kopírovat')}
+        {copied() ? <Check className="size-3" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
+        {copyLabel(t('common.copy', 'Kopírovat'))}
       </button>
     </div>
   );
@@ -122,9 +113,9 @@ type TranslateFn = ReturnType<typeof useLanguage>['t'];
 
 /** Spelled out key by key: a composed key could not be checked by the dictionary test. */
 function severityLabel(severity: RouterRecommendation['severity'], t: TranslateFn): string {
-  if (severity === 'critical') return t('rec.severity_critical', 'Kritické');
+  if (severity === 'critical') return t('common.critical', 'Kritické');
   if (severity === 'info') return t('rec.severity_info', 'Pro informaci');
-  return t('rec.severity_warning', 'Varování');
+  return t('common.warning', 'Varování');
 }
 
 function RecommendationRow({
@@ -209,7 +200,7 @@ export function MutedRow({
       </div>
       {item.active === false && (
         <p className="text-muted-foreground">
-          {t('rec.muted_inactive', 'Toto doporučení teď neplatí; ztlumení zůstává uložené.')}
+          {t('rec.muted_inactive', 'Toto doporučení teď neplatí, ztlumení zůstává uložené.')}
         </p>
       )}
       {item.measured && (
@@ -263,7 +254,7 @@ export function MuteDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+      <DialogContent holdsInput>
         <DialogHeader>
           <DialogTitle>{t('rec.mute_title', 'Ztlumit doporučení pro tento router')}</DialogTitle>
           <DialogDescription>
@@ -406,7 +397,7 @@ export function RouterRecommendations({
         </div>
       </div>
 
-      {state.status === 'loading' && <LoadingState label={t('net.link_loading', 'Načítám…')} />}
+      {state.status === 'loading' && <LoadingState label={t('common.loading', 'Načítám…')} />}
       {state.status === 'error' && error}
 
       {data && !data.applicable && (
@@ -431,7 +422,10 @@ export function RouterRecommendations({
             </p>
           )}
 
-          {urgent.length === 0 && info.length === 0 && <EmptyState title={t('rec.none', 'Teď není co doporučit.')} />}
+          {/* A muted one is still a recommendation, it stands folded below. */}
+          {urgent.length + info.length + muted.length === 0 && (
+            <EmptyState title={t('rec.none', 'Teď není co doporučit.')} />
+          )}
 
           {urgent.length > 0 && (
             <ul className="space-y-2">

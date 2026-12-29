@@ -127,43 +127,43 @@ describe('agentRunText (G42)', () => {
 });
 
 describe('agentSkippedText (G42)', () => {
+  const lost = (day: Record<string, unknown>) => ({ runs_lost: { day } });
+
   it('names both reasons', () => {
-    expect(agentSkippedText({ runs_skipped_lock: 2, runs_skipped_post: 1 }, t)).toBe(
+    expect(agentSkippedText(lost({ lock: 2, post: 1 }), t)).toBe(
       '2× předchozí běh ještě běžel · 1× se nepodařilo odeslat'
     );
   });
 
   it('prints a measured zero instead of hiding the row', () => {
-    expect(agentSkippedText({ runs_skipped_lock: 0, runs_skipped_post: 0 }, t)).toBe(
+    expect(agentSkippedText(lost({ lock: 0, post: 0 }), t)).toBe(
       '0× předchozí běh ještě běžel · 0× se nepodařilo odeslat'
     );
   });
 
   it('has nothing to say when neither counter was reported', () => {
     expect(agentSkippedText({}, t)).toBeNull();
-    expect(agentSkippedText({ runs_skipped_lock: null, runs_skipped_post: null }, t)).toBeNull();
-    expect(
-      agentSkippedText({ runs_skipped_lock: null, runs_skipped_post: null, runs_skipped_killed: null }, t)
-    ).toBeNull();
+    expect(agentSkippedText(lost({ lock: null, post: null }), t)).toBeNull();
+    expect(agentSkippedText(lost({ lock: null, post: null, killed: null }), t)).toBeNull();
   });
 
   // Agent 0.1.9: a run that held the lock for 300 s is killed.
   it('přidá ukončené běhy jako třetí důvod', () => {
-    expect(agentSkippedText({ runs_skipped_lock: 2, runs_skipped_post: 1, runs_skipped_killed: 1 }, t)).toBe(
+    expect(agentSkippedText(lost({ lock: 2, post: 1, killed: 1 }), t)).toBe(
       '2× předchozí běh ještě běžel · 1× se nepodařilo odeslat · 1× běh visel 5 min a byl ukončen'
     );
-    expect(agentSkippedText({ runs_skipped_killed: 3 }, t)).toBe('3× běh visel 5 min a byl ukončen');
+    expect(agentSkippedText(lost({ killed: 3 }), t)).toBe('3× běh visel 5 min a byl ukončen');
   });
 
   it('naměřenou nulu ukončených běhů vypíše jako 0', () => {
-    expect(agentSkippedText({ runs_skipped_lock: 0, runs_skipped_post: 0, runs_skipped_killed: 0 }, t)).toBe(
+    expect(agentSkippedText(lost({ lock: 0, post: 0, killed: 0 }), t)).toBe(
       '0× předchozí běh ještě běžel · 0× se nepodařilo odeslat · 0× běh visel 5 min a byl ukončen'
     );
   });
 
   it('agent do 0.1.8 ukončené běhy nehlásí: žádná třetí část, ne nula', () => {
-    expect(agentSkippedText({ runs_skipped_lock: 0, runs_skipped_post: 0 }, t)).not.toContain('visel');
-    expect(agentSkippedText({ runs_skipped_lock: 0, runs_skipped_post: 0, runs_skipped_killed: null }, t)).toBe(
+    expect(agentSkippedText(lost({ lock: 0, post: 0 }), t)).not.toContain('visel');
+    expect(agentSkippedText(lost({ lock: 0, post: 0, killed: null }), t)).toBe(
       '0× předchozí běh ještě běžel · 0× se nepodařilo odeslat'
     );
   });

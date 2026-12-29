@@ -6,7 +6,6 @@ import { usePublicStatus } from '@/api/use-asset-charts';
 import {
   PUBLIC_ROW,
   PublicMonitorCard,
-  publicStatusKey,
   type PublicMonitor,
   type UptimeWindows,
 } from '@/components/public/monitor-card';
@@ -42,9 +41,16 @@ import { pluralForm } from '@/lib/plural';
 import { runningAnnouncements, type Announcement } from '@/lib/announcements';
 import { publicDocTitle, syncPublicCanonical } from '@/lib/public-head';
 import { parsePublicHealth, type PublicHealth } from '@/lib/public-health';
-import { outageDurationText, outageEpisode, outageResolutions, type MonitorOutageFacts } from '@/lib/public-events';
+import {
+  byOutage,
+  outageDurationText,
+  outageEpisode,
+  outageResolutions,
+  type MonitorOutageFacts,
+} from '@/lib/public-events';
 import { agoText, serverStamp, stampText, windowText } from '@/lib/public-time';
-import { statusLabel, type StatusKey } from '@/lib/status';
+import { ownCategory } from '@/lib/monitor-type';
+import { monitorStatusKey, statusLabel, type StatusKey } from '@/lib/status';
 import { applyAccent } from '@/lib/accent-color';
 import '@/components/public/public.css';
 
@@ -80,9 +86,6 @@ type HistoryRange = (typeof HISTORY_RANGES)[number];
  * (addresses, SSIDs, hostnames) from anonymous responses, so what arrives here
  * is already safe to show.
  */
-/** States the verdict has a word for; anything else (unknown, pending) is not "online". */
-const NAMED_STATES = new Set(['up', 'down', 'warning', 'maintenance']);
-
 /** The order of what is wrong right now; anything else has no line under the verdict. */
 const NOW_RANK: Partial<Record<StatusKey, number>> = { down: 0, warning: 1, unknown_stale: 2, maintenance: 3 };
 /** After this many lines the services nobody wrote about are left to the list below. */
@@ -260,7 +263,9 @@ export function PublicStatusPage() {
     /** The operator filled in the privacy page, so it can be linked. */
     privacy: boolean;
   } | null>(null);
-  const [windowsById, setWindowsById] = React.useState<Record<number, UptimeWindows>>({});
+  // null = the percentages have not come yet. A later failure keeps the last ones.
+  const [windowsById, setWindowsById] = React.useState<Record<number, UptimeWindows> | null>(null);
+  const [windowsFailed, setWindowsFailed] = React.useState(false);
   /** First day of the 90-day window, for the "data od" line of a younger monitor (W1-B2). */
   const [windowStart90, setWindowStart90] = React.useState<string | null>(null);
   const [events, setEvents] = React.useState<PublicEvent[] | null>(null);
@@ -306,11 +311,15 @@ export function PublicStatusPage() {
     fetch('/status/api.php?action=uptime_windows&scope=public')
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d) => {
-        if (!active || d.windows == null || typeof d.windows !== 'object') return;
+        if (!active) return;
+        if (d.windows == null || typeof d.windows !== 'object') throw new Error('no windows');
         setWindowsById(d.windows);
         setWindowStart90(typeof d.windowStart?.d90 === 'string' ? d.windowStart.d90 : null);
+        setWindowsFailed(false);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setWindowsFailed(true);
+      });
     // Branding from the admin settings - the same title and logo the legacy
     // page shows. An empty customLogoUrl means no logo, not a broken image.
     fetch('/status/api.php?action=ui_config')
@@ -344,18 +353,6 @@ export function PublicStatusPage() {
       .catch(() => {
         if (active) setRegionsFailed(true);
       });
-    // Recent events - the "what happened lately" strip the legacy page had.
-    fetch('/status/api.php?action=events&limit=200&scope=public')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((d) => {
-        if (!active) return;
-        if (!Array.isArray(d.events)) throw new Error('no events');
-        setEvents(d.events);
-        setEventsFailed(false);
-      })
-      .catch(() => {
-        if (active) setEventsFailed(true);
-      });
     // Incidents arrive as JSON and paginate client-side. The legacy page
     // shipped all 200 rows as styled HTML - a third of its 1.1 MB.
     fetch('/status/api.php?action=incidents&scope=public')
@@ -377,6 +374,27 @@ export function PublicStatusPage() {
       active = false;
     };
   }, [refreshTick]);
+
+  // Recent events - the "what happened lately" strip the legacy page had. In
+  // the page's language, like the day strips below: the server words the
+  // reasons. starts=1 gives a long outage its first failed check.
+  React.useEffect(() => {
+    let active = true;
+    fetch(`/status/api.php?action=events&limit=200&starts=1&scope=public&lang=${lang}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((d) => {
+        if (!active) return;
+        if (!Array.isArray(d.events)) throw new Error('no events');
+        setEvents(d.events);
+        setEventsFailed(false);
+      })
+      .catch(() => {
+        if (active) setEventsFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [refreshTick, lang]);
 
   // The day strips - one request for every monitor at once, keyed by id.
   // Its own effect because it follows the language too: the server words
@@ -443,7 +461,7 @@ export function PublicStatusPage() {
     const groups = new Map<string, PublicMonitor[]>();
     for (const m of monitors ?? []) {
       if (allowed && !allowed.has(m.id)) continue;
-      const key = m.category?.trim() || t('public.uncategorised', 'Ostatní');
+      const key = ownCategory(m.category) || t('common.other', 'Ostatní');
       groups.set(key, [...(groups.get(key) ?? []), m]);
     }
     return [...groups.entries()];
@@ -541,7 +559,7 @@ export function PublicStatusPage() {
       id: i,
       title: e.monitorName,
       detail:
-        (e.errorMsg || (e.isDown ? t('public.event_down', 'Výpadek') : t('public.event_warn', 'Zhoršení'))) +
+        (e.errorMsg || (e.isDown ? t('common.outage', 'Výpadek') : t('public.event_warn', 'Zhoršení'))) +
         outageDurationText(e, t),
       at: e.time,
       atIso: e.timeIso ?? null,
@@ -560,7 +578,7 @@ export function PublicStatusPage() {
   }, [allFailureEvents, monitors, t]);
   // Paged by what the visitor sees: a run of twenty failed checks is one row
   // (C-10), so "show more" never adds ten checks that fold into nothing.
-  const eventItems = React.useMemo(() => collapseRuns(timelineEvents), [timelineEvents]);
+  const eventItems = React.useMemo(() => collapseRuns(byOutage(timelineEvents)), [timelineEvents]);
   const publicTimeline = React.useMemo(
     () => eventItems.slice(0, eventsShown).flatMap((item) => (item.kind === 'run' ? item.events : [item.event])),
     [eventItems, eventsShown]
@@ -580,11 +598,13 @@ export function PublicStatusPage() {
   // online" next to a service that is down for maintenance would be false -
   // the visitor gets an amber verdict naming the maintenance instead.
   const inMaintenance = (visibleMonitors ?? []).filter((m) => m.status === 'maintenance').length;
-  // Degraded, an agent gone silent, or a state the page has no word for (never
-  // reported yet): not an outage, but not "all online" either.
-  const partial = (visibleMonitors ?? []).filter(
-    (m) => m.status === 'warning' || m.agentSilent === true || !NAMED_STATES.has(m.status)
-  ).length;
+  // The rule of bk_overall_verdict() on the server. Degraded, or in a state
+  // nobody knows any more: not an outage, but not "all online" either. What
+  // waits for its first data, or a job for its signal, is new and not broken.
+  // An agent silent beside a service that answers says nothing about it.
+  const states = (visibleMonitors ?? []).map(monitorStatusKey);
+  const waiting = states.filter((key) => key === 'unknown_new').length;
+  const partial = states.filter((key) => !['up', 'down', 'maintenance', 'unknown_new'].includes(key)).length;
   const online = visibleMonitors === null ? null : visibleMonitors.filter((m) => m.status === 'up').length;
   // The latest answer failed: whatever the last known list says, the page
   // cannot vouch for the present. The fleet summary counts only on the
@@ -594,9 +614,14 @@ export function PublicStatusPage() {
   // verdict is 'unknown'): they are the last known ones, not "online". The
   // flag comes with the list, so a ?page= selection follows the same rule; a
   // list without it vouches for nothing. Until the list arrives only the
-  // server's verdict can say so - no answer yet is not "unverified".
+  // server's verdict can say so - no answer yet is not "unverified". Where
+  // everything waits for data, nothing was measured that could be all right.
+  const onlyWaiting = waiting > 0 && waiting === states.length;
   const unverified =
-    status?.status === 'unknown' || collectionFresh === false || (collectionFresh === null && monitors !== null);
+    status?.status === 'unknown' ||
+    collectionFresh === false ||
+    (collectionFresh === null && monitors !== null) ||
+    onlyWaiting;
   // Somebody reported by hand what the checks do not see. "All systems online"
   // right above their words made the page contradict itself. A service that runs
   // again and is only watched ("monitoring") leaves the verdict to the checks.
@@ -747,12 +772,12 @@ export function PublicStatusPage() {
                   : { icon: CircleDashed, tone: 'neutral' };
   // The services that are not all right at this moment, worst first.
   const nowServices: NowRow[] = (visibleMonitors ?? [])
-    .map((m) => ({ m, statusKey: publicStatusKey(m) }))
+    .map((m) => ({ m, statusKey: monitorStatusKey(m) }))
     .filter(({ statusKey }) => NOW_RANK[statusKey] !== undefined)
     .sort((x, y) => (NOW_RANK[x.statusKey] ?? 9) - (NOW_RANK[y.statusKey] ?? 9))
     .map(({ m, statusKey }) => {
       const incident = openIncidents.find((i) => i.monitorId === m.id) ?? null;
-      // A silent agent: the last change is that of the state it reported, not the start of the silence.
+      // A silent agent: the last change is when it was noticed, not the start of the silence.
       const known = statusKey !== 'unknown_stale';
       return {
         key: `m${m.id}`,
@@ -866,10 +891,12 @@ export function PublicStatusPage() {
                           'public.unverified_desc',
                           'Pravidelné kontroly v poslední době neproběhly. Níže je poslední známý stav.'
                         )
-                      : t(
-                          'public.unverified_desc_unknown',
-                          'Aktuální stav teď nelze ověřit. Níže je poslední známý stav.'
-                        )}
+                      : onlyWaiting
+                        ? t('public.unverified_desc_waiting', 'Služby na této stránce zatím čekají na data.')
+                        : t(
+                            'public.unverified_desc_unknown',
+                            'Aktuální stav teď nelze ověřit. Níže je poslední známý stav.'
+                          )}
                 </p>
               )}
               {verdict === 'error' && (
@@ -948,13 +975,20 @@ export function PublicStatusPage() {
           </div>
         </section>
 
-        {showIncidents && incidentsFailed && incidents === null && !listFailed && (
+        {/* Later the last known ones stay, and that has two sides: a new incident is
+            missing and one that is over still stands here. When nothing answers,
+            the headline has said it. */}
+        {showIncidents && incidentsFailed && !(incidents === null ? listFailed : monitorsError) && (
           <ErrorState
             tone="warning"
-            message={t(
-              'public.incidents_failed',
-              'Incidenty se nepodařilo načíst. Ohlášený incident tu teď nemusí být vidět.'
-            )}
+            message={
+              incidents === null
+                ? t(
+                    'public.incidents_failed',
+                    'Incidenty se nepodařilo načíst. Ohlášený incident tu teď nemusí být vidět.'
+                  )
+                : t('public.incidents_stale', 'Incidenty se nepodařilo obnovit, platí poslední známý stav.')
+            }
           />
         )}
 
@@ -991,14 +1025,16 @@ export function PublicStatusPage() {
                   <h2 id="public-services-heading" className="public-display text-2xl font-semibold">
                     {t('public.services', 'Služby')}
                   </h2>
-                  {/* A count of services online is a claim about now: not while the page cannot verify it. */}
+                  {/* A count of services online is a claim about now: not while the page cannot verify it.
+                      What waits for data stands beside it, or "2 of 3" contradicted "all online". */}
                   {online !== null && visibleMonitors !== null && !failed && !unverified && (
                     <span className="text-muted-foreground text-sm">
                       {t(
                         'public.online_of',
-                        { online, total: visibleMonitors.length },
-                        `${online} z ${visibleMonitors.length} online`
+                        { online, total: visibleMonitors.length - waiting },
+                        `${online} z ${visibleMonitors.length - waiting} online`
                       )}
+                      {waiting > 0 && `, ${t('public.waiting', { n: waiting }, `čeká na data: ${waiting}`)}`}
                     </span>
                   )}
                   {opts.showUptime && monitors !== null && (
@@ -1046,7 +1082,7 @@ export function PublicStatusPage() {
                             )}
                           </span>
                           <span aria-hidden="true" className="text-right max-lg:hidden">
-                            {i === 0 && t('public.col_uptime', 'Dostupnost')}
+                            {i === 0 && t('avail.title', 'Dostupnost')}
                           </span>
                         </div>
                         <ul className="divide-y divide-border">
@@ -1055,8 +1091,8 @@ export function PublicStatusPage() {
                               key={m.id}
                               monitor={m}
                               uptime={!opts.showUptime ? [] : stripsPending ? null : (uptime?.[String(m.id)] ?? [])}
-                              uptimePct={windowsById[m.id]?.d30 ?? null}
-                              windows={windowsById[m.id] ?? null}
+                              uptimePct={windowsById?.[m.id]?.d30 ?? null}
+                              windows={windowsById?.[m.id] ?? null}
                               windowStart90={windowStart90}
                               days={uptimeDays ?? days}
                               now={nowTs}
@@ -1080,6 +1116,13 @@ export function PublicStatusPage() {
                     size="inline"
                     tone="warning"
                     message={t('public.history_failed', 'Denní historii dostupnosti se nepodařilo načíst.')}
+                  />
+                )}
+                {monitors !== null && windowsFailed && windowsById === null && opts.detailLevel !== 'status' && (
+                  <ErrorState
+                    size="inline"
+                    tone="warning"
+                    message={t('public.windows_failed', 'Dostupnost v procentech se nepodařilo načíst.')}
                   />
                 )}
                 {monitors !== null && rangeMissing && (
@@ -1141,7 +1184,7 @@ export function PublicStatusPage() {
           )}
           {opts.showEvents && publicTimeline.length > 0 && (
             <Fold title={t('public.recent_events', 'Poslední události')} note={eventItems.length}>
-              <CollapsedTimeline events={publicTimeline} visitor />
+              <CollapsedTimeline events={publicTimeline} visitorNow={nowTs} />
               {eventItems.length > eventsShown && (
                 <button
                   type="button"
@@ -1190,7 +1233,7 @@ export function PublicStatusPage() {
               )}
               {regions !== null && regions.length > 0 && (
                 <Fold title={t('public.regions', 'Místa měření')} note={regions.length}>
-                  <ProbeLocations regions={regions} />
+                  <ProbeLocations regions={regions} now={nowTs} />
                 </Fold>
               )}
             </>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { convertRate, formatRate, suggestRateUnit } from './rate-units';
+import { convertRate, suggestRateUnit } from './rate-units';
 
 describe('rate units', () => {
   it('converts KB/s to bit units the way links are quoted', () => {
@@ -21,7 +21,6 @@ describe('rate units', () => {
     expect(convertRate(null, 'Mbit/s')).toBeNull();
     expect(convertRate(undefined, 'Mbit/s')).toBeNull();
     expect(convertRate(Number.NaN, 'Mbit/s')).toBeNull();
-    expect(formatRate(null, 'Mbit/s')).toBe('—');
   });
 
   it('suggests the unit that reads best', () => {

@@ -40,7 +40,7 @@ export function updateStatusLabel(status: string, t: ReturnType<typeof useLangua
     case 'monitoring':
       return t('public.upd_monitoring', 'Sledujeme');
     case 'resolved':
-      return t('public.upd_resolved', 'Vyřešeno');
+      return t('incidents.resolved_label', 'Vyřešeno');
     default:
       return status;
   }

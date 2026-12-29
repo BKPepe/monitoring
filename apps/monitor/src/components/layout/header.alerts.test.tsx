@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { Header } from './header';
@@ -119,6 +119,34 @@ describe('Zvonek: selhání není „vše OK“ (W1-A)', () => {
     expect(await screen.findAllByText('Výpadek: Web')).toHaveLength(1);
   });
 
+  it('výpadek delší než dvacet kontrol začíná svou první kontrolou a přečtený zůstane přečtený', async () => {
+    const failed = (id: number, time: string) => ({
+      id,
+      monitorId: 7,
+      monitorName: 'Web',
+      target: 'web.example.test',
+      time,
+      isDown: true,
+      outageEnd: null,
+    });
+    // Read at check 125, and twenty more failed since. The server adds the
+    // first one only for the one who asks for it.
+    const newest = Array.from({ length: 20 }, (_, i) => failed(145 - i, '05.11.2026 08:45:00'));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (!url.includes('action=events')) return Promise.resolve(json({ readUpToId: 125 }));
+        const first = url.includes('starts=1') ? [failed(100, '05.11.2026 08:00:00')] : [];
+        return Promise.resolve(json({ events: [...newest, ...first] }));
+      })
+    );
+    openBell();
+    expect(await screen.findByText('Výpadek: Web')).toBeTruthy();
+    expect(screen.getByText('05.11.2026 08:00:00')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Označit vše jako přečtené/ })).toBeNull());
+  });
+
   it('neuložené „přečteno“: upozornění zůstane nepřečtené a panel řekne proč', async () => {
     const rows = [
       {
@@ -144,6 +172,94 @@ describe('Zvonek: selhání není „vše OK“ (W1-A)', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Označit vše jako přečtené/ }));
     expect((await screen.findByRole('alert')).textContent).toContain('nepodařilo uložit');
     expect(screen.getByRole('button', { name: /Označit vše jako přečtené/ })).toBeTruthy();
+  });
+
+  describe('co už bylo přečtené', () => {
+    const outage = {
+      id: 100,
+      monitorId: 7,
+      monitorName: 'Web',
+      errorMsg: 'HTTP status kód: 502',
+      time: '05.11.2026 08:00:00',
+      isDown: true,
+      outageEnd: '05.11.2026 08:10:00',
+    };
+    const UNKNOWN = 'Počet upozornění se nepodařilo zjistit';
+    const READ_UNKNOWN = 'Nepodařilo se zjistit, které výpadky už jsou přečtené.';
+    const markAll = () => screen.queryByRole('button', { name: /Označit vše jako přečtené/ });
+    let events: () => Response;
+    let read: () => Response;
+    beforeEach(() => {
+      events = () => json({ events: [outage] });
+      read = () => json({ readUpToId: 100 });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) =>
+          Promise.resolve(String(input).includes('action=events') ? events() : read())
+        )
+      );
+    });
+    const bell = () => screen.getByRole('button', { name: 'Upozornění' });
+    const toggle = () => fireEvent.click(bell());
+
+    it('když se to nenačte, není nic nepřečtené ani v pořádku a zvonek to řekne', async () => {
+      read = () => json({ error: 'alerts_read_state_unavailable' }, 500);
+      openBell();
+      expect(await screen.findByText('Výpadek: Web')).toBeTruthy();
+      expect(await screen.findByText(UNKNOWN, { selector: '.sr-only' })).toBeTruthy();
+      expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual([READ_UNKNOWN]);
+      expect(markAll()).toBeNull();
+      expect(screen.queryByText('Vše OK')).toBeNull();
+      // The next opening asks again.
+      read = () => json({ readUpToId: 0 });
+      toggle();
+      toggle();
+      await waitFor(() => expect(markAll()).toBeTruthy());
+      expect(screen.queryByText(UNKNOWN)).toBeNull();
+      expect(screen.queryByText(READ_UNKNOWN)).toBeNull();
+    });
+
+    it('dokud to není známé, zvonek nesvítí', async () => {
+      let answer: (r: Response) => void = () => {};
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) =>
+          String(input).includes('action=events')
+            ? Promise.resolve(events())
+            : new Promise<Response>((resolve) => (answer = resolve))
+        )
+      );
+      openBell();
+      expect(await screen.findByText('Výpadek: Web')).toBeTruthy();
+      expect(bell().textContent).toBe('');
+      expect(screen.queryByText('Vše OK')).toBeNull();
+      answer(json({ readUpToId: 0 }));
+      await waitFor(() => expect(bell().textContent).toBe('1'));
+    });
+
+    it('starší odpověď nevrátí zpátky, co člověk právě přečetl', async () => {
+      read = () => json({ readUpToId: 0 });
+      openBell();
+      fireEvent.click(await screen.findByRole('button', { name: /Označit vše jako přečtené/ }));
+      expect(markAll()).toBeNull();
+      toggle();
+      toggle();
+      await screen.findByText('Výpadek: Web');
+      await waitFor(() => expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThanOrEqual(7));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(markAll()).toBeNull();
+    });
+
+    it('další načtení výpadků neprošlo: starý seznam zůstane a panel to řekne', async () => {
+      openBell();
+      expect(await screen.findByText('Výpadek: Web')).toBeTruthy();
+      expect(screen.queryByText(FAILED)).toBeNull();
+      events = () => json({ error: 'events_unavailable' }, 500);
+      toggle();
+      toggle();
+      expect(await screen.findByText(FAILED)).toBeTruthy();
+      expect(screen.getByText('Výpadek: Web')).toBeTruthy();
+    });
   });
 
   it('počet incidentů se nenačetl: ani prázdné události nejsou „vše OK“', async () => {

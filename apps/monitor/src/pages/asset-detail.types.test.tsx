@@ -145,6 +145,18 @@ describe('asset detail per monitor type', () => {
     expect(label.closest('[data-slot="stat-block"]')?.textContent).toContain(expected);
   });
 
+  it('names the address with its port, and the category only when somebody chose one', async () => {
+    const ssh = { ...base, name: 'SSH', type: 'port', target: 'example.test', port: 22 };
+    for (const category of [null, 'Ostatní', 'Doma']) {
+      stubFetch([{ ...ssh, category }]);
+      renderDetail();
+      const own = category === 'Doma' ? 'Doma' : 'Ostatní';
+      expect(await screen.findByText(`example.test:22 · ${own}`)).toBeTruthy();
+      expect(screen.getAllByText(own)).toHaveLength(1);
+      cleanup();
+    }
+  });
+
   it('leaves out the tiles an agent_service can never fill', async () => {
     stubFetch([service, parent]);
     renderDetail();
@@ -227,9 +239,183 @@ describe('asset detail per monitor type', () => {
     const details = { ssl_days_remaining: days, cert_state: state, cert_host: 'www.shop.example.test' };
     stubFetch([{ ...web, details }]);
     renderDetail();
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: /Služby/ }));
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Web a certifikát' }));
     const line = await screen.findByText(words);
     expect(line.className).toContain(colour);
+  });
+
+  const disks = { filesystems: [{ mount: '/', device: '/dev/sda1', fstype: 'ext4', used_pct: 50 }] };
+  it.each([
+    ['web', {}, 'Web a certifikát'],
+    ['port', {}, null],
+    ['dns', {}, null],
+    ['agent_service', {}, null],
+    ['teamspeak', {}, 'TeamSpeak server'],
+    ['minecraft', {}, 'Minecraft server'],
+    ['discord', {}, 'Discord server'],
+    ['heartbeat', {}, 'Heartbeat'],
+    // Nothing has come from its agent, or nothing about its disks.
+    ['vps', {}, null],
+    ['vps', { top_cpu_processes: [], smart: 'N/A (Nebyly detekovány fyzické disky)' }, null],
+    ['vps', disks, 'Úložiště'],
+    ['vps', { smart: 'OK' }, 'Úložiště'],
+    ['openwrt', { storage_disks: null }, 'Úložiště'],
+    // An agent on the machine behind it. A game server keeps the name of its card.
+    ['port', disks, 'Úložiště'],
+    ['teamspeak', disks, 'TeamSpeak server'],
+  ])('a %s with %j has the third tab „%s“', async (type, details, expected) => {
+    stubFetch([{ ...base, name: 'Něco', type, target: 'x.example.test', details }]);
+    renderDetail();
+    const names = (await screen.findAllByRole('tab')).map((tab) => (tab.textContent ?? '').replace(/\d+$/, ''));
+    expect(names.filter((name) => !['Přehled', 'Procesy', 'Síť', 'Události'].includes(name))).toEqual(
+      expected === null ? [] : [expected]
+    );
+    expect(names.includes('Procesy')).toBe(type === 'vps' || type === 'openwrt');
+  });
+
+  it.each([
+    [{}, false],
+    [{ cpanel_stats: { cpu: { formatted: '3 %' } } }, true],
+    // Set up and failing: the tab is where it says so.
+    [{ cpanel_stats_error: { error: 'HTTP 403' } }, true],
+  ])('a website with %j from its hosting has the tab of processes: %s', async (details, expected) => {
+    stubFetch([{ ...web, details }]);
+    renderDetail();
+    expect(await screen.findByRole('tab', { name: 'Web a certifikát' })).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: 'Procesy' }) !== null).toBe(expected);
+  });
+
+  it('what the hosting uses has Czech names and a decimal comma', async () => {
+    const figures = {
+      disk: { used: 1.45 * 1024 ** 3, limit: 50 * 1024 ** 3, formatted: '1.45 GB / 50 GB' },
+      bandwidth: { used: 12.5 * 1024 ** 3, limit: -1, formatted: '12.5 GB / Bez limitu' },
+      processes: { used: 3, limit: 100, formatted: '3 / 100' },
+      database: null,
+      postgresql: null,
+    };
+    stubFetch([{ ...web, details: { cpanel_stats: figures } }]);
+    renderDetail();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Procesy' }));
+    const shown = (await screen.findByText('1,45 GB / 50 GB')).parentElement!.parentElement!;
+    expect(Array.from(shown.children, (card) => Array.from(card.children, (el) => el.textContent))).toEqual([
+      ['Disk', '1,45 GB / 50 GB'],
+      ['Přenos', '12,5 GB / bez limitu'],
+      ['Procesy', '3 / 100'],
+      ['MySQL', '—'],
+      ['PostgreSQL', '—'],
+    ]);
+  });
+
+  it.each([
+    [undefined, 'down'],
+    [98, 'warning'],
+  ])('colours a disk full to 92 %% by the limit of its monitor (%s): %s', async (hdd, colour) => {
+    const fill = (name: string) => /bg-(warning|down)/.exec(screen.getByRole('meter', { name }).innerHTML)?.[1] ?? null;
+    const full = { mount: '/srv', device: '/dev/sda1', fstype: 'ext4', used_pct: 92 };
+    const details = {
+      filesystems: [full, { ...full, mount: '/mnt/nas', device: 'nas:/data', fstype: 'nfs' }],
+      storage_disks: [{ name: 'sda', partitions: [{ ...full, name: 'sda1' }] }],
+    };
+    stubFetch([{ ...parent, id: 9, effectiveThresholds: { hdd }, details }]);
+    renderDetail();
+    // In the overview, then the disk and what is mounted from elsewhere on its own tab.
+    await screen.findByRole('meter', { name: 'Zaplnění' });
+    expect(fill('Zaplnění')).toBe(colour);
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Úložiště' }));
+    await screen.findByText('/mnt/nas');
+    expect([fill('/srv'), fill('/mnt/nas')]).toEqual([colour, colour]);
+  });
+
+  it('asks for the speed of the line only where a router`s agent measures it', async () => {
+    const open = async (details: object) => {
+      stubFetch([{ ...parent, id: 9, details: { ...details, ...disks } }]);
+      renderDetail();
+      fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Úložiště' }));
+      await screen.findByText('/dev/sda1 · ext4');
+      const asked = vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('action=speedtest_history'));
+      cleanup();
+      return asked;
+    };
+    expect(await open({})).toBe(false);
+    expect(await open({ agent_type: 'openwrt' })).toBe(true);
+  });
+
+  it('a website over plain http has no certificate, and one nobody has asked yet does not know', async () => {
+    const open = async (details: object) => {
+      stubFetch([{ ...web, details }]);
+      renderDetail();
+      fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Web a certifikát' }));
+    };
+    await open({ scheme: 'HTTP', ssl_days_remaining: null });
+    expect(await screen.findByText('Web odpovídá po nešifrovaném HTTP, certifikát proto nemá.')).toBeTruthy();
+    cleanup();
+    await open({});
+    expect(await screen.findByText('Certifikát zatím nebyl načten')).toBeTruthy();
+    expect(screen.queryByText('Web odpovídá po nešifrovaném HTTP, certifikát proto nemá.')).toBeNull();
+  });
+
+  it('shows the disk verdict a server sends in one line', async () => {
+    const open = async (details: object) => {
+      stubFetch([{ ...parent, id: 9, details: { ...details, ...disks } }]);
+      renderDetail();
+      fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Úložiště' }));
+      return screen.findByText('/dev/sda1 · ext4');
+    };
+    await open({ smart: 'WARNING (Disk /dev/sdb selhal v SMART)' });
+    expect(screen.getByText('WARNING (Disk /dev/sdb selhal v SMART)').className).toContain('text-down');
+    expect(screen.queryByText(/smartmontools/)).toBeNull();
+    cleanup();
+    await open({ smart: 'N/A (smartctl chybí)' });
+    expect(screen.getByText(/smartmontools/)).toBeTruthy();
+    cleanup();
+    // A router lists its disks one by one.
+    await open({ smart: 'OK', storage_disks: [] });
+    expect(screen.queryByText('Zdraví disků (SMART)')).toBeNull();
+  });
+
+  it.each(['discord', 'minecraft'])('a %s nobody has checked yet has no last known state', async (type) => {
+    const open = async (lastCheck: string | null, details: object | null = null) => {
+      stubFetch([{ ...base, name: 'Herní', type, target: 'x', status: 'unknown', lastCheck, details }]);
+      renderDetail();
+      fireEvent.mouseDown(await screen.findByRole('tab', { name: / server$/ }));
+      const panel = await screen.findByRole('tabpanel');
+      return panel.textContent;
+    };
+    expect(await open(null)).toBe('Zatím neproběhla žádná kontrola.');
+    cleanup();
+    expect(await open(base.lastCheck, { presence_count: 4, players_online: 4 })).toContain('Poslední známé údaje');
+    cleanup();
+    // Checked, and it has not answered once.
+    expect(await open(base.lastCheck)).not.toContain('Poslední známé údaje');
+  });
+
+  it('looks for ports only where an agent does', async () => {
+    stubFetch([web]);
+    renderDetail();
+    expect(await screen.findByText('Posledních 5 měření')).toBeTruthy();
+    expect(screen.queryByText('Nalezené služby a porty')).toBeNull();
+    cleanup();
+    stubFetch([{ ...parent, id: 9 }]);
+    renderDetail();
+    expect(await screen.findByText('Nalezené služby a porty')).toBeTruthy();
+  });
+
+  it('lists everything that costs points when it says how many there are', async () => {
+    const deductions = Array.from({ length: 7 }, (_, i) => ({ kind: `k${i}`, label: `Důvod ${i}`, points: 7 - i }));
+    const health = { score: 72, grade: 'fair', components: [], deductions };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) =>
+        Promise.resolve(
+          String(input).includes('action=monitor_insights')
+            ? jsonResponse({ summary: 'Běží.', tips: [], timeline: [], health })
+            : api(String(input), [{ ...parent, id: 9 }])
+        )
+      )
+    );
+    renderDetail();
+    expect(await screen.findByText('Co ubírá body: 7 · Důvod 0')).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Co ubírá body' })).getAllByRole('listitem')).toHaveLength(7);
   });
 
   it('prints a human type instead of the stored enum', async () => {

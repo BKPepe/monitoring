@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { Link, MemoryRouter, Route, Routes } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { TooltipProvider } from '@/components/ui/tooltip';
 
@@ -82,6 +82,8 @@ function renderDetail(path: string) {
     <LanguageProvider>
       <TooltipProvider>
         <MemoryRouter initialEntries={[path]}>
+          {/* The way the search in the header leads from one device straight to another. */}
+          <Link to="/infrastructure/2">Hledat: E-shop</Link>
           <Routes>
             <Route path="/infrastructure/:id" element={<AssetDetailPage />} />
           </Routes>
@@ -165,6 +167,62 @@ describe('Detail zařízení: jeden prostor id (W1-D2)', () => {
     expect(await screen.findByText('Zařízení nenalezeno')).toBeTruthy();
     expect(screen.queryByRole('heading', { name: /NAS/ })).toBeNull();
   });
+});
+
+describe('Z jednoho zařízení rovnou na druhé', () => {
+  const failed = { ok: false, status: 500, json: () => Promise.resolve({ error: 'DB' }) } as Response;
+
+  it('na druhém nezůstane karta, kontroly ani verdikt prvního, ani když jeho vlastní odpovědi nepřijdou', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        const asksFor = (action: string) => url.includes(`action=${action}`);
+        if (asksFor('events') || asksFor('monitor_insights')) {
+          if (url.includes('monitor_id=2')) return Promise.resolve(failed);
+          return Promise.resolve(
+            jsonResponse(
+              asksFor('events')
+                ? {
+                    events: [
+                      {
+                        id: 1,
+                        time: '10:00',
+                        timeIso: '2026-09-21T00:16:08Z',
+                        isDown: true,
+                        rawStatus: 'down',
+                        errorMsg: '',
+                        type: 'openwrt',
+                        location: 'Agent routeru',
+                      },
+                    ],
+                    statusChange: null,
+                  }
+                : { summary: 'Router běží bez potíží.', statusSentence: 'Router běží bez potíží.', timeline: [] }
+            )
+          );
+        }
+        // The router needs something about its network for that tab.
+        if (asksFor('monitors') && !url.includes('archived=1')) {
+          return Promise.resolve(jsonResponse({ monitors: [{ ...turris, details: { wan_proto: 'dhcp' } }, eshop] }));
+        }
+        return Promise.resolve(api(url));
+      })
+    );
+    renderDetail('/infrastructure/6');
+    expect((await screen.findAllByText(/Router běží bez potíží/)).length).toBeGreaterThan(0);
+    expect(await screen.findByText('· Agent routeru')).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Síť' }));
+    expect(screen.getByRole('tab', { name: 'Síť' }).getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.click(screen.getByRole('link', { name: 'Hledat: E-shop' }));
+    expect(await screen.findByRole('heading', { name: /E-shop/ })).toBeTruthy();
+    // A website has no such tab, and with none open there was nothing under the tabs.
+    expect(screen.queryByRole('tab', { name: 'Síť' })).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Přehled' }).getAttribute('aria-selected')).toBe('true');
+    expect(await screen.findByText('Historii kontrol se nepodařilo načíst.')).toBeTruthy();
+    expect(screen.queryByText(/Router běží bez potíží|Agent routeru/)).toBeNull();
+  }, 20_000);
 });
 
 describe('Veřejná karta monitoru: odkazy na detail (W1-D2)', () => {

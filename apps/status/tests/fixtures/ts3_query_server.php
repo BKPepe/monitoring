@@ -3,7 +3,7 @@
  * A fake TeamSpeak 3 ServerQuery for the check_teamspeak() tests in
  * run_pipeline_tests.php.
  *
- * Usage:  php fixtures/ts3_query_server.php [foreign]
+ * Usage:  php fixtures/ts3_query_server.php [foreign|normal] [ADDRESS]
  * It listens on a free loopback port, prints that port on stdout and serves
  * connections one after another until the test terminates it (or nobody
  * connects for 30 s).
@@ -34,7 +34,7 @@ if (PHP_SAPI !== 'cli') {
     exit(1);
 }
 
-$listen = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+$listen = stream_socket_server('tcp://' . ($argv[2] ?? '127.0.0.1') . ':0', $errno, $errstr);
 if (!$listen) {
     fwrite(STDERR, "ts3_query_server: $errstr ($errno)\n");
     exit(1);

@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildNeedsAttention, thresholdFor, METRIC_ATTENTION_THRESHOLD, type AttentionLabels } from './attention';
+import { buildNeedsAttention, DEFAULT_THRESHOLDS, thresholdFor, type AttentionLabels } from './attention';
 import type { ApiMonitor } from '@/api/app-api';
 
 /**
@@ -57,6 +59,14 @@ describe('buildNeedsAttention', () => {
     expect(texts(null)).toEqual(['DOWN']);
   });
 
+  it('says an outage at an address the hosting never gets to once, by its reason', () => {
+    const rows = (over: Partial<ApiMonitor>) =>
+      buildNeedsAttention([mon({ unreachableTarget: true, ...over })], labels).map((i) => [i.severity, i.text]);
+    expect(rows({ status: 'down', advice: 'reach' })).toEqual([['down', 'UNREACHABLE']]);
+    expect(rows({ status: 'down', advice: 'out' })).toEqual([['down', 'DOWN_WITH_SERVER']]);
+    expect(rows({ status: 'up' })).toEqual([['warning', 'UNREACHABLE']]);
+  });
+
   it('puts the server before what went down with it, and both before the warnings', () => {
     const rows = [
       mon({ id: 1, name: 'Broker', status: 'down', advice: 'out' }),
@@ -95,8 +105,18 @@ describe('buildNeedsAttention', () => {
     expect(at90[0].text).toBe('CPU_90');
   });
 
+  it('leaves the CPU out in the minute of the own speed test, and only the CPU', () => {
+    const rows = (active: unknown) =>
+      buildNeedsAttention([mon({ cpu: 97, ram: 96, details: { speedtest_active: active } })], labels).map(
+        (i) => i.text
+      );
+    expect(rows(true)).toEqual(['RAM_96']);
+    expect(rows(false)).toEqual(['CPU_97', 'RAM_96']);
+    expect(rows(null)).toEqual(['CPU_97', 'RAM_96']);
+  });
+
   it('zaokrouhluje procenta, nevypisuje desetinná místa', () => {
-    expect(buildNeedsAttention([mon({ ram: 93.7 })], labels)[0].text).toBe('RAM_94');
+    expect(buildNeedsAttention([mon({ ram: 95.7 })], labels)[0].text).toBe('RAM_96');
   });
 
   it('výpadek má přednost před varováním, jinak se řadí podle jména', () => {
@@ -192,15 +212,29 @@ describe('thresholdFor', () => {
   // The raw column carries a server-side default and ignores the preset, so
   // reading it would colour a monitor whose preset says 70 against 90.
   it('ignores the raw column when no effective limit was resolved', () => {
-    expect(thresholdFor({ ...(base as object), cpuThreshold: 60 } as never, 'cpu')).toBe(METRIC_ATTENTION_THRESHOLD);
+    expect(thresholdFor({ ...(base as object), cpuThreshold: 60 } as never, 'cpu')).toBe(90);
   });
 
-  // An anonymous session receives no thresholds; the fallback is stated, not silent.
-  it('falls back to the stated default when nothing was configured', () => {
-    expect(thresholdFor(base, 'ram')).toBe(METRIC_ATTENTION_THRESHOLD);
+  // An older server sends a user no limits. The fallback is stated, not silent.
+  it('falls back to the default of the metric when nothing was configured', () => {
+    expect(thresholdFor(base, 'ram')).toBe(95);
     expect(
       thresholdFor({ ...(base as object), effectiveThresholds: { cpu: null, ram: null, hdd: null } } as never, 'ram')
-    ).toBe(METRIC_ATTENTION_THRESHOLD);
+    ).toBe(95);
+    expect(thresholdFor(base, 'hdd')).toBe(90);
+  });
+
+  it('has the defaults of the server, by which it alerts', () => {
+    const php = readFileSync(join(__dirname, '../../../status/functions.php'), 'utf8');
+    const [, list] = php.match(/\nconst BK_DEFAULT_THRESHOLDS = \[([^\]]+)\];/) ?? [];
+    const server = Object.fromEntries(
+      [...(list ?? '').matchAll(/'(\w+)' => (\d+)/g)].map(([, k, v]) => [k, Number(v)])
+    );
+    expect(server).toEqual(DEFAULT_THRESHOLDS);
+  });
+
+  it('a RAM the server is content with is no finding for a user either', () => {
+    expect(buildNeedsAttention([{ id: 9, name: 'Server', status: 'up', ram: 92 }] as never, labels)).toEqual([]);
   });
 
   it('alerts against the configured limit, not the default', () => {

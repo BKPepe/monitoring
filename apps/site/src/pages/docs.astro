@@ -82,14 +82,16 @@ import { faqJsonLd } from '../lib/faq';
         </div>
         <p>The response carries <code>stale: true</code> once the last run is older than the configured limit. It also does so when the collector has never run at all, because "no data" is not the same as "all good".</p>
         <p>A Cloudflare Worker checks that endpoint every five minutes. It runs outside the monitored host on purpose: a watchdog sharing a machine with the thing it watches dies with it.</p>
-        <p>The Worker is not in the release ZIP: it lives in <code>apps/worker</code> of the repository, and you deploy it to your own Cloudflare account. Without a target it watches bloodkings.eu, the author's server, so give it yours first:</p>
+        <p>The Worker is not in the release ZIP: it lives in <code>apps/worker</code> of the repository. Deploy it from your copy of the repository to your own Cloudflare account. Without a target it watches bloodkings.eu, the author's server, so give it yours right away:</p>
         <div class="code">
-          <pre><code>cd apps/worker &amp;&amp; npx wrangler deploy
+          <pre><code>npm ci -w apps/worker
+cd apps/worker &amp;&amp; npx wrangler deploy
 npx wrangler secret put WATCHDOG_TARGET_URL   # https://your-server/status/api.php?action=collection_health</code></pre>
         </div>
-        <p>Point it at a Discord webhook once and it will speak up on its own:</p>
+        <p>Point it at a Discord webhook once and it will speak up on its own. It writes Czech, with <code>en</code> in <code>WATCHDOG_LANG</code> English:</p>
         <div class="code">
-          <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_DISCORD_WEBHOOK</code></pre>
+          <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_DISCORD_WEBHOOK
+npx wrangler secret put WATCHDOG_LANG   # en</code></pre>
         </div>
         <p>Without that secret the watchdog still checks, but it can only log. It admits as much on <code>/api/watchdog</code>, rather than looking like it is guarding something.</p>
         <p>And who watches the watchdog? Optionally, an outside dead man's switch such as a free check on <a href="https://healthchecks.io/">healthchecks.io</a> (period 5 minutes, grace about 10). Give the Worker the check's ping URL and every run ends with a ping. When the pings stop (Cloudflare's cron paused, a broken deploy) or a run reports that its alert would not reach Discord (a missing or deleted webhook, a refused message), healthchecks.io e-mails you, on a path that shares nothing with Cloudflare or Discord. Only the run's timing and a fixed reason leave the Worker.</p>
@@ -99,7 +101,9 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://your-server/status/api.p
       </Fold>
 
       <Fold id="alerts" title="Alerts and quiet hours">
-        <p>Channels and rules are in the app under <strong>Settings → Notifications</strong>. When several monitors go down in the same round of checks, one message comes about all of them, and one when they return. Everybody finds in it only the monitors they are to hear about. PagerDuty gets each monitor on its own.</p>
+        <p>Channels and rules are in the app under <strong>Settings → Notifications</strong>. When several monitors go down in the same round of checks, one message comes about all of them, and one when they return. Everybody finds in it only the monitors they are to hear about. For a service that the agent watches, the e-mail and the message in your own chat say what to do on the server. PagerDuty gets each monitor on its own.</p>
+        <p>In Telegram everybody has a chat of their own. Make a bot with <a href="https://t.me/BotFather">@BotFather</a> and save its token under <strong>Settings → Notifications → Telegram</strong>. Each person then links a chat in their profile by pressing Start and ticks the monitors to hear about. Every installation needs a bot of its own. A shared chat, such as a group, is optional.</p>
+        <p>Before you work on something, start <strong>maintenance</strong> on the page of the device. While it lasts, outages are not reported and do not count into the availability. It can end by itself at the time you choose. For a server it also offers the services that run on it, and it covers the ones you leave ticked.</p>
         <p>Quiet hours are off until you switch them on. During them warnings, the end of one and planned maintenance wait and come in one message at their end. An outage and a return, a silent agent, a lost connection or LTE backup, a failing disk, a router without its firewall, a failed service from <code>RESTART_SERVICES</code>, power from a battery and escalation still come at once. The hours are in the server's time and apply to every recipient. <strong>Outgoing messages</strong> show what is waiting.</p>
       </Fold>
 

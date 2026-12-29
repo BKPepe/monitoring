@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDuration, formatMetricValue, formatNumber } from './metric-format';
+import { formatBytes, formatDuration, formatMetricValue, formatNumber, formatRate } from './metric-format';
 
 // Intl groups Czech digits with a no-break space; the tests compare plain text.
 const plain = (s: string) => s.replace(/[\u00a0\u202f]/g, ' ');
@@ -13,6 +13,36 @@ describe('formatNumber', () => {
   it('píše desetinnou čárku v češtině a tečku v angličtině', () => {
     expect(formatNumber(12.5, 'cs')).toBe('12,5');
     expect(formatNumber(12.5, 'en')).toBe('12.5');
+  });
+});
+
+describe('formatBytes', () => {
+  const GB = 1024 ** 3;
+
+  it('jednotka podle velikosti, desetinné místo jen u malého čísla a po česku s čárkou', () => {
+    expect(formatBytes(1.25 * GB, 'cs')).toBe('1,25 GB');
+    expect(formatBytes(1.25 * GB, 'en')).toBe('1.25 GB');
+    expect(formatBytes(55.3 * GB, 'cs')).toBe('55,3 GB');
+    expect(formatBytes(870.4 * 1024 ** 2, 'cs')).toBe('870 MB');
+    expect(formatBytes(512, 'cs')).toBe('512 B');
+    expect(formatBytes(2 * 1024 ** 5, 'cs')).toBe('2 PB');
+  });
+
+  it('naměřená nula je nula, neměřené pomlčka', () => {
+    expect(formatBytes(0, 'cs')).toBe('0 B');
+    expect(formatBytes(null, 'cs')).toBe('—');
+    expect(formatBytes(undefined, 'cs')).toBe('—');
+    expect(formatBytes(Number.NaN, 'cs')).toBe('—');
+  });
+});
+
+describe('formatRate', () => {
+  it('drží vybranou jednotku a píše číslo podle jazyka', () => {
+    expect(formatRate(410.5, 'Mbit/s', 'cs')).toBe('3,36 Mbit/s');
+    expect(formatRate(410.5, 'Mbit/s', 'en')).toBe('3.36 Mbit/s');
+    // Gbit/s needs its third decimal.
+    expect(formatRate(125000, 'Gbit/s', 'cs')).toBe('1,024 Gbit/s');
+    expect(formatRate(null, 'Mbit/s', 'cs')).toBe('—');
   });
 });
 

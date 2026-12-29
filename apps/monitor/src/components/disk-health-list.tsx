@@ -16,18 +16,23 @@ import type {
   StorageHistoryResponse,
 } from '@/api/types';
 import { useLanguage } from '@/context/language-context';
+import { DEFAULT_THRESHOLDS } from '@/lib/attention';
 import {
   emmcRange,
+  fullTone,
+  isImage,
+  losesPower,
   tempClassLimit,
   tempLabel,
   tempTone,
-  uncleanShare,
   verdictSentence,
   wearLabel,
+  wearTone,
   writtenPerDay,
   type HealthTone,
   readingAgo,
 } from '@/lib/disk-health';
+import { formatBytes, formatMetricValue } from '@/lib/metric-format';
 import { cn } from '@/lib/utils';
 
 /**
@@ -55,19 +60,6 @@ const TONE_PILL: Record<HealthTone, string> = {
 };
 
 const num = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
-
-/** Bytes as a readable unit; null stays a dash, never a zero. */
-function human(bytes: number | null): string {
-  if (bytes === null) return '—';
-  const units = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${value.toFixed(value >= 100 || unit === 0 ? 0 : 1)} ${units[unit]}`;
-}
 
 type HistoryState =
   { status: 'idle' } | { status: 'loading' } | { status: 'error' } | { status: 'ready'; data: StorageHistoryResponse };
@@ -118,6 +110,9 @@ function sortedDays(history: StorageHistoryDisk | null): StorageHistoryDay[] {
   return [...(history?.daily ?? [])].sort((a, b) => b.day.localeCompare(a.day));
 }
 
+/** Days of the calendar between two days of the history. A silent router stored none in between. */
+const daysApart = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+
 /**
  * For how many whole days the counter has held this value. Null while the
  * history is not loaded, and null for a counter that did move - "unchanged
@@ -127,11 +122,8 @@ function unchangedDays(days: StorageHistoryDay[], pick: (d: StorageHistoryDay) =
   if (days.length === 0) return null;
   const latest = pick(days[0]);
   if (latest === null) return null;
-  let held = 0;
-  for (const day of days) {
-    if (pick(day) !== latest) break;
-    held++;
-  }
+  const moved = days.findIndex((day) => pick(day) !== latest);
+  const held = daysApart(days[moved < 0 ? days.length - 1 : moved - 1].day, days[0].day) + 1;
   return held > 1 ? held : null;
 }
 
@@ -212,7 +204,7 @@ const TRANSPORT_KEY: Record<string, { key: string; fallback: string }> = {
 
 /** Header line: what the disk is, and the one-sentence verdict about it. */
 function DiskHeading({ disk, tools }: { disk: StorageDisk; tools: AgentTools | null }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const nowSecs = Math.floor(useNow() / 1000);
   const { verdict, text } = verdictSentence(disk, tools?.pkg_manager ?? null, nowSecs, t);
   const smart = disk.smart ?? null;
@@ -232,7 +224,7 @@ function DiskHeading({ disk, tools }: { disk: StorageDisk; tools: AgentTools | n
             {t(transport.key, transport.fallback)}
           </span>
         )}
-        {size !== null && <span className="text-muted-foreground text-2xs">{human(size)}</span>}
+        {size !== null && <span className="text-muted-foreground text-2xs">{formatBytes(size, lang)}</span>}
         {typeof spinning === 'boolean' && (
           <span className="text-muted-foreground text-2xs">
             {spinning ? t('storage.kind_hdd', 'HDD (rotační)') : t('storage.kind_ssd', 'SSD')}
@@ -251,18 +243,18 @@ function DiskStats({ disk }: { disk: StorageDisk }) {
   const hours = num(smart?.power_on_hours);
   const cycles = num(smart?.power_cycles);
   const unclean = num(smart?.unsafe_shutdowns);
-  const share = uncleanShare(disk);
+  const worn = wearTone(disk);
 
   return (
     <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
       <StatBlock
-        label={t('storage.temperature', 'Teplota')}
+        label={t('asset.temperature', 'Teplota')}
         value={<span className={TONE_TEXT[tempTone(disk)]}>{tempLabel(disk, t)}</span>}
         hint={t('storage.temp_limit', { limit: tempClassLimit(disk) }, `limit ${tempClassLimit(disk)} °C`)}
       />
       <StatBlock
         label={t('storage.wear', 'Opotřebení')}
-        value={<span className="text-xl">{wearLabel(disk, t)}</span>}
+        value={<span className={cn('text-xl', worn && TONE_TEXT[worn])}>{wearLabel(disk, t)}</span>}
       />
       <StatBlock
         label={t('storage.power_on', 'Doba provozu')}
@@ -283,9 +275,9 @@ function DiskStats({ disk }: { disk: StorageDisk }) {
         value={cycles}
         hint={
           unclean === null ? undefined : (
-            // One unclean power-off in four is not a disk fault, but it is the
-            // reason the wear and the error counters look the way they do.
-            <span className={share !== null && share >= 0.2 ? 'text-warning' : undefined}>
+            // Not a disk fault, but it is the reason the wear and the error
+            // counters look the way they do.
+            <span className={losesPower(disk) ? 'text-warning' : undefined}>
               {t('storage.unclean_of', { n: unclean }, `z toho ${unclean} nečistých vypnutí`)}
             </span>
           )
@@ -346,10 +338,10 @@ function weeklyWrite(
   days: StorageHistoryDay[],
   today: string = todayDay()
 ): { perDay: number; partial: boolean } | null {
-  const week = days
-    .filter((d) => d.day !== today)
-    .slice(0, 7)
-    .filter((d) => d.hostWrittenBytes !== null);
+  const week = days.filter((d) => {
+    const ago = daysApart(d.day, today);
+    return ago > 0 && ago <= 7 && d.hostWrittenBytes !== null;
+  });
   if (week.length === 0) return null;
   const total = week.reduce((sum, d) => sum + (d.hostWrittenBytes ?? 0), 0);
   return { perDay: total / week.length, partial: week.some((d) => d.hostWrittenPartial) };
@@ -366,7 +358,7 @@ function DiskWrites({
   /** Current write rate of the same device from `disk_devices`; null = not measured. */
   writeKbps: number | null;
 }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const written = num(disk.smart?.written_bytes);
   const perDay = writtenPerDay(disk);
   const week = weeklyWrite(days);
@@ -377,7 +369,7 @@ function DiskWrites({
       {written !== null && (
         <p>
           <span className="text-muted-foreground">{t('storage.written_total', 'Zapsáno za život disku')}: </span>
-          <span className="font-mono font-medium">{human(written)}</span>
+          <span className="font-mono font-medium">{formatBytes(written, lang)}</span>
           {disk.smart?.written_source === 'attr241' && (
             <span className="text-muted-foreground ml-1 text-2xs">
               {t('storage.written_source_attr', '(hlásí disk, atribut 241)')}
@@ -387,12 +379,20 @@ function DiskWrites({
       )}
       {perDay !== null && (
         <p className="text-muted-foreground">
-          {t('storage.written_per_day', { x: human(perDay) }, `průměrně ${human(perDay)} denně za celou dobu provozu`)}
+          {t(
+            'storage.written_per_day',
+            { x: formatBytes(perDay, lang) },
+            `průměrně ${formatBytes(perDay, lang)} denně za celou dobu provozu`
+          )}
         </p>
       )}
       {week && (
         <p className="text-muted-foreground">
-          {t('storage.written_7d', { x: human(week.perDay) }, `za 7 dní průměrně ${human(week.perDay)} denně`)}
+          {t(
+            'storage.written_7d',
+            { x: formatBytes(week.perDay, lang) },
+            `za 7 dní průměrně ${formatBytes(week.perDay, lang)} denně`
+          )}
           {/* A router restart loses the day's counter, so that day is an
               understatement - said out loud instead of quietly averaged in. */}
           {week.partial && <span className="ml-1">· {t('storage.partial_day', 'den neúplný (restart routeru)')}</span>}
@@ -400,7 +400,8 @@ function DiskWrites({
       )}
       {writeKbps !== null && (
         <p className="text-muted-foreground">
-          {t('storage.written_now', 'Zápis teď')}: <span className="font-mono">{human(writeKbps * 1024)}/s</span>
+          {t('storage.written_now', 'Zápis teď')}:{' '}
+          <span className="font-mono">{formatBytes(writeKbps * 1024, lang)}/s</span>
         </p>
       )}
     </div>
@@ -408,8 +409,8 @@ function DiskWrites({
 }
 
 /** The partitions of this disk, with how full the mounted ones are. */
-function DiskPartitions({ disk }: { disk: StorageDisk }) {
-  const { t } = useLanguage();
+function DiskPartitions({ disk, limit, mounts }: { disk: StorageDisk; limit: number; mounts: boolean }) {
+  const { t, lang } = useLanguage();
   const partitions = Array.isArray(disk.partitions) ? disk.partitions : [];
   if (partitions.length === 0) return null;
 
@@ -417,30 +418,33 @@ function DiskPartitions({ disk }: { disk: StorageDisk }) {
     <ul className="space-y-1.5">
       {partitions.map((part) => {
         const used = num(part.used_pct);
+        const image = isImage(part.fstype);
         return (
           <li key={part.name} className="space-y-1">
             <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-xs">
               <span className="font-mono font-semibold">{part.mount || part.name}</span>
               <span className="text-muted-foreground">
-                {human(num(part.size_bytes))}
+                {formatBytes(num(part.size_bytes), lang)}
                 {part.fstype ? ` · ${part.fstype}` : ''}
-                {used !== null ? (
-                  <span className="ml-2 tabular-nums">{used} %</span>
-                ) : (
-                  <span className="ml-2">{t('storage.partition_unmounted', 'nepřipojený')}</span>
-                )}
+                <span className="ml-2 tabular-nums">
+                  {image
+                    ? t('storage.read_only', 'jen pro čtení')
+                    : used !== null
+                      ? formatMetricValue(used, '%', lang)
+                      : mounts
+                        ? t('storage.partition_unmounted', 'nepřipojený')
+                        : t('common.not_measured', 'neměřeno')}
+                </span>
               </span>
             </div>
-            {used !== null && (
-              // Neutral until it is nearly full (C-9): the brand red used to
-              // fill every healthy partition like an alarm.
+            {used !== null && !image && (
               <RangeMeter
                 min={0}
                 max={100}
                 value={used}
-                tone={used >= 90 ? 'down' : used >= 75 ? 'warning' : null}
+                tone={fullTone(used, limit)}
                 label={part.mount || part.name}
-                valueText={`${used} %`}
+                valueText={formatMetricValue(used, '%', lang)}
               />
             )}
           </li>
@@ -464,12 +468,12 @@ function EmmcLine({ disk }: { disk: StorageDisk }) {
         ? t('storage.emmc_pre_eol_2', 'z 80 % spotřebované')
         : preEol === 3
           ? t('storage.emmc_pre_eol_3', 'téměř vyčerpané')
-          : t('storage.not_measured', 'neměřeno');
+          : t('common.not_measured', 'neměřeno');
 
   const a = emmcRange(emmc.life_a, t);
   const b = emmcRange(emmc.life_b, t);
   return (
-    <p className={cn('text-xs', preEol !== null && preEol >= 2 ? 'text-warning' : 'text-muted-foreground')}>
+    <p className={cn('text-xs', TONE_TEXT[wearTone(disk) ?? 'muted'])}>
       {t('storage.emmc_wear', { a, b, eol }, `Opotřebení eMMC: ${a} (typ A), ${b} (typ B) · rezervní bloky ${eol}`)}
     </p>
   );
@@ -484,7 +488,7 @@ function DiskHistory({ days }: { days: StorageHistoryDay[] }) {
   const at = (d: StorageHistoryDay) => Date.parse(`${d.day}T00:00:00`);
   const all: { label: string; points: { t: number; v: number | null }[]; tone: MetricTone; unit: string }[] = [
     {
-      label: t('storage.temperature', 'Teplota'),
+      label: t('asset.temperature', 'Teplota'),
       points: days.map((d) => ({ t: at(d), v: d.tempMax })),
       tone: 'temperature',
       unit: '°C',
@@ -508,7 +512,9 @@ function DiskHistory({ days }: { days: StorageHistoryDay[] }) {
   // read as a flat line at zero.
   const series = all.filter((s) => s.points.some((p) => p.v !== null));
 
-  if (series.length === 0) return null;
+  if (series.length === 0) {
+    return <p className="text-muted-foreground text-2xs">{t('wan.no_tests', 'Zatím žádné měření.')}</p>;
+  }
   return (
     <div className="grid gap-3 sm:grid-cols-3">
       {series.map((s) => (
@@ -554,6 +560,8 @@ export function DiskHealthList({
   tools,
   writeRates,
   monitorId,
+  limit = DEFAULT_THRESHOLDS.hdd,
+  mounts = true,
 }: {
   disks: StorageDisk[] | null | undefined;
   tools?: AgentTools | null;
@@ -561,6 +569,10 @@ export function DiskHealthList({
   writeRates?: Record<string, number | null>;
   /** null = the history is not offered (not a router, or no id to ask with). */
   monitorId?: number | null;
+  /** How full a file system may be before the monitor's message, in %. */
+  limit?: number;
+  /** The router said what is mounted. Without it a partition without a mount is unknown, not unmounted. */
+  mounts?: boolean;
 }) {
   const { t } = useLanguage();
   const { state, load, retry } = useStorageHistory(monitorId ?? null);
@@ -596,7 +608,7 @@ export function DiskHealthList({
             <EmmcLine disk={disk} />
             <DiskCounters disk={disk} days={days} />
             <DiskWrites disk={disk} days={days} writeKbps={writeRates?.[disk.name] ?? null} />
-            <DiskPartitions disk={disk} />
+            <DiskPartitions disk={disk} limit={limit} mounts={mounts} />
             <DiskFooter disk={disk} />
             {monitorId != null && (
               <details onToggle={load}>
@@ -604,9 +616,7 @@ export function DiskHealthList({
                   {t('storage.history', 'Historie disku')}
                 </summary>
                 <div className="mt-2">
-                  {state.status === 'loading' && (
-                    <LoadingState size="inline" label={t('net.link_loading', 'Načítám…')} />
-                  )}
+                  {state.status === 'loading' && <LoadingState size="inline" label={t('common.loading', 'Načítám…')} />}
                   {state.status === 'error' && (
                     <ErrorState
                       message={t('storage.history_error', 'Historii disku se nepodařilo načíst.')}

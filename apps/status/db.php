@@ -35,11 +35,18 @@ function bk_session_harden(): void {
     ini_set('session.use_only_cookies', '1');
     ini_set('session.cookie_httponly', '1');
     ini_set('session.cookie_samesite', 'Lax');
-    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-        || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
-    if ($https) {
+    if (bk_request_is_https()) {
         ini_set('session.cookie_secure', '1');
     }
+}
+
+/**
+ * Whether the visitor came over https. A proxy that ends TLS says so in
+ * X-Forwarded-Proto, and only "https" there changes anything.
+ */
+function bk_request_is_https(): bool {
+    return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
 }
 bk_session_harden();
 
@@ -206,8 +213,9 @@ function bk_request_wants_json(): bool {
  * load a page during an outage - and the API answered that HTML page to the
  * app and to the agents, which cannot parse it. Now: 503 with Retry-After (an
  * outage of the database is temporary, and a client or crawler should come
- * back rather than drop the page), a JSON code for programs, the branded error
- * page for people, and the detail only in the server's error log.
+ * back rather than drop the page), a JSON code for programs with a sentence for
+ * the form that has to show something, the branded error page for people, and
+ * the detail only in the server's error log.
  */
 function bk_database_unavailable(Throwable $e): never {
     error_log('[db] database unavailable: ' . $e->getMessage());
@@ -226,7 +234,12 @@ function bk_database_unavailable(Throwable $e): never {
         if (!headers_sent()) {
             header('Content-Type: application/json; charset=utf-8');
         }
-        echo json_encode(['error' => 'database_unavailable']);
+        // Neither lang.php nor bk_say() is loaded yet, and the app names its language.
+        $sentence = 'Databáze teď neodpovídá. Zkuste to za chvíli znovu.';
+        if (($_GET['lang'] ?? '') === 'en') {
+            $sentence = (require __DIR__ . '/lang/api.en.php')[$sentence] ?? $sentence;
+        }
+        echo json_encode(['error' => 'database_unavailable', 'message' => $sentence], JSON_UNESCAPED_UNICODE);
         exit;
     }
     if (!headers_sent()) {
@@ -550,7 +563,7 @@ function bk_config_output_log(array $issue): void {
     }
     @file_put_contents($stamp, $signature);
     error_log('[db] config.php prints ' . $issue['bytes'] . ' bytes (' . implode(', ', $issue['where'])
-        . '), starting "' . $issue['excerpt'] . '". They are held back from every response; remove them from the file.');
+        . '), starting "' . $issue['excerpt'] . '". They are held back from every response. Remove them from the file.');
 }
 
 /**
@@ -774,7 +787,7 @@ try {
     // bk_schema_migrations_version() there. Thanks to this, migrations run
     // only once, not on every request: the version is stored after a run
     // without a real error.
-    define('BK_SCHEMA_VERSION', '20261227r301');
+    define('BK_SCHEMA_VERSION', '20261229r102');
 
     $bk_current_schema = false;
     $bk_schema_rows = [];

@@ -1,4 +1,5 @@
 import { AlertOctagon } from 'lucide-react';
+import { Link } from 'react-router';
 import { useAdminProbe } from '@/api/use-admin-probe';
 import { ProbeFailedNotice } from '@/components/probe-failed-notice';
 import { AlertStrip } from '@/components/ui/alert-strip';
@@ -74,6 +75,11 @@ export function CollectorHealthBanner({ isAdmin, stopped }: { isAdmin: boolean; 
           ? t('collector.never_short', 'Cron se nikdy nepřihlásil.')
           : t('collector.stale_short', { minutes }, `Poslední běh cronu před ${minutes} min.`)
       }
+      action={
+        <Link to="/settings#cron" className="text-link font-semibold hover:underline">
+          {t('collector.to_cron', 'Příkaz pro cron')}
+        </Link>
+      }
     >
       <p>
         {minutes == null
@@ -93,10 +99,15 @@ export function CollectorHealthBanner({ isAdmin, stopped }: { isAdmin: boolean; 
         </p>
       )}
       <p className="text-muted-foreground text-2xs leading-relaxed">
-        {t(
-          'collector.hint',
-          'Nejčastější příčina: cron úloha na hostingu se přestala spouštět, nebo běh spadl na chybě. Zkontrolujte plánovač a log cronu.'
-        )}
+        {minutes == null
+          ? t(
+              'collector.hint_never',
+              'V plánovači hostingu nejspíš ještě není. Příkaz i adresu pro něj ukazuje Nastavení.'
+            )
+          : t(
+              'collector.hint',
+              'Nejčastější příčina: cron úloha na hostingu se přestala spouštět, nebo běh spadl na chybě. Zkontrolujte plánovač a log cronu.'
+            )}
       </p>
     </AlertStrip>
   );

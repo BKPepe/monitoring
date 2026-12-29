@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installStaleBuildRecovery, isChunkLoadError, reloadOncePerBuild } from './stale-build';
 
 /** A sessionStorage stand-in: one tab's memory. */
@@ -9,6 +9,8 @@ function memoryStorage() {
     setItem: (k: string, v: string) => void data.set(k, v),
   };
 }
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('Nový build během otevřené aplikace (W1-F4)', () => {
   it('chybějící soubor pozná podle hlášky Chromia, Firefoxu i Safari', () => {
@@ -50,6 +52,17 @@ describe('Nový build během otevřené aplikace (W1-F4)', () => {
     expect(reloadOncePerBuild('b', blocked, reload)).toBe(false);
     expect(reloadOncePerBuild('b', null, reload)).toBe(false);
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('bez připojení se neobnovuje: místo aplikace by zůstala stránka prohlížeče', () => {
+    const storage = memoryStorage();
+    const reload = vi.fn();
+    vi.stubGlobal('navigator', { onLine: false });
+    expect(reloadOncePerBuild('b', storage, reload)).toBe(false);
+    // The one reload of this build is still there for later.
+    vi.stubGlobal('navigator', { onLine: true });
+    expect(reloadOncePerBuild('b', storage, reload)).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it('vite:preloadError obnoví stránku jednou, podruhé chybu nechá doběhnout k obrazovce', () => {

@@ -199,6 +199,18 @@ describe('Věta nad prstencem a stavy zařízení (W2-1, V-18)', () => {
     expect(screen.queryByText(/Vaše zařízení|ONLINE ·|Online ·/)).toBeNull();
   });
 
+  it('stavy nad kartami počítají všechny stroje, i ty bez karty', async () => {
+    const servers = Array.from({ length: 10 }, (_, i) => monitor({ id: 20 + i, name: `Server ${i}`, type: 'vps' }));
+    vi.stubGlobal('fetch', vi.fn(api(servers)));
+    renderPage();
+
+    const heading = await screen.findByRole('heading', { name: /^Routery a servery/ });
+    expect(heading.textContent).toBe('Routery a servery10');
+    expect(within(screen.getByTestId('devices-state-counts')).getByText('Online: 10')).toBeTruthy();
+    const cards = heading.closest('section') as HTMLElement;
+    expect(within(cards).getAllByRole('listitem')).toHaveLength(8);
+  });
+
   it('kartu má i stroj, jehož agent hlásí do monitoru TeamSpeaku, ale ne TeamSpeak bez agenta', async () => {
     const seen = Math.floor(Date.now() / 1000) - 60;
     const voice = monitor({ id: 6, name: 'Hlasový server', type: 'teamspeak', agentLastSeen: seen, cpu: 7, ram: 21 });

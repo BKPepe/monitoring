@@ -96,11 +96,11 @@ export function InterfaceTrafficDaily({ monitorId }: { monitorId: number }) {
       </Panel>
     );
   }
-  const shown = interfaces.filter((i) => i.days.length >= 2 && i.total > 0).slice(0, 3);
+  const shown = interfaces.filter((i) => i.total > 0).slice(0, 3);
   if (shown.length === 0) return null;
   // Days the server refused are said out loud: a missing column alone would
   // read as a day without traffic.
-  const rejected = shown.reduce((n, i) => n + i.days.filter((d) => (d.rejected?.length ?? 0) > 0).length, 0);
+  const rejected = new Set(shown.flatMap((i) => i.days.filter((d) => d.rejected?.length).map((d) => d.date))).size;
 
   return (
     <Panel
@@ -110,7 +110,6 @@ export function InterfaceTrafficDaily({ monitorId }: { monitorId: number }) {
         'iftraffic.hint',
         'Součet za každý den a rozhraní, jak ho hlásí agent. Chybějící den znamená, že se ten den nehlásilo, ne nulový provoz.'
       )}
-
       bodyClassName="space-y-4"
     >
       {rejected > 0 && (
@@ -162,7 +161,7 @@ export function InterfaceTrafficDaily({ monitorId }: { monitorId: number }) {
             <div className="overflow-x-clip">
               <MetricChart data={chart} height={150} bars legend={false} />
             </div>
-            <ChartStats series={chart.series} />
+            <ChartStats series={chart.series} openFrom={new Date().setHours(0, 0, 0, 0)} />
           </div>
         );
       })}

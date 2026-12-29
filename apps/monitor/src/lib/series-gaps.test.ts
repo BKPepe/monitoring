@@ -74,6 +74,20 @@ describe('insertGaps', () => {
     expect(countGaps(withHole)).toBe(1);
   });
 
+  // The server sends no row for a day nobody reported on, and two and a half
+  // steps let the line run straight over it.
+  it('one missing day is a hole, on the day that is missing', () => {
+    const day = 86_400_000;
+    const days = [0, 1, 2, 4, 5, 6].map((d) => ({ t: d * day, v: 5 }));
+    expect(insertGaps(days).filter((p) => p.v == null)).toEqual([{ t: 3 * day, v: null }]);
+  });
+
+  it('the change of time makes no hole between days', () => {
+    // Local midnights around the last Sunday of March and of October.
+    const hours = [0, 24, 47, 71, 95, 120, 144];
+    expect(countGaps(hours.map((h) => ({ t: h * 60 * minute, v: 5 })))).toBe(0);
+  });
+
   it('does not mark a hole that already ends in a null', () => {
     const points = [at(0), at(1), { t: 300 * minute, v: null }, at(301)];
     expect(countGaps(points)).toBe(0);

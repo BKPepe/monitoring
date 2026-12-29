@@ -80,6 +80,60 @@ describe('HeartbeatCard: stav unknown', () => {
   });
 });
 
+describe('HeartbeatCard: co říká a kdy', () => {
+  const draw = (first: () => Response, archived = false) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(first()))
+    );
+    const { container } = render(
+      <LanguageProvider>
+        <HeartbeatCard monitorId={6} archived={archived} />
+      </LanguageProvider>
+    );
+    return () => container.textContent ?? '';
+  };
+  const failed = {
+    ...info('stary'),
+    state: 'down',
+    stateReason: 'Úloha skončila chybou.',
+    lastResult: 'fail',
+    lastMessage: 'Disk je plný',
+    lastSignalAt: '2026-12-27 03:00',
+  };
+
+  it('úloha, která ohlásila selhání, se ozvala', async () => {
+    const text = draw(() => json(failed));
+    expect((await screen.findAllByText('Úloha ohlásila selhání')).length).toBe(2);
+    expect(text()).not.toContain('Neozvala se');
+    cleanup();
+    draw(() => json({ ...failed, lastResult: 'ok' }));
+    expect(await screen.findByText('Neozvala se')).toBeTruthy();
+  });
+
+  it.each([401, 403])('po odpovědi %i řekne, kdo adresu vidí', async (status) => {
+    const text = draw(() => json({ error: 'x' }, status));
+    expect(await screen.findByText('Adresu vidí jen přihlášený administrátor.')).toBeTruthy();
+    expect(text()).not.toContain('nepodařilo');
+  });
+
+  it('chyba serveru není otázka práv a dá se zkusit znovu', async () => {
+    let broken = true;
+    const text = draw(() => (broken ? json({ error: 'x' }, 500) : json(info('stary'))));
+    expect(await screen.findByText('Nastavení heartbeatu se nepodařilo načíst.')).toBeTruthy();
+    expect(text()).not.toContain('Adresu vidí jen');
+    broken = false;
+    fireEvent.click(screen.getByRole('button'));
+    expect(await screen.findByText('Hlásí se včas')).toBeTruthy();
+  });
+
+  it('archivovaná úloha se nikam nehlásí', async () => {
+    const text = draw(() => json(failed), true);
+    expect(await screen.findByText('Poslední signál: 2026-12-27 03:00')).toBeTruthy();
+    expect(text()).not.toMatch(/ohlásila selhání|skončila chybou|heartbeat\.php|curl|Nový token/);
+  });
+});
+
 describe('HeartbeatCard: nový token', () => {
   it('jde přes POST a ukáže novou adresu', async () => {
     const calls = stubFetch(() => Promise.resolve(json(info('novy'))));

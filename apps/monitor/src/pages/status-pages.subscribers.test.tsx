@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
+import { AskDialog } from '@/components/ask-dialog';
 import { LanguageProvider } from '@/context/language-context';
 import { StatusPagesPage } from './status-pages';
 
@@ -37,6 +38,7 @@ const renderPage = () =>
     <LanguageProvider>
       <MemoryRouter>
         <StatusPagesPage />
+        <AskDialog />
       </MemoryRouter>
     </LanguageProvider>
   );
@@ -61,14 +63,33 @@ describe('Veřejní odběratelé: chyba se řekne (R222)', () => {
     expect(screen.queryByText('Seznam odběratelů se nepodařilo načíst.')).toBeNull();
   });
 
+  /** The bin, and the question it asks: the visitor would have to sign up and confirm again. */
+  const bin = async (answer: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Smazat odběratele' }));
+    const question = await screen.findByRole('alertdialog');
+    expect(question.textContent).toContain('Smazat odběratele navstevnik@example.com?');
+    fireEvent.click(within(question).getByRole('button', { name: answer }));
+  };
+
   it('odmítnuté smazání: řekne se, a adresa v seznamu zůstane', async () => {
     serve(
       () => json({ subscribers: [SUB] }),
       () => json({ error: 'Nemáte oprávnění.' }, 403)
     );
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'Smazat odběratele' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('Odběratele se nepodařilo smazat.');
+    await bin('Smazat');
+    expect((await screen.findByText(/Odběratele se nepodařilo smazat\./)).getAttribute('role')).toBe('alert');
     expect(screen.getByText('navstevnik@example.com')).toBeTruthy();
+  });
+
+  it('smaže se až po potvrzení', async () => {
+    const del = vi.fn(() => json({ success: true }));
+    serve(() => json({ subscribers: del.mock.calls.length ? [] : [SUB] }), del);
+    renderPage();
+    await bin('Zrušit');
+    expect(del).not.toHaveBeenCalled();
+    await bin('Smazat');
+    expect(await screen.findByText('Zatím žádní odběratelé.')).toBeTruthy();
+    expect(del).toHaveBeenCalledOnce();
   });
 });

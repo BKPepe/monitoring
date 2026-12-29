@@ -102,7 +102,9 @@ async function build(out) {
 }
 
 function mergeCmd(livePath, outPath) {
-  const live = readFileSync(livePath, 'utf8');
+  // latin1 gives every byte back as it was. Read as UTF-8, a letter in an old
+  // encoding would be lost. The block itself is plain ASCII (lib.test.mjs).
+  const live = readFileSync(livePath, 'latin1');
   const { content, action } = mergeHtaccess(live, readFileSync(join(HERE, 'htaccess.block'), 'utf8'));
   // Our ErrorDocument lines come later and win. Say so, in case the portal
   // meant its own pages; nothing outside the block is ever edited.
@@ -114,7 +116,7 @@ function mergeCmd(livePath, outPath) {
     }
     if (line.trim() === MARK_END) inside = false;
   }
-  writeFileSync(outPath, content);
+  writeFileSync(outPath, content, 'latin1');
   console.log(action);
 }
 

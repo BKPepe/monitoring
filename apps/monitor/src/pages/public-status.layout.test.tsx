@@ -103,3 +103,32 @@ describe('Veřejná stránka: probíhající incident nahoře', () => {
     expect(container.querySelector('[data-state="fresh"]')).not.toBeNull();
   });
 });
+
+describe('Veřejná stránka: služba, které nikdo kategorii nevybral', () => {
+  it('stojí v angličtině pod „Other“, i když má výchozí hodnotu sloupce', async () => {
+    const getItem = (key: string) => (key === 'bk_lang' ? 'en' : null);
+    vi.stubGlobal('localStorage', { getItem, setItem: () => {}, removeItem: () => {} });
+    const row = { type: 'web', status: 'up', responseMs: null, lastCheck: null, details: null, assetId: 1 };
+    const monitors = [null, 'Ostatní', 'Weby'].map((category, i) => ({ ...row, id: i + 1, name: `S${i}`, category }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes('action=monitors') ? json({ monitors, collectionFresh: true }) : api(String(input))
+      )
+    );
+    render(
+      <LanguageProvider>
+        <MemoryRouter initialEntries={['/public']}>
+          <PublicStatusPage />
+        </MemoryRouter>
+      </LanguageProvider>
+    );
+    const other = await screen.findByRole('region', { name: 'Other' });
+    expect(['S0', 'S1', 'S2'].map((name) => within(other).queryAllByText(name).length > 0)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(screen.getByRole('region', { name: 'Weby' })).toBeTruthy();
+  });
+});

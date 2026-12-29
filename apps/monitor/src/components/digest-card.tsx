@@ -57,7 +57,7 @@ export function DigestCard() {
       title: t('settings.weekly_digest_title', 'Týdenní souhrn'),
       desc: t(
         'settings.weekly_digest_desc',
-        'Souhrnný e-mail se statistikami SLA, incidenty a průměrnou latencí za posledních 7 dnů, s aktualizacemi, které na zařízeních čekají, a s opravami, které monitoring udělal sám.'
+        'Dostupnost, výpadky a průměrná odezva za celý minulý týden, od pondělí do neděle. K tomu aktualizace, které na zařízeních čekají, a opravy, které monitoring udělal sám.'
       ),
       send: t('settings.send_weekly_digest', 'Odeslat týdenní souhrn'),
       preview: '/status/api.php?action=digest_preview&period=weekly',
@@ -68,7 +68,7 @@ export function DigestCard() {
       title: t('settings.monthly_digest_title', 'Měsíční souhrn'),
       desc: t(
         'settings.monthly_digest_desc',
-        'Kompletní měsíční auditní zpráva pro vedení se všemi výpadky, MTTR a plněním SLA.'
+        'Dostupnost a výpadky za celý minulý měsíc, plnění SLA, nejlepší a nejhorší den a srovnání s měsícem předtím.'
       ),
       send: t('settings.send_monthly_digest', 'Odeslat měsíční souhrn'),
       preview: '/status/api.php?action=digest_preview&period=monthly',

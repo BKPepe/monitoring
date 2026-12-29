@@ -73,6 +73,40 @@ afterEach(() => {
 });
 
 describe('Instalátor /app/setup (site W1-5)', () => {
+  // The website named one hidden file of four, and everything works without the other three.
+  it('řekne, které skryté soubory při nahrávání chybí, a instalovat jde dál', async () => {
+    let missingFiles: string[] | undefined = ['.htaccess', 'uploads/.htaccess'];
+    serve(() => json(STATUS('config', { requirements: { ...STATUS('config').requirements, missingFiles } })));
+    renderSetup();
+    const notice = await screen.findByRole('alert');
+    expect(notice.textContent).toContain('Ve složce status/ chybí: .htaccess, uploads/.htaccess.');
+    expect(field('Název databáze')).toBeTruthy();
+    cleanup();
+
+    // Nothing is missing, or the server is older and does not say.
+    for (missingFiles of [[], undefined]) {
+      renderSetup();
+      await screen.findByLabelText('Název databáze');
+      expect(screen.queryByRole('alert')).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('databáze bez hesla jde vyzkoušet taky', async () => {
+    serve((url) => {
+      if (url.includes('action=install_status')) return json(STATUS('config'));
+      return json({ ok: true, database: { tables: 0, users: 0, schema: 'missing' } });
+    });
+    renderSetup();
+    fireEvent.change(await screen.findByLabelText('Název databáze'), { target: { value: 'bk' } });
+    fireEvent.change(field('Uživatel databáze'), { target: { value: 'bk_user' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Otestovat spojení' }));
+
+    expect(await screen.findByText('Spojení s databází funguje.')).toBeTruthy();
+    const sent = calls.find((c) => c.url.includes('action=install_test_db'));
+    expect(JSON.parse(String(sent?.init?.body))).toMatchObject({ user: 'bk_user', password: '' });
+  });
+
   it('databáze: nejdřív test spojení, pak config.php k opsání bez hesla; heslo jen do schránky', async () => {
     const clipboard = vi.fn(() => Promise.resolve());
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: clipboard } });
@@ -239,9 +273,22 @@ describe('Instalátor /app/setup (site W1-5)', () => {
       url.includes('action=install_status') ? json({ step: 'config_unreachable', locked: true }) : json({})
     );
     renderSetup();
-    expect(await screen.findByText('config.php chybí, nebo databáze neodpovídá.')).toBeTruthy();
+    expect(await screen.findByText('Databáze neodpovídá, nebo chybí config.php.')).toBeTruthy();
     expect(screen.queryByLabelText('Název databáze')).toBeNull();
     expect(screen.queryByLabelText('Heslo')).toBeNull();
+  });
+
+  it('krátký výpadek databáze: nikdy neradí config.php smazat a po návratu pustí k přihlášení', async () => {
+    let step = 'config_unreachable';
+    serve((url) => (url.includes('action=install_status') ? json({ step, locked: true }) : json({})));
+    renderSetup();
+    const advice = (await screen.findByRole('alert')).textContent ?? '';
+    expect(advice).toContain('Zkuste to za chvíli znovu.');
+    expect(advice).toContain('Soubor nemažte');
+    expect(advice).not.toMatch(/smazat|smažte/);
+    step = 'installed';
+    fireEvent.click(screen.getByRole('button', { name: 'Zkusit znovu' }));
+    expect(await screen.findByRole('button', { name: 'Přihlásit se' })).toBeTruthy();
   });
 
   it('dokončená instalace ukáže přihlášení; zamčený krok vede na přihlášení', async () => {
@@ -264,7 +311,7 @@ describe('Instalátor /app/setup (site W1-5)', () => {
   it('server bez odpovědi: chyba s opakováním, ne tiché přihlášení', async () => {
     serve(() => json({ error: 'internal', message: 'Interní chyba' }, 500));
     renderSetup();
-    expect(await screen.findByText(/Server neodpověděl \(Interní chyba\)/)).toBeTruthy();
+    expect(await screen.findByText(/Stav serveru se nepodařilo zjistit \(Interní chyba\)/)).toBeTruthy();
   });
 });
 

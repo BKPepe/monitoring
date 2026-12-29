@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { LanguageProvider } from '@/context/language-context';
 import omnia from '@/api/omnia-router.fixture';
 import { SpeedtestCard } from './speedtest-card';
@@ -79,6 +79,29 @@ describe('SpeedtestCard', () => {
     expect(damaged?.textContent).toContain('—');
     expect(damaged?.textContent).not.toContain('0.01');
     expect(damaged?.textContent).not.toContain('0 Mb/s');
+  });
+
+  it('speeds are written with a decimal comma, in the headline, the rows and the averages', async () => {
+    const test = { ...omnia.speedtestHistory[0], downloadMbps: 92.4, uploadMbps: 48.2, pingMs: 8.4, jitterMs: 1.2 };
+    const backup = { ...test, measuredAt: '2026-09-01T05:00:00+02:00', downloadMbps: 87.3, uplink: 'backup' };
+    const average = {
+      downloadMbps: 88.6,
+      uploadMbps: 47.1,
+      downloadMinMbps: 75.5,
+      downloadMaxMbps: 1099.4,
+      samples: 6,
+    };
+    stubHistory(() => ({ measurements: [test, backup], averages: { week: average } }));
+    const { container } = renderCard();
+    fireEvent.click(await screen.findByRole('button', { name: /^Zobrazit vše/ }));
+    // The newest test in the headline and in its row, the average with its range.
+    expect(screen.getAllByText('92,4 Mbit/s')).toHaveLength(2);
+    // Its upload twice too, and once more in the row of the backup.
+    expect(screen.getAllByText('48,2 Mbit/s')).toHaveLength(3);
+    for (const shown of ['8,4 ms', 'rozptyl 1,2 ms', '88,6 Mbit/s', '47,1 Mbit/s', '75,5 – 1 099,4']) {
+      expect(screen.getByText(shown)).toBeTruthy();
+    }
+    expect(container.textContent!.replace(/\s/g, ' ')).toContain('přes LTE zálohu: ↓ 87,3 Mbit/s · ↑ 48,2 Mbit/s');
   });
 
   it('a measurement of an unknown origin is not attributed to Turris', async () => {

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -199,6 +199,44 @@ test('mergeHtaccess: CRLF soubor zůstane CRLF a prázdný soubor dostane jen bl
   assert.ok(mergeHtaccess('', BLOCK).content.startsWith(MARK_BEGIN));
 });
 
+test('merge-htaccess: různé konce řádků a písmeno mimo UTF-8 zůstanou portálu, jak byly', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bk-root-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [live, out] = [join(dir, 'live'), join(dir, 'new')];
+  const merge = () =>
+    promisify(execFile)(process.execPath, [
+      new URL('deploy.mjs', import.meta.url).pathname,
+      'merge-htaccess',
+      live,
+      out,
+    ]);
+  // 0xE8 is an old "č". The last line has no end.
+  const own = [
+    Buffer.from('# m\xE8\r\nRewriteEngine On\nOptions -Indexes\r\n', 'latin1'),
+    Buffer.from('# end \xE8', 'latin1'),
+  ];
+
+  writeFileSync(live, Buffer.concat(own));
+  assert.equal((await merge()).stdout.trim(), 'inserted');
+  const once = readFileSync(out);
+  assert.ok(once.subarray(0, own[0].length + own[1].length).equals(Buffer.concat(own)));
+
+  // An older block between the portal's lines is replaced, the lines around it are not.
+  writeFileSync(live, Buffer.concat([own[0], Buffer.from(`${MARK_BEGIN}\r\n# old\r\n${MARK_END}\n`), own[1]]));
+  assert.equal((await merge()).stdout.trim(), 'updated');
+  const twice = readFileSync(out);
+  assert.ok(twice.subarray(0, own[0].length).equals(own[0]));
+  assert.ok(twice.subarray(-own[1].length).equals(own[1]));
+
+  writeFileSync(live, twice);
+  assert.equal((await merge()).stdout.trim(), 'unchanged');
+  assert.ok(readFileSync(out).equals(twice));
+});
+
+test('htaccess.block: jen ASCII, jinak by ho zápis po bajtech pokazil', () => {
+  assert.match(BLOCK, /^[\x00-\x7F]*$/);
+});
+
 test('mergeHtaccess: zdvojené, nepárové nebo prohozené značky shodí nasazení', () => {
   const once = mergeHtaccess(PORTAL, BLOCK).content;
   assert.throws(() => mergeHtaccess(once + once, BLOCK), /more than one managed block/);
@@ -243,7 +281,10 @@ test('htaccess.block: zavře seznam nasazených souborů a zruší hlavičku, kt
   assert.match(BLOCK, /<IfModule mod_headers\.c>(?:(?!<\/IfModule>)[\s\S])*^\s*Header unset X-XSS-Protection$/m);
   const live = 'Header set X-XSS-Protection "1; mode=block"\n';
   const { content } = mergeHtaccess(live, BLOCK);
-  assert.ok(content.indexOf('Header unset X-XSS-Protection') > content.indexOf(live), 'zrušení musí stát až za nastavením');
+  assert.ok(
+    content.indexOf('Header unset X-XSS-Protection') > content.indexOf(live),
+    'zrušení musí stát až za nastavením'
+  );
 });
 
 test('první nasazení se zavřeným seznamem: sondy se nezmění, check-root odmítne jen otevřený seznam', async () => {
@@ -375,6 +416,17 @@ test('robots.txt: herní portál nesmí nic zakázat, jen /app/ a strojové konc
     .map((l) => l.replace(/^disallow:\s*/i, ''));
   assert.ok(rules.length > 0);
   for (const path of rules) assert.match(path, /^\/(app\/$|status\/[a-z_]+\.php$)/, path);
+});
+
+// A read that is not allowed fails for a crawler, and the page it indexes then says so.
+test('robots.txt: pustí všechno, na co se veřejná stránka ptá', () => {
+  const page = readFileSync(new URL('../apps/monitor/src/pages/public-status.tsx', import.meta.url), 'utf8');
+  const asked = new Set([...page.matchAll(/api\.php\?action=([a-z_]+)/g)].map((m) => m[1]));
+  assert.ok(asked.size >= 9, `jen ${asked.size} dotazů, změnil se jejich zápis?`);
+  const closed = [...asked].filter(
+    (a) => !new RegExp(`^Allow: /status/api\\.php\\?action=${a}(&|$)`, 'm').test(ROBOTS)
+  );
+  assert.deepEqual(closed, []);
 });
 
 test('robots.txt: plošný zákaz pro všechny roboty nebo chybějící Sitemap se hlásí', () => {

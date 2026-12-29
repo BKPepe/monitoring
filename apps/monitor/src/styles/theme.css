@@ -580,6 +580,12 @@
     float: none !important;
   }
 
+  /* Still the frame of what is placed inside: without it the stripe of a
+     warning ran down the whole left edge of a printed report. */
+  .relative {
+    position: relative !important;
+  }
+
   body {
     background: #ffffff !important;
     color: #0b0d10 !important;

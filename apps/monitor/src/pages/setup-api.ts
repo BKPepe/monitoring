@@ -18,7 +18,8 @@ export interface InstallStatus {
     users: number | null;
     tables: number | null;
   };
-  requirements?: { php: string; phpOk: boolean; extensions: Record<string, boolean> };
+  /** `missingFiles`: the hidden files of the package that the upload left out. An older server does not say. */
+  requirements?: { php: string; phpOk: boolean; extensions: Record<string, boolean>; missingFiles?: string[] };
   csrfToken?: string;
 }
 
@@ -31,6 +32,8 @@ export interface InstallCron {
   phpBinaryFound: boolean;
   /** cron.php with its key, for a hosting that calls an address. An older server does not send it, and only the administrator gets it. */
   urlPath?: string | null;
+  /** The user the website runs as, whose crontab the line belongs in. Null when PHP cannot tell. */
+  user?: string | null;
 }
 
 /** A failed installer call: the server's code and its sentence. */

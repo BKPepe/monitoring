@@ -208,6 +208,16 @@ describe('Aktivní výstrahy (R65)', () => {
     const panel = await alertsPanel();
     await waitFor(() => expect(within(panel).getByText(/Stav neznámý: 1/)).toBeTruthy());
     expect(within(panel).queryByText(/všechny sledované služby jsou online/)).toBeNull();
+    // The figure above it: no outage is known, which is not the same as none.
+    expect(within(tile('Výpadky')).getByText('Stav neznámý: 1')).toBeTruthy();
+    expect(screen.queryByText(NO_OUTAGES)).toBeNull();
+  });
+
+  it('známé stavy bez výpadku: dlaždice Výpadky to řekne o všech', async () => {
+    const monitors = [MONITORS[0], { ...MONITORS[1], status: 'maintenance' }];
+    vi.stubGlobal('fetch', vi.fn(api({ monitors: () => Promise.resolve(json({ monitors })) })));
+    renderPage();
+    await waitFor(() => expect(within(tile('Výpadky')).getByText(NO_OUTAGES)).toBeTruthy());
   });
 
   it('nenačtený seznam: karta nemá počet 0', async () => {

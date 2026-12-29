@@ -68,6 +68,7 @@ function AskedQuestion({ question, from, answer }: Asked) {
   return (
     <DialogContent
       role="alertdialog"
+      holdsInput={field !== undefined}
       className="max-w-md"
       showClose={false}
       {...(text === null ? { 'aria-describedby': undefined } : {})}

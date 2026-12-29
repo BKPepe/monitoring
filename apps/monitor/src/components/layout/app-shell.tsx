@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Navigate, Outlet, useLocation, useMatches, useNavigate } from 'react-router';
+import { Navigate, Outlet, useBlocker, useLocation, useMatches, type BlockerFunction } from 'react-router';
 import { Sidebar } from './sidebar';
 import { Header } from './header';
 import { Footer } from './footer';
@@ -11,7 +11,7 @@ import { useUpdateStatus } from '@/api/use-update-status';
 import { AskDialog } from '@/components/ask-dialog';
 import { CollectorHealthBanner } from '@/components/collector-health-banner';
 import { ReauthDialog } from '@/components/reauth-dialog';
-import { ShellProvider, useShellChrome } from './shell-context';
+import { ShellProvider, useShellChrome, useShellUnsaved } from './shell-context';
 import { knownAttention, useShellCounts } from './use-shell-counts';
 
 /**
@@ -25,6 +25,8 @@ import { useSession } from '@/api/use-session';
 import { ApiError } from '@/api/app-api';
 import { useLanguage } from '@/context/language-context';
 import { useFocusTrap } from '@/lib/use-focus-trap';
+import { useMediaQuery } from '@/lib/use-media-query';
+import { confirmed } from '@/lib/ask';
 import { ErrorState, LoadingState } from '@/components/ui/states';
 import { NotFoundPage } from '@/pages/not-found';
 
@@ -46,9 +48,47 @@ function readCollapsed(): boolean {
   }
 }
 
+/** Whether to go on and lose what is typed on the page. */
+const discard = (t: ReturnType<typeof useLanguage>['t']) =>
+  confirmed({
+    text: t('shell.unsaved', 'Zahodit neuložené změny? Co je na stránce rozepsané, se ztratí.'),
+    action: t('shell.unsaved_discard', 'Zahodit změny'),
+    danger: true,
+  });
+
+/**
+ * One question for every way off a page with unsaved input: a link, the menu,
+ * the search and Back. Never on the way to the sign-in, where the page goes
+ * because the session has ended and a question could not keep it.
+ */
+function useLeaveGuard(unsaved: boolean, onBlocked: () => void) {
+  const { t } = useLanguage();
+  const blocker = useBlocker(
+    React.useCallback<BlockerFunction>(
+      ({ currentLocation, nextLocation }) =>
+        unsaved && nextLocation.pathname !== currentLocation.pathname && nextLocation.pathname !== '/setup',
+      [unsaved]
+    )
+  );
+  // Every blocked step is a new blocker. Back pressed twice blocks twice, asks
+  // once, and the answer is for the last one.
+  const latest = React.useRef(blocker);
+  const asking = React.useRef(false);
+  React.useEffect(() => {
+    latest.current = blocker;
+    if (blocker.state !== 'blocked' || asking.current) return;
+    asking.current = true;
+    onBlocked();
+    void discard(t).then((leave) => {
+      asking.current = false;
+      if (leave) latest.current.proceed?.();
+      else latest.current.reset?.();
+    });
+  }, [blocker, onBlocked, t]);
+}
+
 function AppShellInner() {
   const { t } = useLanguage();
-  const navigate = useNavigate();
   // The rail is a per-browser preference: remembered, and harmless to lose.
   const [collapsed, setCollapsed] = React.useState(readCollapsed);
   React.useEffect(() => {
@@ -68,95 +108,10 @@ function AppShellInner() {
   const isUnknownAddress = useMatches().some((m) => (m.handle as { notFound?: boolean } | undefined)?.notFound);
 
   const isLoggedOut = !(session?.authenticated && session.user);
-
-  // Global search index (⌘K): pages + real monitors.
-  // It used to be a static list of four pages and clicking led nowhere.
-  // The list is asked for once, when the server has said who is signed in:
-  // before that the answer is a refusal, and another language changes no name.
-  const [searchMonitors, setSearchMonitors] = React.useState<{ id: number; name: string; target?: string }[]>([]);
-  React.useEffect(() => {
-    if (isLoggedOut) return;
-    let active = true;
-    fetch('/status/api.php?action=monitors', { credentials: 'include' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (active && Array.isArray(data?.monitors)) setSearchMonitors(data.monitors);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [isLoggedOut]);
-
-  const searchIndex = React.useMemo(
-    () => [
-      { id: 'p-/', label: t('nav.dashboard', 'Dashboard'), group: t('search.group_pages', 'Stránky'), hint: '/' },
-      {
-        id: 'p-/infrastructure',
-        label: t('nav.infrastructure', 'Infrastruktura'),
-        group: t('search.group_pages', 'Stránky'),
-        hint: '/infrastructure',
-      },
-      {
-        id: 'p-/websites',
-        label: t('nav.websites', 'Weby'),
-        group: t('search.group_pages', 'Stránky'),
-        hint: '/websites',
-      },
-      {
-        id: 'p-/incidents',
-        label: t('nav.incidents', 'Incidenty'),
-        group: t('search.group_pages', 'Stránky'),
-        hint: '/incidents',
-      },
-      {
-        id: 'p-/insights',
-        label: t('nav.insights', 'Insights'),
-        group: t('search.group_pages', 'Stránky'),
-        hint: '/insights',
-      },
-      {
-        id: 'p-/reports',
-        label: t('nav.reports', 'Výkazy a SLA'),
-        group: t('search.group_pages', 'Stránky'),
-        hint: '/reports',
-      },
-      ...(isAdmin
-        ? [
-            {
-              id: 'p-/settings',
-              label: t('nav.settings', 'Nastavení'),
-              group: t('search.group_pages', 'Stránky'),
-              hint: '/settings',
-            },
-            {
-              id: 'p-/api-agents',
-              label: t('nav.api-agents', 'API a agenti'),
-              group: t('search.group_pages', 'Stránky'),
-              hint: '/api-agents',
-            },
-          ]
-        : []),
-      ...searchMonitors.map((m) => ({
-        id: `m-${m.id}`,
-        label: m.name,
-        group: t('search.group_monitors', 'Monitory'),
-        hint: m.target,
-      })),
-    ],
-    [t, searchMonitors, isAdmin]
-  );
-
-  const onSearchSelect = React.useCallback(
-    (result: { id: string; hint?: string }) => {
-      if (result.id.startsWith('p-')) {
-        navigate(result.id.slice(2));
-      } else if (result.id.startsWith('m-')) {
-        navigate(`/infrastructure/${result.id.slice(2)}`);
-      }
-    },
-    [navigate]
-  );
+  // Remembered for the way to the sign-in: only a tab that was signed in can
+  // say that the sign-in has ended.
+  const [wasSignedIn, setWasSignedIn] = React.useState(false);
+  if (!isLoggedOut && !wasSignedIn) setWasSignedIn(true);
 
   const userName =
     session?.authenticated && session.user ? session.user.username : t('user_menu.logged_out', 'Nepřihlášen');
@@ -165,15 +120,19 @@ function AppShellInner() {
   const counts = useShellCounts(!isLoggedOut);
   const update = useUpdateStatus(isAdmin);
   const chrome = useShellChrome();
+  const unsaved = useShellUnsaved();
+  useLeaveGuard(unsaved, closeMobileNav);
 
   // Refresh: the page's own refetch when it registered one (usePageChrome),
-  // otherwise the page is mounted anew, which refetches everything it shows.
-  // The counts in the sidebar and the bell refresh with it either way.
+  // otherwise the page is mounted anew, which refetches everything it shows,
+  // a half filled form included. The counts in the sidebar and the bell
+  // refresh with it either way.
   const [pageKey, setPageKey] = React.useState(0);
   const onRefresh = React.useCallback(async () => {
+    if (unsaved && !chrome.onRefresh && !(await discard(t))) return;
     const page = chrome.onRefresh ? Promise.resolve(chrome.onRefresh()) : Promise.resolve(setPageKey((k) => k + 1));
     await Promise.allSettled([page, counts.refresh()]);
-  }, [chrome, counts]);
+  }, [chrome, counts, unsaved, t]);
 
   // A new page closes the drawer: "Více" is a way somewhere, not a place.
   // Compared during render (React's pattern for state that follows a prop),
@@ -183,6 +142,10 @@ function AppShellInner() {
     setDrawerPath(location.pathname);
     setMobileNavOpen(false);
   }
+  // From lg up CSS hides the drawer. A tablet turned with it open kept a page
+  // that did not scroll, and nothing on the screen said why.
+  const wide = useMediaQuery('(min-width: 1024px)');
+  if (wide && mobileNavOpen) setMobileNavOpen(false);
 
   // Escape closes the mobile nav - otherwise there's no way out of it
   // on a touch device with a keyboard.
@@ -245,8 +208,11 @@ function AppShellInner() {
   }
   if (!session.authenticated) {
     if (isUnknownAddress) return <NotFoundPage variant="public" />;
+    const query = new URLSearchParams();
     const next = location.pathname + location.search;
-    return <Navigate to={`/setup${next && next !== '/' ? `?next=${encodeURIComponent(next)}` : ''}`} replace />;
+    if (next !== '/') query.set('next', next);
+    if (wasSignedIn) query.set('ended', '1');
+    return <Navigate to={{ pathname: '/setup', search: query.toString() }} replace />;
   }
 
   const statusCard = (collapsedRail: boolean) => (
@@ -322,8 +288,7 @@ function AppShellInner() {
           {t('shell.skip_to_content', 'Přeskočit na obsah')}
         </a>
         <Header
-          searchResults={searchIndex}
-          onSearchSelect={onSearchSelect}
+          isAdmin={isAdmin}
           findings={counts.findings}
           findingsState={counts.findingsState}
           openIncidents={counts.openIncidents}

@@ -15,6 +15,13 @@ describe('oauthStartUrl', () => {
     expect(oauthStartUrl('github')).toBe('/status/api.php?action=oauth_start&provider=github');
   });
 
+  it('names the page to go on to after the sign-in', () => {
+    expect(oauthStartUrl('github', '/infrastructure/12?tab=net&days=7')).toBe(
+      '/status/api.php?action=oauth_start&provider=github&next=%2Finfrastructure%2F12%3Ftab%3Dnet%26days%3D7'
+    );
+    expect(oauthStartUrl('github', null)).toBe('/status/api.php?action=oauth_start&provider=github');
+  });
+
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.resetModules();
@@ -72,10 +79,10 @@ describe('oauthProblemText', () => {
   });
 
   it('words every reason the server sends', () => {
-    const texts = (['state', 'unavailable', 'denied', 'provider', 'not_linked', 'link_session'] as const).map((p) =>
-      oauthProblemText(p, 'GitLab', t)
+    const texts = (['state', 'unavailable', 'denied', 'provider', 'not_linked', 'link_session', 'taken'] as const).map(
+      (p) => oauthProblemText(p, 'GitLab', t)
     );
-    expect(new Set(texts).size).toBe(6);
+    expect(new Set(texts).size).toBe(7);
     expect(texts.every((x) => x.length > 20)).toBe(true);
   });
 
@@ -83,6 +90,13 @@ describe('oauthProblemText', () => {
   it('reads link_session as its own reason, not as a provider failure', () => {
     expect(readOauthOutcome('?oauth_error=link_session&provider=github')?.problem).toBe('link_session');
     expect(oauthProblemText('link_session', null, t)).toContain('Nic se nepropojilo');
+  });
+
+  it('says when another user has the account linked already', () => {
+    expect(readOauthOutcome('?oauth_error=taken&provider=github')?.problem).toBe('taken');
+    expect(oauthProblemText('taken', 'GitHub', t)).toBe(
+      'Tenhle účet GitHub už má propojený jiný uživatel. Nic se nepropojilo.'
+    );
   });
 });
 

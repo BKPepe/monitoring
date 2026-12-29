@@ -104,6 +104,19 @@ const onlineCount = () => screen.queryByText(/^\d+ z \d+ online$/)?.textContent 
 /** The closed line named `title`, with the fact it shows without being opened. */
 const closedLine = (title: string) => screen.queryByRole('heading', { level: 2, name: title })?.parentElement ?? null;
 
+const announcedIncident = {
+  id: 5,
+  title: 'Stěhování serveru',
+  status: 'investigating',
+  impact: 'major',
+  monitorId: null,
+  createdAt: '23.09.2026 09:00:12',
+  resolvedAt: null,
+  durationSecs: null,
+  updates: [],
+  postmortem: null,
+};
+
 describe('Veřejná stránka: selhané incidenty a události se nezamlčí (R176)', () => {
   const failing = (what: string, answer: Response = failAll()) => {
     const base = answering([monitor(1, 'Web', 'up')]);
@@ -139,6 +152,106 @@ describe('Veřejná stránka: selhané incidenty a události se nezamlčí (R176
     clock += 60 * 60_000;
     failing('action=regions', json({}));
     expect(await screen.findByText('Místa měření se nepodařilo načíst.')).toBeTruthy();
+  });
+
+  it('procenta dostupnosti vrátí 500 nebo přijdou bez čísel: stránka řekne, že je nezná', async () => {
+    failing('action=uptime_windows');
+    expect(await screen.findByText('Dostupnost v procentech se nepodařilo načíst.')).toBeTruthy();
+    cleanup();
+    clock += 60 * 60_000;
+    failing('action=uptime_windows', json({}));
+    expect(await screen.findByText('Dostupnost v procentech se nepodařilo načíst.')).toBeTruthy();
+  });
+
+  it('stránka jen se stavem procenta neukazuje, tak o nich ani nemluví', async () => {
+    const base = answering([monitor(1, 'Web', 'up')]);
+    const asked: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        asked.push(url);
+        if (url.includes('action=uptime_windows') || url.includes('action=daily_uptime')) return failAll();
+        if (!url.includes('action=status_page')) return base(url);
+        const shown = { showRegions: true, showEvents: true, showIncidents: true, showUptime: true };
+        return json({ title: 'Weby', monitorIds: [1], displayOptions: { ...shown, detailLevel: 'status' } });
+      })
+    );
+    renderPage('/public?page=weby');
+    expect(await screen.findByText('Denní historii dostupnosti se nepodařilo načíst.')).toBeTruthy();
+    expect(asked.some((url) => url.includes('action=uptime_windows'))).toBe(true);
+    expect(screen.queryByText('Dostupnost v procentech se nepodařilo načíst.')).toBeNull();
+  });
+
+  it('incidenty nepřišly nikdy a pak neodpoví nic: stránka je dál nezná', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      let broken = 'action=incidents';
+      const base = answering([monitor(1, 'Web', 'up')]);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => (String(input).includes(broken) ? failAll() : base(String(input))))
+      );
+      renderPage();
+      expect(await screen.findByText(/Incidenty se nepodařilo načíst/)).toBeTruthy();
+      broken = 'action=';
+      clock += 60 * 60_000;
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(await screen.findByText('Stav se nepodařilo zjistit')).toBeTruthy();
+      expect(screen.getByText(/Incidenty se nepodařilo načíst/)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('když se neobnoví jen incidenty, platí poslední známé a stránka to řekne, ať jsou, nebo nejsou', async () => {
+    const stale = 'Incidenty se nepodařilo obnovit, platí poslední známý stav.';
+    for (const known of [[], [announcedIncident]]) {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        let broken = '';
+        const base = answering([monitor(1, 'Web', 'up')]);
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (broken !== '' && url.includes(broken)) return failAll();
+            if (url.includes('action=incidents')) return json({ incidents: [], manualIncidents: known });
+            if (url.includes('action=uptime_windows'))
+              return json({ windows: { 1: { h24: 100, d7: 100, d30: 99.5, d90: 99.7, since: null } } });
+            return base(url);
+          })
+        );
+        renderPage();
+        expect(await screen.findByText(/^99,50/)).toBeTruthy();
+        await waitFor(() => expect(screen.queryAllByText('Stěhování serveru')).toHaveLength(known.length));
+        expect(screen.queryByText(stale)).toBeNull();
+
+        // Everything else keeps answering. The percentages keep their last figures without a word.
+        broken = 'action=incidents';
+        clock += 60 * 60_000;
+        act(() => vi.advanceTimersByTime(60_000));
+        expect(await screen.findByText(stale)).toBeTruthy();
+        expect(screen.queryAllByText('Stěhování serveru')).toHaveLength(known.length);
+        broken = 'action=uptime_windows';
+        clock += 60 * 60_000;
+        act(() => vi.advanceTimersByTime(60_000));
+        await waitFor(() => expect(screen.queryByText(stale)).toBeNull());
+        expect(screen.getByText(/^99,50/)).toBeTruthy();
+        expect(screen.queryByText('Dostupnost v procentech se nepodařilo načíst.')).toBeNull();
+
+        // Nothing answers: the headline says so, and that is enough.
+        broken = 'action=';
+        clock += 60 * 60_000;
+        act(() => vi.advanceTimersByTime(60_000));
+        expect(await screen.findByText('Stav se nepodařilo zjistit')).toBeTruthy();
+        expect(screen.queryByText(stale)).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+      cleanup();
+      clock += 60 * 60_000;
+    }
   });
 
   it('když všechno odpoví, žádná hláška není', async () => {
@@ -225,10 +338,10 @@ describe('Veřejná stránka: selhání není „vše v pořádku“ (W1-A1)', (
     await waitFor(() => expect(onlineCount()).toBe('1 z 1 online'));
   });
 
-  it('zhoršená nebo mlčící služba: „částečně omezen“, nikdy „všechny online“', async () => {
+  it('zhoršená služba nebo neznámý stav: „částečně omezen“, nikdy „všechny online“', async () => {
     const api = answering([
       monitor(1, 'E-shop', 'up'),
-      monitor(2, 'Web', 'up', { agentSilent: true }),
+      monitor(2, 'Proces', 'unknown', { statusKey: 'unknown_stale' }),
       monitor(3, 'Discord', 'warning'),
     ]);
     vi.stubGlobal(
@@ -240,6 +353,59 @@ describe('Veřejná stránka: selhání není „vše v pořádku“ (W1-A1)', (
     expect(await screen.findByText('Provoz je částečně omezen')).toBeTruthy();
     expect(screen.getByText('2 služby hlásí zhoršení nebo neznámý stav')).toBeTruthy();
     expect(screen.queryByText('Všechny systémy jsou online')).toBeNull();
+  });
+
+  it('co čeká na data, ani agent, který mlčí vedle služby, která odpovídá, nadpis nezežloutnou (jako odznak)', async () => {
+    const api = answering([
+      monitor(1, 'E-shop', 'up'),
+      monitor(2, 'TeamSpeak', 'up', { statusKey: 'up', agentSilent: true }),
+      monitor(3, 'Noční záloha', 'unknown', { type: 'heartbeat', statusKey: 'unknown_new' }),
+    ]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => api(String(input)))
+    );
+    renderPage();
+
+    expect(await screen.findByText('Všechny systémy jsou online')).toBeTruthy();
+    // "2 z 3 online" under that headline would say the opposite.
+    expect(screen.getByText('2 z 2 online, čeká na data: 1')).toBeTruthy();
+    expect(screen.queryByText('Agent mlčí')).toBeNull();
+    expect(screen.getAllByText('Čeká na data')).toHaveLength(1);
+  });
+
+  it('?page= jen s tím, co čeká na data: nic zeleného, a proč', async () => {
+    const api = answering(
+      [
+        monitor(1, 'E-shop', 'up'),
+        monitor(3, 'Noční záloha', 'unknown', { type: 'heartbeat', statusKey: 'unknown_new' }),
+      ],
+      { pageIds: [3] }
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => api(String(input)))
+    );
+    renderPage('/public?page=zalohy');
+
+    expect(await screen.findByText('Služby na této stránce zatím čekají na data.')).toBeTruthy();
+    expect(screen.getByText('Stav služeb nelze ověřit')).toBeTruthy();
+    expect(screen.queryByText('Všechny systémy jsou online')).toBeNull();
+  });
+
+  it('ohlášená údržba služby na vypnutém stroji zůstane údržbou, i když jeho agent mlčí', async () => {
+    const api = answering([
+      monitor(1, 'E-shop', 'up'),
+      monitor(2, 'TeamSpeak', 'maintenance', { statusKey: 'maintenance', agentSilent: true }),
+    ]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => api(String(input)))
+    );
+    renderPage();
+
+    expect(await screen.findByText('1 služba v plánované údržbě')).toBeTruthy();
+    expect(screen.queryByText('Provoz je částečně omezen')).toBeNull();
   });
 
   it('výpadek má přednost před zhoršením; jediná služba mimo provoz je v nadpisu jménem', async () => {
@@ -269,8 +435,8 @@ describe('Veřejná stránka: selhání není „vše v pořádku“ (W1-A1)', (
     expect(await screen.findByText('100,00 %')).toBeTruthy();
   });
 
-  it('jen neznámý stav (nikdy nehlášeno) také není „všechny online“', async () => {
-    const api = answering([monitor(1, 'E-shop', 'up'), monitor(2, 'Nový web', 'unknown')]);
+  it('neznámý stav od staršího serveru bez klíče, už kontrolovaný, také není „všechny online“', async () => {
+    const api = answering([monitor(1, 'E-shop', 'up'), monitor(2, 'Web', 'unknown')]);
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => api(String(input)))

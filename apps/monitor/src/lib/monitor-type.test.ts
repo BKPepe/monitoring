@@ -6,9 +6,11 @@ import {
   isProbeMonitor,
   isPublicByDefault,
   isTeamSpeakMonitor,
+  monitorAddress,
   monitorTypeLabel,
   monitorTypeProfile,
   normalizeMonitorType,
+  ownCategory,
 } from './monitor-type';
 
 const t = (key: string, params?: Record<string, string | number> | string, fallback?: string) =>
@@ -19,6 +21,34 @@ describe('normalizeMonitorType', () => {
     expect(normalizeMonitorType('AGENT_SERVICE')).toBe('agent_service');
     expect(normalizeMonitorType('  OpenWrt ')).toBe('openwrt');
     expect(normalizeMonitorType(null)).toBe('');
+  });
+});
+
+describe('monitorAddress', () => {
+  // The same cases as bk_monitor_address() in run_tests.php.
+  it.each([
+    ['port', 'example.com', 8080, 'example.com:8080'],
+    ['port', 'example.com', null, 'example.com'],
+    ['port', 'http://example.com:8080/x', 80, 'http://example.com:8080/x'],
+    ['port', 'https://example.com/a:1', 8443, 'example.com:8443'],
+    ['minecraft', '2a06:98c1::3', 25570, '[2a06:98c1::3]:25570'],
+    ['minecraft', '[2a06:98c1::3]', 25570, '[2a06:98c1::3]:25570'],
+    ['minecraft', 'mc.example.com:25570', 25565, 'mc.example.com:25570'],
+    ['teamspeak', 'ts.example.org:9988', 10011, 'ts.example.org:9988'],
+    ['teamspeak', 'ts.example.org', 10011, 'ts.example.org'],
+    ['web', 'https://example.com', 443, 'https://example.com'],
+    ['openwrt', '192.168.1.1', 80, '192.168.1.1'],
+    ['agent_service', 'sshd', 22, 'sshd:22'],
+    ['agent_service', '', 51820, 'port 51820'],
+    ['vps', null, null, ''],
+  ])('%s %s (port %s) is %s', (type, target, port, address) => {
+    expect(monitorAddress({ type, target, port })).toBe(address);
+  });
+});
+
+describe('ownCategory', () => {
+  it('is what somebody chose, and nothing for the default of the column', () => {
+    expect([' Weby ', 'Ostatní', '', null, undefined].map(ownCategory)).toEqual(['Weby', '', '', '', '']);
   });
 });
 
@@ -64,8 +94,25 @@ describe('monitorTypeProfile', () => {
 
   it('treats port, teamspeak, minecraft and discord as the same network probe', () => {
     for (const type of ['port', 'teamspeak', 'minecraft', 'discord', 'dns']) {
-      expect(monitorTypeProfile(type), type).toEqual(monitorTypeProfile('web'));
+      expect({ ...monitorTypeProfile(type), card: 'web' }, type).toEqual(monitorTypeProfile('web'));
     }
+  });
+
+  it('knows of every type of the server whether its page has a card of its own', () => {
+    const php = readFileSync(join(__dirname, '../../../status/functions.php'), 'utf8');
+    const server = php.match(/const BK_MONITOR_TYPES = \[([^\]]*)\];/)?.[1] ?? '';
+    const types = [...server.matchAll(/'([a-z_]+)'/g)].map((x) => x[1]);
+    expect(Object.fromEntries(types.map((type) => [type, monitorTypeProfile(type).card]))).toEqual({
+      web: 'web',
+      port: null,
+      vps: null,
+      openwrt: null,
+      minecraft: 'minecraft',
+      teamspeak: 'teamspeak',
+      discord: 'discord',
+      heartbeat: 'heartbeat',
+      agent_service: null,
+    });
   });
 
   it('gives a vps and an openwrt router the full machine, a response only to the router', () => {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { ApiAgentsPage } from './api-agents';
@@ -54,6 +54,37 @@ describe('API a agenti: seznam agentů', () => {
     show(() => json({ error: 'database_unavailable' }, 500));
     expect(await screen.findByText('Seznam agentů se nepodařilo načíst.')).toBeTruthy();
     expect(screen.queryByText(/Žádní registrovaní agenti/)).toBeNull();
+  });
+
+  it('po selhání jde seznam načíst znovu, bez obnovení stránky', async () => {
+    let fail = true;
+    show(() =>
+      fail ? json({ error: 'database_unavailable' }, 500) : json({ monitors: [monitor(1, 'Router doma', 'openwrt')] })
+    );
+    const retry = await screen.findByRole('button', { name: 'Zkusit znovu' });
+    fail = false;
+    fireEvent.click(retry);
+    expect(await screen.findByText('Router doma')).toBeTruthy();
+    expect(screen.queryByText('Seznam agentů se nepodařilo načíst.')).toBeNull();
+  });
+
+  it('adresa je s portem, a kdo žádnou nemá, tomu se nepíše „Cíl:“ bez cíle', async () => {
+    show(() =>
+      json({
+        monitors: [
+          monitor(1, 'Herní server', 'minecraft', {
+            agentLastSeen: 1_790_000_000,
+            target: 'mc.example.test',
+            port: 25570,
+          }),
+          monitor(2, 'Router doma', 'openwrt', { target: '', os: 'OpenWrt 25.12' }),
+        ],
+      })
+    );
+    const card = async (name: string) => (await screen.findByText(name)).closest('.bg-inset')?.textContent ?? '';
+    expect(await card('Herní server')).toContain('OS: — · Cíl: mc.example.test:25570');
+    expect(await card('Router doma')).toContain('OS: OpenWrt 25.12');
+    expect(await card('Router doma')).not.toContain('Cíl');
   });
 
   it('„aktuální verze“ jen tehdy, když je s čím porovnat', async () => {
@@ -155,12 +186,14 @@ describe('API a agenti: seznam agentů', () => {
           monitor(4, 'Minecraft', 'minecraft'),
           monitor(5, 'donald.example', 'web'),
           monitor(6, 'router-status', 'web'),
+          // Figures of a hosting come from a script the server asks, no agent sends them.
+          monitor(7, 'Web s cPanelem', 'web', { details: { cpanel_stats: { disk: { percent: 41 } } } }),
         ],
       })
     );
     expect(await screen.findByText('Router doma')).toBeTruthy();
     expect(screen.getByText('TeamSpeak s agentem')).toBeTruthy();
-    for (const name of ['TeamSpeak bez agenta', 'Minecraft', 'donald.example', 'router-status']) {
+    for (const name of ['TeamSpeak bez agenta', 'Minecraft', 'donald.example', 'router-status', 'Web s cPanelem']) {
       expect(screen.queryByText(name)).toBeNull();
     }
   });

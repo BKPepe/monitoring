@@ -41,7 +41,7 @@ const BK_SHARED_KERNELS = ['openvz', 'lxc', 'lxc-libvirt', 'systemd-nspawn', 'do
  * monitor is in maintenance only the history is written, and what is still
  * wrong when the window ends is judged then.
  *
- * @param array<string, mixed> $cur agent_type, uptime, oom_kills, virtualization, smart, ups_status, ups_battery_pct,
+ * @param array<string, mixed> $cur agent_type, uptime, oom_kills, virtualization, smart, btrfs_errors, ups_status, ups_battery_pct,
  *        restart_services, failed_units (bk_failed_units_read) and filesystems of this report
  * @param array<string, mixed> $state last_details
  * @param callable(): list<array<string, mixed>> $device the monitors of the device (bk_restart_device), read only when a rule asks
@@ -61,6 +61,7 @@ function bk_machine_alert_eval(array $cur, array $state, bool $in_window, callab
         'services_failed' => is_array($state['services_failed'] ?? null) ? $state['services_failed'] : null,
         'units_failed' => is_array($state['units_failed'] ?? null) ? $state['units_failed'] : null,
         'fs_readonly' => is_array($state['fs_readonly'] ?? null) ? $state['fs_readonly'] : null,
+        'btrfs_seen' => bk_btrfs_seen(bk_ranged_int($cur['btrfs_errors'] ?? null, 0, 2 ** 53), $state['btrfs_seen'] ?? null, $now),
     ];
     $router = ($cur['agent_type'] ?? null) === 'openwrt';
     $events = [];
@@ -118,6 +119,23 @@ function bk_machine_alert_eval(array $cur, array $state, bool $in_window, callab
     [$st, $mount_events] = bk_readonly_rule($st, $cur['filesystems'] ?? null, $state['filesystems'] ?? null, $in_window, $now);
     $events = [...$events, ...$unit_events, ...$mount_events];
     return ['events' => $events, 'state' => $st, 'rebooted' => $rebooted];
+}
+
+/**
+ * The errors Btrfs has counted and when the count last changed. The disk keeps
+ * it through restarts until somebody resets it, so the number alone says
+ * nothing about now. A report without it changes nothing. The first number is
+ * news as well, nobody can tell how old it is, and so is a smaller one: the
+ * count was reset and there are errors again. Pure.
+ *
+ * @return array{errors: int, at: ?int}|null
+ */
+function bk_btrfs_seen(?int $errors, mixed $seen, int $now): ?array {
+    $seen = is_array($seen) ? ['errors' => (int)($seen['errors'] ?? 0), 'at' => bk_ranged_int($seen['at'] ?? null, 1, 4102444800)] : null;
+    if ($errors === null || $errors === ($seen['errors'] ?? null)) {
+        return $seen;
+    }
+    return ['errors' => $errors, 'at' => $errors > 0 ? $now : null];
 }
 
 /**

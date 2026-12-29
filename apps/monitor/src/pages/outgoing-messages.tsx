@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Input } from '@/components/ui/input';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/states';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { channelLabel, deliveryLabel, deliveryOf, kindLabel, methodLabel } from '@/lib/outgoing-message';
+import { channelLabel, deliveryLabel, deliveryOf, kindLabel, methodLabel, recipientText } from '@/lib/outgoing-message';
 import { cn } from '@/lib/utils';
 
 /** Badge colour per result. Unconfirmed is amber: nobody knows it arrived, and green would say it did. */
@@ -140,6 +140,8 @@ export function OutgoingMessagesPage() {
   const [loading, setLoading] = React.useState(true);
   const [loadingMore, setLoadingMore] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  /** An older page that did not come. What is loaded stays on the screen. */
+  const [moreError, setMoreError] = React.useState<string | null>(null);
   const [detail, setDetail] = React.useState<OutgoingMessage | null>(null);
   /**
    * Which request the screen belongs to. Flipping two filters quickly can
@@ -153,6 +155,7 @@ export function OutgoingMessagesPage() {
     const mine = ++request.current;
     setLoading(true);
     setError(null);
+    setMoreError(null);
     try {
       const data = await appApi.getOutgoingMessages({
         kind: kind || undefined,
@@ -200,6 +203,7 @@ export function OutgoingMessagesPage() {
     if (cursor === null) return;
     const mine = request.current;
     setLoadingMore(true);
+    setMoreError(null);
     try {
       const data = await appApi.getOutgoingMessages({
         kind: kind || undefined,
@@ -219,7 +223,7 @@ export function OutgoingMessagesPage() {
       setCursor(data.nextCursor ?? null);
     } catch (err) {
       if (mine !== request.current) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setMoreError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoadingMore(false);
     }
@@ -261,7 +265,7 @@ export function OutgoingMessagesPage() {
         actions={
           <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading} className="gap-2">
             <RefreshCw aria-hidden="true" className={loading ? 'animate-spin' : undefined} />
-            {t('outgoing.refresh', 'Obnovit')}
+            {t('common.refresh', 'Obnovit')}
           </Button>
         }
       />
@@ -314,7 +318,7 @@ export function OutgoingMessagesPage() {
               {t('outgoing.filter_kind', 'Druh zprávy')}
             </label>
             <select id="outgoing-kind" value={kind} onChange={(e) => setKind(e.target.value)} className={selectCls}>
-              <option value="">{t('outgoing.filter_all', 'Vše')}</option>
+              <option value="">{t('common.all', 'Vše')}</option>
               {options.kinds.map((k) => (
                 <option key={k} value={k}>
                   {kindLabel(k, t)}
@@ -333,7 +337,7 @@ export function OutgoingMessagesPage() {
               onChange={(e) => setChannel(e.target.value)}
               className={selectCls}
             >
-              <option value="">{t('outgoing.filter_all', 'Vše')}</option>
+              <option value="">{t('common.all', 'Vše')}</option>
               {options.channels.map((c) => (
                 <option key={c} value={c}>
                   {channelLabel(c, t)}
@@ -429,7 +433,7 @@ export function OutgoingMessagesPage() {
                         <span className="truncate">{monitorNames(e) ?? e.subject}</span>
                       )}
                       <span className="text-muted-foreground flex gap-3">
-                        <span className="figure min-w-0 truncate">{e.recipient ?? '—'}</span>
+                        <span className="figure min-w-0 truncate">{recipientText(e) ?? '—'}</span>
                         <span className="figure ml-auto shrink-0">{new Date(e.atIso).toLocaleString(locale)}</span>
                       </span>
                       {(d === 'failed' || d === 'unknown') && (
@@ -475,7 +479,7 @@ export function OutgoingMessagesPage() {
                         <TableCell>
                           <Badge variant="neutral">{channelLabel(e.channel, t)}</Badge>
                         </TableCell>
-                        <TableCell className="figure max-w-[14rem] truncate">{e.recipient ?? '—'}</TableCell>
+                        <TableCell className="figure max-w-[14rem] truncate">{recipientText(e) ?? '—'}</TableCell>
                         {/* Takes what the other columns leave. With widths of its own
                           and the reason in one more column, the table was wider than
                           a laptop's screen and the button at its end out of sight. */}
@@ -507,13 +511,22 @@ export function OutgoingMessagesPage() {
               </Table>
             </div>
 
+            {moreError && (
+              <ErrorState
+                message={t(
+                  'outgoing.more_failed',
+                  { err: moreError },
+                  `Older messages could not be loaded: ${moreError}`
+                )}
+              />
+            )}
             <div className="flex items-center justify-between gap-3">
               <p className="text-muted-foreground text-2xs">
                 {t('outgoing.loaded_count', { n: entries.length }, `${entries.length} messages loaded`)}
               </p>
               {cursor !== null && (
                 <Button variant="outline" size="sm" onClick={() => void loadMore()} disabled={loadingMore}>
-                  {loadingMore ? t('outgoing.loading_more', 'Načítám…') : t('outgoing.load_more', 'Načíst starší')}
+                  {loadingMore ? t('common.loading', 'Načítám…') : t('outgoing.load_more', 'Načíst starší')}
                 </Button>
               )}
             </div>
@@ -524,7 +537,7 @@ export function OutgoingMessagesPage() {
       {/* The detail exists because the interesting part - the whole error from
           the channel - does not fit in a table cell and must not be cut off. */}
       <Dialog open={detail !== null} onOpenChange={(open) => !open && setDetail(null)}>
-        <DialogContent>
+        <DialogContent holdsInput={false}>
           <DialogHeader>
             <DialogTitle>{detail ? kindLabel(detail.kind, t, detail.alertTone, detail.status) : ''}</DialogTitle>
           </DialogHeader>
@@ -532,7 +545,7 @@ export function OutgoingMessagesPage() {
             <dl className="space-y-2 px-5 pb-5 text-xs">
               <DetailRow label={t('outgoing.col_time', 'ČAS')} value={new Date(detail.atIso).toLocaleString(locale)} />
               <DetailRow label={t('outgoing.col_channel', 'KANÁL')} value={channelLabel(detail.channel, t)} />
-              <DetailRow label={t('outgoing.col_recipient', 'PŘÍJEMCE')} value={detail.recipient} />
+              <DetailRow label={t('outgoing.col_recipient', 'PŘÍJEMCE')} value={recipientText(detail)} />
               <DetailRow label={t('outgoing.col_subject', 'PŘEDMĚT')} value={detail.subject} />
               <DetailRow label={t('outgoing.detail_method', 'ZPŮSOB ODESLÁNÍ')} value={methodLabel(detail.method, t)} />
               <DetailRow
@@ -565,14 +578,14 @@ export function OutgoingMessagesPage() {
               <p className="text-muted-foreground pt-2 text-2xs">
                 {t(
                   'outgoing.detail_sent_means',
-                  'Odesláno = poskytovatel převzetí potvrdil; doručení do telefonu či schránky nepotvrzuje.'
+                  'Odesláno = poskytovatel převzetí potvrdil. Doručení do telefonu či schránky nepotvrzuje.'
                 )}
               </p>
               {deliveryOf(detail) !== 'skipped' && detail.deliveryRecorded !== true && (
                 <p className="text-muted-foreground text-2xs">
                   {t(
                     'outgoing.detail_legacy',
-                    'Záznam je starší než ukládání odpovědi poskytovatele: výsledek je odvozený z toho, zda kanál zprávu odmítl, a ze způsobu odeslání; slova poskytovatele se u něj neuložila.'
+                    'Záznam je starší než ukládání odpovědi poskytovatele: výsledek je odvozený z toho, zda kanál zprávu odmítl, a ze způsobu odeslání. Slova poskytovatele se u něj neuložila.'
                   )}
                 </p>
               )}

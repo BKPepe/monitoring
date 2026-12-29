@@ -17,28 +17,31 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout/page-header';
-import { usePageChrome } from '@/components/layout/shell-context';
+import { usePageChrome, useUnsaved } from '@/components/layout/shell-context';
 import { AnnouncementForm, AnnouncementList } from '@/components/announcements-panel';
 import { useNow } from '@/components/charts/use-chart-theme';
 import { IncidentMessage, NO_WORDS, type IncidentWords } from '@/components/incident-message';
+import { ServiceLinks } from '@/components/on-server';
 import { Button } from '@/components/ui/button';
 import { IconTile } from '@/components/ui/icon-tile';
 import { Input } from '@/components/ui/input';
 import { KeyValueList } from '@/components/ui/key-value';
 import { Panel } from '@/components/ui/panel';
 import { Pill } from '@/components/ui/pill';
-import { apiBody, appApi } from '@/api/app-api';
+import { apiAnswer, appApi } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { runningAnnouncements, type Announcement } from '@/lib/announcements';
 import { everyWhileVisible } from '@/lib/every-while-visible';
 import { updateStatusLabel, updateText, type IncidentUpdate, type ReadySentence } from '@/lib/incident-updates';
 import { formatDuration } from '@/lib/metric-format';
+import { groupOutages } from '@/lib/monitor-grouping';
+import { monitorAddress, typeAndAddress } from '@/lib/monitor-type';
 import { LoadingState, ErrorState, EmptyState } from '@/components/ui/states';
 import { ongoingIncidentCount } from '@/lib/ongoing-incidents';
 import { pluralForm } from '@/lib/plural';
 import { locationFreshness, PROBE_STALE_AFTER_MS, type ProbeRegion } from '@/lib/probe-locations';
-import { cn } from '@/lib/utils';
+import { cn, formatMs, formatPercent } from '@/lib/utils';
 
 /** The window the measurement locations and their success rate cover. */
 const REGION_DAYS = 7;
@@ -59,6 +62,8 @@ export function IncidentsPage() {
   const [incidentWords, setIncidentWords] = useState<IncidentWords>(NO_WORDS);
   const [affectedScope, setAffectedScope] = useState<string>('all');
   const [manualIncidents, setManualIncidents] = useState<any[] | null>(null);
+  // How many are closed in all: the list has the latest 50. An older server does not say.
+  const [resolvedTotal, setResolvedTotal] = useState<number | null>(null);
   const [historyLimit, setHistoryLimit] = useState(5);
   // null = not loaded yet. The lists stay null after a failed first load, so
   // "no outages" can only come from an answer that said so.
@@ -75,7 +80,8 @@ export function IncidentsPage() {
   // The expanded incident (timeline + actions) and the drafts written in it.
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [words, setWords] = useState<IncidentWords>(NO_WORDS);
-  const [postmortemText, setPostmortemText] = useState('');
+  // null = nobody touched it, and the field shows what the server has.
+  const [postmortemText, setPostmortemText] = useState<string | null>(null);
   // Which card it belongs to: "i5" an incident, "m7" the outage of a monitor that has none.
   const [actionError, setActionError] = useState<{ on: string; text: string } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -96,8 +102,7 @@ export function IncidentsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, op, ...extra }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
       loadIncidents();
       return true;
     } catch (e) {
@@ -139,6 +144,7 @@ export function IncidentsPage() {
         if (mine !== asked.current) return;
         setDbIncidents(data.incidents);
         setManualIncidents(data.manualIncidents);
+        setResolvedTotal(typeof data.resolvedTotal === 'number' ? data.resolvedTotal : null);
         setSentences(Array.isArray(data.sentences) ? data.sentences : []);
         setAnnouncements(Array.isArray(data.announcements) ? data.announcements : []);
         setIncidentsError(null);
@@ -205,6 +211,13 @@ export function IncidentsPage() {
   // so while somebody writes a message on one the page waits for them.
   const writing = words.text !== '' || words.sentence !== null;
   useEffect(() => (writing ? undefined : everyWhileVisible(refresh, 60_000)), [writing, refresh]);
+  const savedPostmortem: string = manualIncidents?.find((inc) => inc.id === expandedId)?.postmortem ?? '';
+  // The form of an announcement says it for itself.
+  useUnsaved(
+    writing ||
+      (showNewIncidentModal && (incidentTitle !== '' || incidentWords.text !== '')) ||
+      (postmortemText !== null && postmortemText !== savedPostmortem)
+  );
 
   // A resolved incident does not belong under "Ongoing outages".
   //
@@ -229,6 +242,9 @@ export function IncidentsPage() {
   // history for the record only - the outage is still running above.
   const downMonitorIds = new Set(liveOutages.map((inc) => inc.monitor_id));
   const standaloneIncidents = ongoingIncidents.filter((inc) => !linkedIncidentIds.has(inc.id));
+  // What is down because its server is stands under the server's outage. After
+  // a failed request nobody knows that, and each outage stands by itself.
+  const outageGroups = groupOutages<any>(liveOutages, monitorsState === 'failed' ? [] : targetMonitors);
 
   // The count in the heading must match what is listed below it.
   const ongoingCount = ongoingIncidentCount(liveOutages, manualList);
@@ -294,8 +310,7 @@ export function IncidentsPage() {
         // line was somebody's own words, and the status page said "we work on it".
         body: JSON.stringify({ monitorId: inc.monitor_id, reopen: true }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
       loadIncidents();
     } catch (e) {
       actionFailed(`m${inc.monitor_id}`, e);
@@ -307,7 +322,7 @@ export function IncidentsPage() {
   const toggleIncident = (inc: any) => {
     setExpandedId(expandedId === inc.id ? null : inc.id);
     setWords(NO_WORDS);
-    setPostmortemText(inc.postmortem ?? '');
+    setPostmortemText(null);
     setActionError(null);
   };
 
@@ -327,6 +342,7 @@ export function IncidentsPage() {
     const onPage = inc.onStatusPage !== false;
     const stillDown = inc.monitorId != null && downMonitorIds.has(inc.monitorId);
     const text = words.text.trim();
+    const postmortem = postmortemText ?? savedPostmortem;
     const closes = sentences.find((s) => s.key === words.sentence)?.status === 'resolved';
     const say = async (op: 'note' | 'resolve') => {
       const said: Record<string, string> = {};
@@ -414,7 +430,7 @@ export function IncidentsPage() {
             {(!open || inc.postmortem) && (
               <div className="flex flex-col gap-1.5">
                 <textarea
-                  value={postmortemText}
+                  value={postmortem}
                   onChange={(e) => setPostmortemText(e.target.value)}
                   placeholder={t(
                     'incidents.postmortem_placeholder',
@@ -424,15 +440,28 @@ export function IncidentsPage() {
                   rows={3}
                   className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring w-full rounded-md border px-3 py-2 text-xs max-sm:text-base"
                 />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={actionBusy || postmortemText === (inc.postmortem ?? '')}
-                  onClick={() => incidentAction(inc.id, 'postmortem', { postmortem: postmortemText })}
-                  className="self-end"
-                >
-                  {t('incidents.postmortem_save', 'Uložit postmortem')}
-                </Button>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <p className="text-muted-foreground min-w-0 flex-1 basis-56 text-2xs">
+                    {onPage
+                      ? t(
+                          'incidents.say_own',
+                          'Uvidí to každý na stavové stránce přesně tak, jak to napíšete, i v její anglické verzi.'
+                        )
+                      : t(
+                          'incidents.say_hidden',
+                          'Tahle služba na stavové stránce není. Zprávu uvidí jen přihlášení, kteří ji mají přiřazenou.'
+                        )}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={actionBusy || postmortem === savedPostmortem}
+                    onClick={() => incidentAction(inc.id, 'postmortem', { postmortem })}
+                    className="ml-auto"
+                  >
+                    {t('incidents.postmortem_save', 'Uložit postmortem')}
+                  </Button>
+                </div>
               </div>
             )}
             {failure(`i${inc.id}`)}
@@ -466,8 +495,7 @@ export function IncidentsPage() {
           ...(affectedScope === 'all' ? {} : { monitorId: Number(affectedScope) }),
         }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
 
       loadIncidents();
       setIncidentTitle('');
@@ -486,6 +514,7 @@ export function IncidentsPage() {
   // postmortem may be half written in it.
   const shownHistory = resolvedIncidents.filter((inc, i) => i < historyLimit || inc.id === expandedId);
   const olderCount = resolvedIncidents.length - shownHistory.length;
+  const closedCount = Math.max(resolvedTotal ?? 0, resolvedIncidents.length);
 
   const takeOver = (id: number) => (
     <Button
@@ -500,6 +529,113 @@ export function IncidentsPage() {
 
   const detailLabel = isAdmin ? t('incidents.detail_btn', 'Zprávy a akce') : t('incidents.timeline_btn', 'Průběh');
 
+  /** What a live outage says and offers. One that went down with its server has the same card under the server's. */
+  const outageCard = (inc: any, Title: 'h3' | 'h4') => {
+    const linked = inc.incidentId != null ? incidentById.get(inc.incidentId) : undefined;
+    const expanded = linked != null && expandedId === linked.id;
+    // The outage comes without the port, the list of monitors has it.
+    const address = monitorAddress(targetMonitors.find((m) => m.id === inc.monitor_id) ?? inc);
+    return (
+      <>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Title className="text-sm font-semibold">{inc.monitor_name}</Title>
+              <Pill size="sm" tone={inc.severity === 'down' ? 'down' : 'warning'}>
+                {inc.type}
+              </Pill>
+            </div>
+            {address && (
+              <p className="text-muted-foreground figure text-2xs">
+                {t('common.target', 'Cíl')}: {address}
+              </p>
+            )}
+            <p className="text-down text-xs font-medium">
+              {inc.reason ?? t('incidents.reason_unknown', 'Důvod se nezaznamenal.')}
+            </p>
+            <p className="text-muted-foreground figure flex flex-wrap gap-x-3 gap-y-0.5 text-2xs">
+              <span>
+                {t('incidents.outage_start', 'Začátek výpadku')}:{' '}
+                <span className="text-foreground">{inc.started_at}</span>
+              </span>
+              {inc.resolved_at && (
+                <span>
+                  {t('incidents.outage_end', 'Konec')}: <span className="text-foreground">{inc.resolved_at}</span>
+                </span>
+              )}
+              <span>
+                {t('incidents.duration', 'Doba trvání')}:{' '}
+                <span className="text-warning font-semibold">
+                  {typeof inc.duration_secs === 'number' ? formatDuration(inc.duration_secs, lang) : '—'}
+                </span>
+              </span>
+            </p>
+            {/* The newest note of the incident this outage opened - the
+                card says what is being done, not only that it is down. */}
+            {linked && !expanded && linked.updates?.length > 0 && (
+              <p className="text-muted-foreground truncate text-xs">
+                {updateText(linked.updates[linked.updates.length - 1], lang)}
+              </p>
+            )}
+            {!linked && (
+              <p className="text-warning text-2xs font-semibold">
+                {t(
+                  'incidents.no_open_incident',
+                  'K výpadku není otevřený žádný incident, monitor je stále nedostupný.'
+                )}
+              </p>
+            )}
+          </div>
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:flex-col sm:items-end">
+            <Button size="sm" variant="outline" asChild className="gap-1.5">
+              <Link to={`/infrastructure/${inc.monitor_id}`}>
+                {t('incidents.view_outage', 'Detail výpadku')} <ArrowRight aria-hidden="true" />
+              </Link>
+            </Button>
+            {/* Escalation used to happen silently: cron stamps it and
+                nothing showed that the outage had already gone past
+                whoever was meant to pick it up. */}
+            {inc.escalatedAt && (
+              <span className="text-down text-2xs font-semibold">
+                {t(
+                  'incidents.escalated_at',
+                  { when: new Date(inc.escalatedAt).toLocaleString(lang === 'cs' ? 'cs-CZ' : 'en-GB') },
+                  `Eskalováno ${new Date(inc.escalatedAt).toLocaleString('cs-CZ')}`
+                )}
+              </span>
+            )}
+            {inc.acknowledgedBy ? (
+              <span className="text-muted-foreground text-2xs">
+                {t('incidents.ack_by', { user: inc.acknowledgedBy }, `Převzal: ${inc.acknowledgedBy}`)}
+              </span>
+            ) : (
+              isAdmin && inc.incidentId != null && takeOver(inc.incidentId)
+            )}
+            {linked && (
+              <Button size="sm" variant="outline" onClick={() => toggleIncident(linked)} aria-expanded={expanded}>
+                {expanded ? t('incidents.collapse', 'Sbalit') : detailLabel}
+              </Button>
+            )}
+            {!linked && isAdmin && (
+              <Button
+                size="sm"
+                disabled={actionBusy}
+                onClick={() => void openIncidentFor(inc)}
+                className="bg-warning text-warning-foreground hover:bg-warning/90"
+              >
+                {t('incidents.reopen_btn', 'Otevřít incident')}
+              </Button>
+            )}
+          </div>
+        </div>
+        {!expanded && failure(linked ? `i${linked.id}` : `m${inc.monitor_id}`)}
+        {expanded && linked && renderIncidentDetail(linked)}
+      </>
+    );
+  };
+
+  const downWithIt = t('incidents.with_server', 'Kvůli tomu nejde');
+
   // Open items nobody took yet: what an on-call person looks for first.
   const unacknowledged =
     liveOutages.filter((inc) => !inc.acknowledgedBy).length +
@@ -508,7 +644,7 @@ export function IncidentsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={t('incidents.title', 'Incidenty')}
+        title={t('nav.incidents', 'Incidenty')}
         subtitle={t('incidents.subtitle', 'Co je rozbité teď, co bylo a odkud se měří.')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -516,7 +652,7 @@ export function IncidentsPage() {
                 its own job - what is broken, what was, and a new incident. */}
             <Button variant="outline" asChild className="gap-2">
               <Link to="/incidents/checks">
-                <ListChecks aria-hidden="true" /> {t('incidents.check_log', 'Protokol kontrol')}
+                <ListChecks aria-hidden="true" /> {t('page.check_log', 'Protokol kontrol')}
               </Link>
             </Button>
             {isAdmin && (
@@ -572,12 +708,20 @@ export function IncidentsPage() {
                   <option value="all">{t('incidents.scope_all_option', 'Všechny služby (Globální výpadek)')}</option>
                   {targetMonitors.map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.name} ({m.type} - {m.target})
+                      {m.name} ({typeAndAddress(m)})
                     </option>
                   ))}
                 </select>
               </label>
             </div>
+
+            {/* Without the list only "all services" is on offer. */}
+            {monitorsState === 'failed' && targetMonitors.length === 0 && (
+              <ErrorState
+                message={t('users.monitors_load_error', 'Seznam monitorů se nepodařilo načíst.')}
+                onRetry={refresh}
+              />
+            )}
 
             {/* A new incident does not begin with "the service is running". */}
             <IncidentMessage
@@ -649,7 +793,7 @@ export function IncidentsPage() {
             />
           )}
 
-          {/* The three numbers of the page, counted from the lists below them. */}
+          {/* The three numbers of the page: two counted from the lists below them, the closed ones by the server. */}
           <div className="grid grid-cols-3 gap-2 sm:gap-3">
             <CountTile
               icon={Siren}
@@ -668,8 +812,8 @@ export function IncidentsPage() {
             <CountTile
               icon={History}
               tone="neutral"
-              count={resolvedIncidents.length}
-              label={t('incidents.tile_resolved', 'Vyřešeno')}
+              count={closedCount}
+              label={t('incidents.resolved_label', 'Vyřešeno')}
               hint={t('incidents.tile_resolved_hint', 'uzavřené v historii')}
             />
           </div>
@@ -708,118 +852,41 @@ export function IncidentsPage() {
               )
             ) : (
               <ul>
-                {liveOutages.map((inc, i) => {
-                  const linked = inc.incidentId != null ? incidentById.get(inc.incidentId) : undefined;
-                  const expanded = linked != null && expandedId === linked.id;
-                  const last = i === liveOutages.length - 1 && standaloneIncidents.length === 0;
-                  return (
-                    <FeedRow
-                      key={`o${inc.id}`}
-                      icon={inc.severity === 'down' ? CircleX : TriangleAlert}
-                      tone={inc.severity === 'down' ? 'down' : 'warning'}
-                      last={last}
-                      highlight
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-sm font-semibold">{inc.monitor_name}</h3>
-                            <Pill size="sm" tone={inc.severity === 'down' ? 'down' : 'warning'}>
-                              {inc.type}
-                            </Pill>
-                          </div>
-                          <p className="text-muted-foreground figure text-2xs">
-                            {t('common.target', 'Cíl')}: {inc.target}
+                {/* Keyed by the monitor: an outage's own id is the newest failed check's, another one after every run. */}
+                {outageGroups.map(({ outage, services, agentServices }, i) => (
+                  <FeedRow
+                    key={`o${outage.monitor_id}`}
+                    icon={outage.severity === 'down' ? CircleX : TriangleAlert}
+                    tone={outage.severity === 'down' ? 'down' : 'warning'}
+                    last={i === outageGroups.length - 1 && standaloneIncidents.length === 0}
+                    highlight
+                    under={
+                      services.length + agentServices.length > 0 && (
+                        <div className="mt-2 ml-1.5 space-y-2 border-l border-border pl-3">
+                          <p aria-hidden="true" className="micro-label">
+                            {downWithIt}
                           </p>
-                          <p className="text-down text-xs font-medium">
-                            {inc.reason ?? t('incidents.reason_unknown', 'Důvod se nezaznamenal.')}
-                          </p>
-                          <p className="text-muted-foreground figure flex flex-wrap gap-x-3 gap-y-0.5 text-2xs">
-                            <span>
-                              {t('incidents.outage_start', 'Začátek výpadku')}:{' '}
-                              <span className="text-foreground">{inc.started_at}</span>
-                            </span>
-                            {inc.resolved_at && (
-                              <span>
-                                {t('incidents.outage_end', 'Konec')}:{' '}
-                                <span className="text-foreground">{inc.resolved_at}</span>
-                              </span>
-                            )}
-                            <span>
-                              {t('incidents.duration', 'Doba trvání')}:{' '}
-                              <span className="text-warning font-semibold">
-                                {typeof inc.duration_secs === 'number' ? formatDuration(inc.duration_secs, lang) : '—'}
-                              </span>
-                            </span>
-                          </p>
-                          {/* The newest note of the incident this outage opened - the
-                              card says what is being done, not only that it is down. */}
-                          {linked && !expanded && linked.updates?.length > 0 && (
-                            <p className="text-muted-foreground truncate text-xs">
-                              {updateText(linked.updates[linked.updates.length - 1], lang)}
-                            </p>
+                          {agentServices.length > 0 && (
+                            <ServiceLinks services={agentServices} label={downWithIt} kinds />
                           )}
-                          {!linked && (
-                            <p className="text-warning text-2xs font-semibold">
-                              {t(
-                                'incidents.no_open_incident',
-                                'K výpadku není otevřený žádný incident, monitor je stále nedostupný.'
-                              )}
-                            </p>
+                          {services.length > 0 && (
+                            <ul aria-label={downWithIt} className="space-y-2">
+                              {services.map((service) => (
+                                <li key={service.monitor_id}>
+                                  <IncidentCard tone={service.severity === 'down' ? 'down' : 'warning'} highlight>
+                                    {outageCard(service, 'h4')}
+                                  </IncidentCard>
+                                </li>
+                              ))}
+                            </ul>
                           )}
                         </div>
-                        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:flex-col sm:items-end">
-                          <Button size="sm" variant="outline" asChild className="gap-1.5">
-                            <Link to={`/infrastructure/${inc.monitor_id}`}>
-                              {t('incidents.view_outage', 'Detail výpadku')} <ArrowRight aria-hidden="true" />
-                            </Link>
-                          </Button>
-                          {/* Escalation used to happen silently: cron stamps it and
-                              nothing showed that the outage had already gone past
-                              whoever was meant to pick it up. */}
-                          {inc.escalatedAt && (
-                            <span className="text-down text-2xs font-semibold">
-                              {t(
-                                'incidents.escalated_at',
-                                { when: new Date(inc.escalatedAt).toLocaleString(lang === 'cs' ? 'cs-CZ' : 'en-GB') },
-                                `Eskalováno ${new Date(inc.escalatedAt).toLocaleString('cs-CZ')}`
-                              )}
-                            </span>
-                          )}
-                          {inc.acknowledgedBy ? (
-                            <span className="text-muted-foreground text-2xs">
-                              {t('incidents.ack_by', { user: inc.acknowledgedBy }, `Převzal: ${inc.acknowledgedBy}`)}
-                            </span>
-                          ) : (
-                            isAdmin && inc.incidentId != null && takeOver(inc.incidentId)
-                          )}
-                          {linked && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => toggleIncident(linked)}
-                              aria-expanded={expanded}
-                            >
-                              {expanded ? t('incidents.collapse', 'Sbalit') : detailLabel}
-                            </Button>
-                          )}
-                          {!linked && isAdmin && (
-                            <Button
-                              size="sm"
-                              disabled={actionBusy}
-                              onClick={() => void openIncidentFor(inc)}
-                              className="bg-warning text-warning-foreground hover:bg-warning/90"
-                            >
-                              {t('incidents.reopen_btn', 'Otevřít incident')}
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                      {!expanded && failure(linked ? `i${linked.id}` : `m${inc.monitor_id}`)}
-                      {expanded && linked && renderIncidentDetail(linked)}
-                    </FeedRow>
-                  );
-                })}
+                      )
+                    }
+                  >
+                    {outageCard(outage, 'h3')}
+                  </FeedRow>
+                ))}
 
                 {standaloneIncidents.map((inc, i) => {
                   const expanded = expandedId === inc.id;
@@ -900,9 +967,19 @@ export function IncidentsPage() {
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <h2 id="incidents-history" className="text-base font-semibold tracking-tight">
                   {t('incidents.history_title', 'Historie výpadků')}{' '}
-                  <span className="text-muted-foreground figure text-xs font-normal">({resolvedIncidents.length})</span>
+                  <span className="text-muted-foreground figure text-xs font-normal">
+                    (
+                    {closedCount > resolvedIncidents.length
+                      ? t(
+                          'incidents.history_latest',
+                          { shown: resolvedIncidents.length, total: closedCount },
+                          `nejnovějších ${resolvedIncidents.length} z ${closedCount}`
+                        )
+                      : closedCount}
+                    )
+                  </span>
                 </h2>
-                <Pill tone="up">{t('incidents.history_badge', 'Vyřešeno')}</Pill>
+                <Pill tone="up">{t('incidents.resolved_label', 'Vyřešeno')}</Pill>
               </div>
 
               <ul>
@@ -986,7 +1063,7 @@ export function IncidentsPage() {
           latency where nothing was measured. */}
       <Panel
         icon={Radio}
-        title={t('incidents.locations_title', 'Místa měření')}
+        title={t('public.regions', 'Místa měření')}
         hint={t(
           'incidents.locations_hint',
           { days: REGION_DAYS, min: PROBE_STALE_AFTER_MS / 60_000 },
@@ -996,7 +1073,7 @@ export function IncidentsPage() {
         {regions === null ? (
           regionsError ? (
             <ErrorState
-              message={t('incidents.locations_failed', 'Místa měření se nepodařilo načíst.')}
+              message={t('public.regions_failed', 'Místa měření se nepodařilo načíst.')}
               onRetry={() => {
                 setRegionsError(false);
                 setRegionsAttempt((n) => n + 1);
@@ -1023,7 +1100,7 @@ export function IncidentsPage() {
                 <li key={r.location ?? '—'} className="bg-inset space-y-2 rounded-lg border border-border p-3.5">
                   <div className="flex items-start justify-between gap-2">
                     <p className="min-w-0 truncate text-sm font-semibold" title={r.location ?? undefined}>
-                      {r.location ?? t('incidents.location_unnamed', 'Místo neuvedeno')}
+                      {r.location ?? t('regions.unknown', 'Místo neuvedeno')}
                     </p>
                     {fresh.stale !== null && (
                       <Pill size="sm" dot tone={fresh.stale ? 'warning' : 'up'}>
@@ -1043,13 +1120,13 @@ export function IncidentsPage() {
                       },
                       {
                         id: 'success',
-                        label: t('incidents.location_success', 'Úspěšnost'),
-                        value: r.successRate == null ? null : `${r.successRate} %`,
+                        label: t('regions.success', 'Úspěšnost'),
+                        value: r.successRate == null ? null : formatPercent(r.successRate, 2, lang),
                       },
                       {
                         id: 'avg',
                         label: t('incidents.location_avg', 'Průměrná odezva'),
-                        value: r.avgResponseMs == null ? null : `${r.avgResponseMs} ms`,
+                        value: r.avgResponseMs == null ? null : formatMs(r.avgResponseMs, lang),
                       },
                     ]}
                   />
@@ -1073,13 +1150,15 @@ function FeedRow({
   tone,
   last,
   highlight = false,
+  under,
   children,
 }: {
   icon: LucideIcon;
-  tone: 'down' | 'warning' | 'up';
+  tone: CardTone;
   last: boolean;
-  /** Lifted ground: an item that wants attention now. */
   highlight?: boolean;
+  /** What belongs to it and has cards of its own. */
+  under?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
@@ -1088,17 +1167,39 @@ function FeedRow({
         <IconTile icon={icon} tone={tone} />
         {!last && <span className="bg-border mt-1 w-px flex-1" />}
       </div>
-      <div
-        data-slot="incident-card"
-        className={cn(
-          'mb-2 min-w-0 flex-1 rounded-lg border-l-2 px-3 py-2.5',
-          tone === 'down' ? 'border-l-down' : tone === 'warning' ? 'border-l-warning' : 'border-l-up',
-          highlight ? 'bg-raised' : 'bg-card'
-        )}
-      >
-        {children}
+      <div className={cn('min-w-0 flex-1', under ? 'mb-4' : 'mb-2')}>
+        <IncidentCard tone={tone} highlight={highlight}>
+          {children}
+        </IncidentCard>
+        {under}
       </div>
     </li>
+  );
+}
+
+type CardTone = 'down' | 'warning' | 'up';
+
+function IncidentCard({
+  tone,
+  highlight,
+  children,
+}: {
+  tone: CardTone;
+  /** Lifted ground: an item that wants attention now. */
+  highlight: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      data-slot="incident-card"
+      className={cn(
+        'rounded-lg border-l-2 px-3 py-2.5',
+        tone === 'down' ? 'border-l-down' : tone === 'warning' ? 'border-l-warning' : 'border-l-up',
+        highlight ? 'bg-raised' : 'bg-card'
+      )}
+    >
+      {children}
+    </div>
   );
 }
 

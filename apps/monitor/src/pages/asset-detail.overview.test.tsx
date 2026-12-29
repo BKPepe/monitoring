@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -190,6 +190,21 @@ describe('Přehled routeru bez zdi grafů (W2-2, charts-08)', () => {
     expect(within(flat).getByText('12 %, beze změny')).toBeTruthy();
   });
 
+  it('odkaz z grafu otevře metriku za stejné období', async () => {
+    const metrics = () =>
+      screen
+        .getAllByRole('link')
+        .map((a) => a.getAttribute('href') ?? '')
+        .filter((href) => href.includes('/metric/'));
+    renderDetail();
+    await screen.findByText('Provoz po linkách (WAN + LTE)', undefined, SLOW);
+    expect(metrics().length).toBeGreaterThan(3);
+    expect(metrics().filter((href) => !href.endsWith('?range=24h'))).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: '30d' }));
+    await waitFor(() => expect(metrics().length).toBeGreaterThan(3), SLOW);
+    expect(metrics().filter((href) => !href.endsWith('?range=30d'))).toEqual([]);
+  });
+
   it('dlaždice se obarví jen po překročení limitu a píše česká čísla (CR-8, C-1)', async () => {
     const full = { ...router, hdd: 97 };
     vi.stubGlobal(
@@ -286,8 +301,7 @@ describe('Každý fakt jednou (W2-2, clutter-03/17, honest-21)', () => {
     const names = within(tablist)
       .getAllByRole('tab')
       .map((tab) => tab.textContent);
-    expect(names[0]).toBe('Přehled');
-    expect(names).toContain('Úložiště');
+    expect(names).toEqual(['Přehled', 'Procesy', 'Události']);
   });
 });
 

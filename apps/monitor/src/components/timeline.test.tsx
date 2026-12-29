@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { LanguageProvider } from '@/context/language-context';
 import type { TimelineEvent } from '@/data/model';
+import { stampText, windowText } from '@/lib/public-time';
 import { CollapsedTimeline } from './timeline';
 
 afterEach(cleanup);
@@ -94,7 +95,7 @@ describe('CollapsedTimeline (C-10)', () => {
       method: 'HTTP',
       location: 'Praha',
     };
-    renderCs(<CollapsedTimeline visitor events={[event]} />);
+    renderCs(<CollapsedTimeline visitorNow={Date.now()} events={[event]} />);
     expect(screen.getByText('Praha')).toBeTruthy();
     expect(screen.queryByText('HTTP')).toBeNull();
     expect(screen.queryByText(/Metoda/)).toBeNull();
@@ -102,6 +103,32 @@ describe('CollapsedTimeline (C-10)', () => {
     renderCs(<CollapsedTimeline events={[event]} />);
     expect(screen.getByText('HTTP')).toBeTruthy();
     expect(screen.getByText('Praha')).toBeTruthy();
+  });
+
+  it('návštěvník čte svůj čas a počet kontrol ne, přihlášený čas serveru', () => {
+    // The server stands in another zone than any machine this runs on.
+    const row = (id: number, minute: string): TimelineEvent => ({
+      id,
+      title: 'E-shop',
+      detail: `HTTP 50${id}`,
+      at: `22.09.2026 19:${minute}:00`,
+      atIso: `2026-09-22T19:${minute}:00+08:45`,
+      severity: 'down',
+      episode: '7:x',
+    });
+    const events = [row(2, '05'), row(1, '01')];
+    const { container } = renderCs(<CollapsedTimeline visitorNow={Date.now()} events={events} />);
+    for (const event of events) {
+      expect(screen.getByText(stampText(new Date(event.atIso as string), Date.now(), 'cs'))).toBeTruthy();
+      expect(screen.queryByText(event.at)).toBeNull();
+    }
+    // The line of the outage writes its time the way its rows do.
+    const span = windowText(new Date(events[1].atIso as string), new Date(events[0].atIso as string), Date.now(), 'cs');
+    expect(container.querySelector('summary')?.textContent).toBe(`E-shop · Výpadek · ${span}`);
+    cleanup();
+    renderCs(<CollapsedTimeline events={events} />);
+    for (const event of events) expect(screen.getByText(event.at)).toBeTruthy();
+    expect(screen.getByText(/2× za sebou/)).toBeTruthy();
   });
 
   it('s filtry otevře na změnách a rutinu ukáže až pod „Vše“', () => {

@@ -43,11 +43,11 @@ function checkLabel(row: CheckRow, t: TranslateFn): string {
   const raw = row.statusKey ?? row.rawStatus;
   // A remote probe's failed check: a real measurement from another place,
   // but cron owns the monitor's state, so it is neither an outage nor a pass.
-  if (isProbeFailure(row)) return t('checklog.probe_down', 'Selhala kontrola vzdálené sondy');
-  if (raw === 'warning') return t('checklog.warning', 'Zhoršená odezva');
-  if (raw === 'maintenance') return t('checklog.maintenance', 'Údržba');
+  if (isProbeFailure(row)) return t('asset.event_probe_down', 'Selhala kontrola vzdálené sondy');
+  if (raw === 'warning') return t('day.warning', 'Zhoršená odezva');
+  if (raw === 'maintenance') return t('common.maintenance', 'Údržba');
   if (raw === 'unknown' || raw === 'unknown_stale' || raw === 'unknown_new') {
-    return t('checklog.unknown', 'Stav neznámý (agent nehlásí)');
+    return t('asset.event_unknown', 'Stav neznámý (agent nehlásí)');
   }
   if (row.isRecovery) return t('checklog.recovered', 'Obnoveno');
   return t('checklog.ok', 'Kontrola v pořádku');
@@ -157,17 +157,17 @@ export function CheckLogPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={t('checklog.title', 'Protokol kontrol')}
+        title={t('page.check_log', 'Protokol kontrol')}
         subtitle={t(
           'checklog.subtitle',
-          'Výsledky jednotlivých kontrol, nejnovější první. Otevírá se na změnách - výpadcích, zhoršeních a obnoveních; běžné úspěšné kontroly jsou pod „Vše“.'
+          'Výsledky jednotlivých kontrol, nejnovější první. Otevírá se na změnách - výpadcích, zhoršeních a obnoveních. Běžné úspěšné kontroly jsou pod „Vše“.'
         )}
         actions={
           // The way back to Incidenty is the header's back arrow (layout/nav-config).
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" onClick={reload} disabled={state.status === 'loading'}>
               <RefreshCw aria-hidden="true" className={state.status === 'loading' ? 'animate-spin' : undefined} />
-              {t('checklog.refresh', 'Obnovit')}
+              {t('common.refresh', 'Obnovit')}
             </Button>
           </div>
         }
@@ -176,7 +176,7 @@ export function CheckLogPage() {
       <Panel bodyClassName="space-y-4">
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <label htmlFor="checklog-monitor" className="micro-label">
-            {t('checklog.monitor_label', 'Monitor')}
+            {t('common.monitor', 'Monitor')}
           </label>
           <select
             id="checklog-monitor"
@@ -201,7 +201,7 @@ export function CheckLogPage() {
           </select>
           {monitorId && (
             <Link to={`/infrastructure/${monitorId}`} className="text-link text-xs font-semibold hover:underline">
-              {t('checklog.open_device', 'Detail zařízení')} →
+              {t('page.asset_detail', 'Detail zařízení')} →
             </Link>
           )}
         </div>
@@ -220,12 +220,13 @@ export function CheckLogPage() {
         ) : (
           <>
             <CollapsedTimeline events={events} filters />
-            {/* Honest about the window: the API returns the newest rows, not the whole history. */}
+            {/* Honest about the window: the API returns the newest checks and the
+                failures before them, not the whole history. */}
             <p className="text-muted-foreground text-2xs">
               {t(
                 'checklog.window',
                 { n: events.length },
-                `Zobrazeno ${events.length} nejnovějších záznamů. Dostupnost za delší období je v SLA výkazu.`
+                `Nejnovější kontroly a starší selhání, celkem ${events.length}. Dostupnost za delší období je v SLA výkazu.`
               )}{' '}
               <Link to="/reports" className="text-link font-semibold hover:underline">
                 {t('checklog.to_sla', 'SLA výkaz')} →

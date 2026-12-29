@@ -290,9 +290,41 @@ describe('co graf smí tvrdit (C-5)', () => {
   });
 
   it('ticho na konci okna najde, běžnou kadenci za ticho nepovažuje', () => {
-    expect(silentTail(chartOf({ window: { from: at(-60), to: at(180) } }))).toEqual({ from: at(3), to: at(180) });
+    expect(silentTail(chartOf({ window: { from: at(-60), to: at(180) } }))).toEqual({
+      from: at(3),
+      to: at(180),
+      daily: false,
+    });
     expect(silentTail(chartOf({ window: { from: at(-60), to: at(4) } }))).toBeNull();
     expect(silentTail(chartOf())).toBeNull();
+  });
+
+  it('denní bod platí pro celý svůj den, ticho začíná až dalším', () => {
+    const day = 24 * 60;
+    const days = [0, 1, 2].map((d) => ({ t: at(d * day), v: 20 }));
+    const cpu = { ...series('cpu', '%', []), points: days };
+    const until = (minutes: number) => silentTail(chartOf({ series: [cpu], window: { from: at(0), to: at(minutes) } }));
+    // The last report came at some hour of the third day. That day is measured.
+    expect(until(2 * day + 14 * 60)).toBeNull();
+    expect(until(3 * day + 60)).toBeNull();
+    expect(until(3 * day + 13 * 60)).toEqual({ from: at(3 * day), to: at(3 * day + 13 * 60), daily: true });
+  });
+
+  it('den mezi dvěma dny bez hlášení dostane tečku, čára se z jednoho bodu nakreslit nedá', () => {
+    const day = 24 * 60;
+    const line = (days: number[]) =>
+      lineSeries(theme, {
+        name: 'CPU',
+        color: theme.series.cpu,
+        points: days.map((d) => ({ t: at(d * day), v: d })),
+      });
+    expect(line([0, 1, 2, 4, 6, 7, 8]).markPoint?.data.map((d) => d.coord)).toEqual([[at(4 * day), 4]]);
+    expect(line([0, 1, 2, 3, 4, 5]).markPoint).toBeUndefined();
+  });
+
+  it('jediné měření nemá rytmus, takže se za ním nedá nic označit za ticho', () => {
+    const lone = { ...series('cpu', '%', []), points: [{ t: at(0), v: 20 }] };
+    expect(silentTail(chartOf({ series: [lone], window: { from: at(-60), to: at(30) } }))).toBeNull();
   });
 
   it('názvy pásem skládá do jedné věty pod graf (charts-20)', () => {

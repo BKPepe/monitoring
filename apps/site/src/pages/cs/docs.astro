@@ -82,14 +82,16 @@ import { faqJsonLd } from '../../lib/faq';
         </div>
         <p>Odpověď má <code>stale: true</code>, jakmile je poslední běh starší než nastavený limit. Stejně odpoví, když cron neběžel ještě ani jednou, protože „žádná data“ není totéž co „vše v pořádku“.</p>
         <p>Ten endpoint kontroluje Cloudflare Worker každých pět minut. Běží mimo hlídaný server záměrně: hlídač na stejném stroji umře spolu s tím, co hlídá.</p>
-        <p>Worker v release ZIPu není: leží v <code>apps/worker</code> v repozitáři a nasadíte ho do vlastního účtu Cloudflare. Bez cíle hlídá bloodkings.eu, server autora, takže mu nejdřív dejte ten svůj:</p>
+        <p>Worker v release ZIPu není: leží v <code>apps/worker</code> v repozitáři. Ze své kopie repozitáře ho nasadíte do vlastního účtu Cloudflare. Bez cíle hlídá bloodkings.eu, server autora, takže mu hned dejte ten svůj:</p>
         <div class="code">
-          <pre><code>cd apps/worker &amp;&amp; npx wrangler deploy
+          <pre><code>npm ci -w apps/worker
+cd apps/worker &amp;&amp; npx wrangler deploy
 npx wrangler secret put WATCHDOG_TARGET_URL   # https://vas-server/status/api.php?action=collection_health</code></pre>
         </div>
-        <p>Stačí mu jednou nastavit Discord webhook a ozve se sám:</p>
+        <p>Stačí mu jednou nastavit Discord webhook a ozve se sám. Píše česky, s hodnotou <code>en</code> ve <code>WATCHDOG_LANG</code> anglicky:</p>
         <div class="code">
-          <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_DISCORD_WEBHOOK</code></pre>
+          <pre><code>cd apps/worker &amp;&amp; npx wrangler secret put WATCHDOG_DISCORD_WEBHOOK
+npx wrangler secret put WATCHDOG_LANG   # en</code></pre>
         </div>
         <p>Bez toho hlídač kontroluje dál, ale umí jen logovat. Na <code>/api/watchdog</code> to přizná, místo aby jen budil dojem, že něco hlídá.</p>
         <p>A kdo hlídá hlídače? Volitelně vnější spínač mrtvého muže, třeba bezplatná kontrola na <a href="https://healthchecks.io/">healthchecks.io</a> (perioda 5 minut, tolerance zhruba 10). Dejte Workeru její adresu pro ping a každý běh skončí pingem. Když pingy přestanou chodit (pozastavený cron na Cloudflaru, rozbité nasazení) nebo běh nahlásí, že by jeho alert do Discordu nedošel (chybějící či smazaný webhook, odmítnutá zpráva), healthchecks.io vám pošle e-mail, a to cestou, která s Cloudflarem ani Discordem nic nesdílí. Z Workeru odchází jen čas běhu a pevně daný důvod.</p>
@@ -99,7 +101,9 @@ npx wrangler secret put WATCHDOG_TARGET_URL   # https://vas-server/status/api.ph
       </Fold>
 
       <Fold id="alerts" title="Upozornění a tiché hodiny">
-        <p>Kanály a pravidla jsou v aplikaci v části <strong>Nastavení → Notifikace</strong>. Když v jednom kole kontrol spadne víc monitorů, přijde o nich jedna zpráva, po návratu také. Každý v ní najde jen monitory, o kterých má dostávat upozornění. Do PagerDuty jde každý monitor zvlášť.</p>
+        <p>Kanály a pravidla jsou v aplikaci v části <strong>Nastavení → Notifikace</strong>. Když v jednom kole kontrol spadne víc monitorů, přijde o nich jedna zpráva, po návratu také. Každý v ní najde jen monitory, o kterých má dostávat upozornění. U služby, kterou hlídá agent, řekne e-mail i zpráva ve vlastním chatu, co s ní na serveru dělat. Do PagerDuty jde každý monitor zvlášť.</p>
+        <p>V Telegramu má každý vlastní chat. U <a href="https://t.me/BotFather">@BotFather</a> založte bota a jeho token uložte v části <strong>Nastavení → Notifikace → Telegram</strong>. Každý si pak ve svém profilu propojí chat tlačítkem Start a zaškrtne monitory, o kterých chce vědět. Každá instalace potřebuje vlastního bota. Společný chat, třeba skupina, je nepovinný.</p>
+        <p>Než začnete na něčem pracovat, zapněte na stránce zařízení <strong>údržbu</strong>. Dokud trvá, výpadky se nehlásí a do dostupnosti se nepočítají. Skončit může sama ve zvolený čas. U serveru nabídne i služby, které na něm běží, a platí pro ty zaškrtnuté.</p>
         <p>Tiché hodiny jsou vypnuté, dokud je nezapnete. Varování, jejich konec a plánovaná údržba během nich počkají a přijdou na jejich konci v jedné zprávě. Dál hned přijde výpadek a návrat, mlčící agent, ztráta připojení nebo LTE zálohy, selhávající disk, router bez firewallu, spadlá služba z <code>RESTART_SERVICES</code>, napájení z baterie a eskalace. Hodiny jsou v čase serveru a platí pro všechny příjemce. Co zrovna čeká, ukazují <strong>Odchozí zprávy</strong>.</p>
       </Fold>
 

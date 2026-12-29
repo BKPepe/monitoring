@@ -54,7 +54,7 @@ describe('Heslo pro citlivé akce (R356)', () => {
     const res = await fetch('/status/api.php?action=save_user', { method: 'POST', body: '{"id":1}' });
     expect(res.status).toBe(200);
     expect(asker).toHaveBeenCalledOnce();
-    expect(calls).toEqual(['/status/api.php?action=save_user', '/status/api.php?action=save_user']);
+    expect(calls).toEqual(['/status/api.php?action=save_user&lang=cs', '/status/api.php?action=save_user&lang=cs']);
   });
 
   it('zavřený dialog vrátí původní odpověď a nic znovu neposílá', async () => {

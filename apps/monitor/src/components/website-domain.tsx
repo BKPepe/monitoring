@@ -153,7 +153,7 @@ function DomainDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+      <DialogContent holdsInput>
         <form onSubmit={submit}>
           <DialogHeader className="border-b border-border">
             <DialogTitle className="pr-8 break-words">

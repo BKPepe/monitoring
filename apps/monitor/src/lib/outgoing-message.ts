@@ -28,10 +28,10 @@ export function kindLabel(
   status?: string | null
 ): string {
   if (kind === 'alert') {
-    if (status === 'maintenance') return t('outgoing.kind_alert_maintenance', 'Údržba');
+    if (status === 'maintenance') return t('common.maintenance', 'Údržba');
     if (status === 'quiet_hours') return t('outgoing.kind_alert_quiet', 'Po tichých hodinách');
     if (tone === 'bad') return t('outgoing.kind_alert_bad', 'Výstraha výpadku');
-    if (tone === 'warn') return t('outgoing.kind_alert_warn', 'Varování');
+    if (tone === 'warn') return t('common.warning', 'Varování');
     if (tone === 'good') return t('outgoing.kind_alert_good', 'Obnovení');
   }
   const byKind: Record<string, string> = {
@@ -46,19 +46,29 @@ export function kindLabel(
     admin_notice: t('outgoing.kind_admin_notice', 'Upozornění administrátorům'),
     escalation: t('outgoing.kind_escalation', 'Eskalace nepřevzatého incidentu'),
     test: t('outgoing.kind_test', 'Testovací zpráva'),
-    other: t('outgoing.kind_other', 'Ostatní'),
+    other: t('common.other', 'Ostatní'),
   };
   return byKind[kind] ?? kind;
 }
 
-/** Channel names are brand names; only the ones below read wrong as they are stored. */
+/** Names that are the same in every language, as bk_channel_name() on the server prints them. */
+const CHANNEL_NAMES: Record<string, string> = {
+  sms: 'SMS',
+  whatsapp: 'WhatsApp',
+  discord: 'Discord',
+  slack: 'Slack',
+  telegram: 'Telegram',
+  pushover: 'Pushover',
+  pagerduty: 'PagerDuty',
+};
+
+/** A channel's name for people. The log stores a code. */
 export function channelLabel(channel: string, t: (key: string, fallback?: string) => string): string {
-  if (channel === 'email') return t('outgoing.channel_email', 'E-mail');
-  if (channel === 'sms') return 'SMS';
+  if (channel === 'email') return t('profile.email', 'E-mail');
   // 'none' is the daily reminder's quiet-day row: no channel carried it anywhere.
   if (channel === 'none') return t('outgoing.channel_none', 'žádný kanál');
   if (channel === 'escalation_webhook') return t('outgoing.channel_escalation_webhook', 'Eskalační webhook');
-  return channel;
+  return CHANNEL_NAMES[channel] ?? channel;
 }
 
 /**
@@ -71,6 +81,11 @@ export function methodLabel(method: string | null, t: (key: string, fallback?: s
   if (method === 'smtp') return t('outgoing.method_smtp', 'ověřené SMTP');
   if (method === 'fallback') return t('outgoing.method_fallback', 'místní doručovatel');
   return method;
+}
+
+/** Who a message went to. A chat in Telegram is only a number, so its owner stands before it. */
+export function recipientText(e: { recipient: string | null; account?: string | null }): string | null {
+  return e.recipient && e.account ? `${e.account} (${e.recipient})` : e.recipient;
 }
 
 /**

@@ -8,13 +8,14 @@ import { CommandBlock, MuteDialog, MutedRow } from '@/components/router-recommen
 import { appApi } from '@/api/app-api';
 import type { Finding, FindingSource, FindingsResponse, RouterRecommendation } from '@/api/types';
 import { useLanguage } from '@/context/language-context';
-import { devicesWithoutFindings, findingsFrom, groupByDevice } from '@/lib/findings';
+import { devicesWithoutFindings, findingsFrom, groupByDevice, onlyServerFinds } from '@/lib/findings';
 import { cn } from '@/lib/utils';
 
 /**
  * The findings list (C-12) in three densities over one server feed:
- * - 'top': the few worst on the dashboard, with the way to all of them;
- * - 'all': the Insights page, grouped by device, with the mute;
+ * - 'top': the few worst on the dashboard that its attention list cannot know,
+ *   with the way to all of them.
+ * - 'all': the Insights page, grouped by device, with the mute.
  * - 'device': one device's findings on its own page.
  *
  * The router recommendations card is the model: a severity icon and word,
@@ -60,9 +61,9 @@ const SEVERITY = {
 type TranslateFn = ReturnType<typeof useLanguage>['t'];
 
 function severityLabel(severity: Finding['severity'], t: TranslateFn): string {
-  if (severity === 'critical') return t('rec.severity_critical', 'Kritické');
+  if (severity === 'critical') return t('common.critical', 'Kritické');
   if (severity === 'info') return t('rec.severity_info', 'Pro informaci');
-  return t('rec.severity_warning', 'Varování');
+  return t('common.warning', 'Varování');
 }
 
 /** A date-only value is a calendar day; a timestamp gets its time too. */
@@ -103,7 +104,7 @@ function FindingRow({
       <SeverityIcon severity={finding.severity} />
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <p className="min-w-0 text-sm">
+          <p className={cn('min-w-0 text-sm', compact && 'line-clamp-2')}>
             {showDevice && (
               <>
                 {/* The device in the text colour, a link by its underline on
@@ -186,7 +187,7 @@ export function FindingsList({
   density: 'top' | 'all' | 'device';
   /** 'device' only: whose findings. */
   monitorId?: number;
-  /** Only these sources - e.g. the dashboard leaves out what its attention list already says. */
+  /** 'device' only: these sources, the page says the rest in its own places. */
   sources?: readonly FindingSource[];
   /** 'top' only: how many rows. */
   limit?: number;
@@ -234,17 +235,18 @@ export function FindingsList({
   };
 
   if (density === 'top') {
+    const top = findings.filter(onlyServerFinds).slice(0, limit);
     // Nothing to report takes no room on the dashboard; a failed source still speaks.
-    if (findings.length === 0 && (data.sourceErrors ?? []).length === 0) return null;
+    if (top.length === 0 && (data.sourceErrors ?? []).length === 0) return null;
     return (
       <Card className="space-y-2 p-5">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
           <ListChecks aria-hidden="true" className="text-muted-foreground size-4" />
-          {t('findings.title', 'Upozornění')}
+          {t('nav.insights', 'Upozornění')}
         </h2>
         <SourceErrors data={data} />
         <ul className="divide-border divide-y">
-          {findings.slice(0, limit).map((f) => (
+          {top.map((f) => (
             <FindingRow key={f.key} finding={f} compact showDevice />
           ))}
         </ul>

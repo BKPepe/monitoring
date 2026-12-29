@@ -2,13 +2,16 @@ import * as React from 'react';
 import { Link } from 'react-router';
 import { KeyRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { ErrorState, LoadingState } from '@/components/ui/states';
 import { GithubIcon, GoogleIcon } from '@/components/ui/brand-icons';
 import { useLanguage } from '@/context/language-context';
 import { OAUTH_LABELS, oauthLabel, oauthProblemText, oauthStartUrl, readOauthOutcome } from '@/lib/oauth';
 import { SetupField, SetupNotice } from './setup-ui';
-import { apiBody } from '@/api/app-api';
+import { apiAnswer, apiBody } from '@/api/app-api';
 
 interface LoginSession {
+  /** Somebody is signed in here already. */
+  signedIn: boolean;
   providers: string[];
   /** A sign-in passed its first step (password or OAuth) and waits for the 2FA code. */
   pending2fa: boolean;
@@ -23,30 +26,51 @@ interface LoginSession {
  * not send the list yet keeps the one button it always had. `pending2fa`
  * says a sign-in waits for its code - an OAuth sign-in lands here for it.
  */
-function useLoginSession(): LoginSession {
-  const [session, setSession] = React.useState<LoginSession>({ providers: [], pending2fa: false, privacy: false });
-  React.useEffect(() => {
-    let active = true;
-    fetch('/status/api.php?action=session', { credentials: 'include' })
-      .then((res) => apiBody(res))
-      .then((data) => {
-        if (!active) return;
-        const { oauthProviders: list, pending2fa, privacy } = data as Record<string, unknown>;
-        setSession({
-          providers: Array.isArray(list)
-            ? list.filter((p): p is string => typeof p === 'string' && oauthLabel(p) !== null)
-            : ['github'],
-          pending2fa: pending2fa === true,
-          privacy: privacy === true,
-        });
-      })
-      // No answer, no promise of a working provider.
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
+async function askSession(): Promise<LoginSession> {
+  const data = await apiAnswer(await fetch('/status/api.php?action=session', { credentials: 'include' }));
+  const { authenticated, oauthProviders: list, pending2fa, privacy } = data as Record<string, unknown>;
+  return {
+    signedIn: authenticated === true,
+    providers: Array.isArray(list)
+      ? list.filter((p): p is string => typeof p === 'string' && oauthLabel(p) !== null)
+      : ['github'],
+    pending2fa: pending2fa === true,
+    privacy: privacy === true,
+  };
+}
+
+/** The answer (null until there is one), why there is none, and another try. */
+function useLoginSession() {
+  const [session, setSession] = React.useState<LoginSession | null>(null);
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const ask = React.useCallback(() => {
+    askSession().then(
+      (answer) => {
+        setSession(answer);
+        setFailed(null);
+      },
+      (err: unknown) => setFailed(err instanceof Error ? err.message : String(err))
+    );
   }, []);
-  return session;
+  React.useEffect(ask, [ask]);
+
+  // A browser opened with ten tabs of the app has ten sign-in pages, and the
+  // first sign-in covers them all. Nothing else is taken from this answer: a
+  // form being filled in here must not turn into another step.
+  React.useEffect(() => {
+    const look = () => {
+      if (document.visibilityState !== 'visible') return;
+      askSession().then(
+        (answer) => {
+          if (answer.signedIn) setSession(answer);
+        },
+        () => {}
+      );
+    };
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, []);
+  return { session, failed, ask };
 }
 
 /**
@@ -99,16 +123,26 @@ export function LoginForm() {
     return outcome?.problem ? oauthProblemText(outcome.problem, outcome.provider, t) : '';
   });
   const [success, setSuccess] = React.useState('');
-  const [showForgot, setShowForgot] = React.useState(false);
+  /** How many recovery codes are left after one of them signed in. */
+  const [codesLeft, setCodesLeft] = React.useState<number | null>(null);
+  // A refused invitation leads here for a new link (pages/set-password.tsx).
+  const [showForgot, setShowForgot] = React.useState(() => new URLSearchParams(window.location.search).has('forgot'));
   const [otherWay, setOtherWay] = React.useState(false);
-  const { providers, pending2fa, privacy } = useLoginSession();
-  const codeOnly = pending2fa && !otherWay;
+  // The shell sends a tab here whose sign-in has ended (app-shell.tsx).
+  const [ended] = React.useState(() => new URLSearchParams(window.location.search).has('ended'));
+  const { session, failed, ask } = useLoginSession();
+  const codeOnly = session?.pending2fa && !otherWay;
+
+  // Back, a bookmark or another tab: there is nothing to sign in to. The number
+  // of recovery codes waits to be read, so it does not leave by itself.
+  const goOn = session?.signedIn === true && codesLeft === null;
+  React.useEffect(() => {
+    if (goOn) leave();
+  }, [goOn]);
 
   const signedIn = () => {
     setSuccess(t('setup.login_success', 'Přihlášení úspěšné! Přesměrovávám na dashboard...'));
-    setTimeout(() => {
-      window.location.href = bk_after_login_target();
-    }, 800);
+    setTimeout(leave, 800);
   };
 
   const signIn = async (action: 'login' | 'login_2fa', body: Record<string, string>) => {
@@ -140,7 +174,10 @@ export function LoginForm() {
         if (data.code === 'no_pending') setOtherWay(true);
         throw new Error(refusalText(data, t));
       }
-      signedIn();
+      // A code that works once is gone and only the server knows how many are
+      // left, so this is read before the page goes on.
+      if (typeof data.recoveryCodesRemaining === 'number') setCodesLeft(data.recoveryCodesRemaining);
+      else signedIn();
     } catch (err) {
       setError(
         err instanceof Error && err.message
@@ -177,6 +214,32 @@ export function LoginForm() {
       hint={t('setup.totp_hint', 'Zadejte aktuální 6místný kód vygenerovaný v mobilní aplikaci.')}
     />
   );
+
+  if (codesLeft !== null) {
+    return (
+      <div className="space-y-4">
+        <SetupNotice tone={codesLeft === 0 ? 'warning' : 'info'}>
+          <p>{t('setup.recovery_used', 'Přihlásili jste se záložním kódem, podruhé už platit nebude.')}</p>
+          <p>
+            {t('totp.remaining', { n: codesLeft }, `Zbývá ${codesLeft} záložních kódů.`)}
+            {codesLeft === 0 && ' ' + t('totp.remaining_zero', 'Bez nich vás ztráta telefonu odřízne od účtu.')}
+          </p>
+        </SetupNotice>
+        <Button asChild variant="primary" size="lg" className="w-full">
+          <a href={bk_after_login_target()}>{t('setup.go_on', 'Pokračovat')}</a>
+        </Button>
+        {/* New codes are made there. */}
+        <Button asChild variant="outline" className="w-full">
+          <a href="/app/profile">{t('profile.title', 'Můj účet')}</a>
+        </Button>
+      </div>
+    );
+  }
+
+  // The form waits for the answer: it may be the step with the code, or nothing at all.
+  if (goOn || (session === null && failed === null)) {
+    return <LoadingState label={t('common.loading', 'Načítám…')} />;
+  }
 
   if (codeOnly) {
     return (
@@ -217,6 +280,19 @@ export function LoginForm() {
       <p className="text-muted-foreground text-sm">
         {t('setup.login_subtitle', 'Přihlášení správce do monitorovacího systému')}
       </p>
+      {ended && !error && !success && (
+        <SetupNotice tone="info">
+          {t('setup.ended', 'Přihlášení mezitím skončilo. Přihlaste se prosím znovu.')}
+        </SetupNotice>
+      )}
+      {/* A sign-in may be waiting for its code and the providers are not known. The password still works. */}
+      {failed !== null && (
+        <ErrorState
+          tone="warning"
+          message={t('install.status_failed', { error: failed }, `Stav serveru se nepodařilo zjistit (${failed}).`)}
+          onRetry={ask}
+        />
+      )}
       {error && <SetupNotice tone="error">{error}</SetupNotice>}
       {success && <SetupNotice tone="success">{success}</SetupNotice>}
 
@@ -257,16 +333,16 @@ export function LoginForm() {
         </Button>
       </form>
 
-      {providers.length > 0 && (
+      {session !== null && session.providers.length > 0 && (
         <div className="border-border space-y-2 border-t pt-4">
           <p className="text-muted-foreground text-center text-xs">
             {t('setup.oauth_or', 'Nebo se přihlaste jedním kliknutím:')}
           </p>
-          {providers.map((key) => {
+          {session.providers.map((key) => {
             const Icon = key === 'github' ? GithubIcon : key === 'google' ? GoogleIcon : KeyRound;
             return (
               <Button key={key} asChild variant="outline" className="w-full">
-                <a href={oauthStartUrl(key)}>
+                <a href={oauthStartUrl(key, nextPage())}>
                   <Icon className="size-4" />
                   {t('setup.oauth_with', { provider: OAUTH_LABELS[key] }, `Přihlásit se přes ${OAUTH_LABELS[key]}`)}
                 </a>
@@ -278,7 +354,7 @@ export function LoginForm() {
 
       {showForgot && <ForgotPassword />}
 
-      {privacy && (
+      {session?.privacy && (
         <p className="text-center text-xs">
           <Link
             to="/privacy"
@@ -347,9 +423,12 @@ function ForgotPassword() {
         <p className="text-muted-foreground text-sm">{msg}</p>
       ) : (
         <form onSubmit={submit} className="flex gap-2">
+          {/* It opens under the buttons, on a phone below the screen: the focus brings it into view. */}
           <input
             type="email"
             required
+            autoFocus
+            autoComplete="email"
             aria-label={t('setup.forgot_email_placeholder', 'Váš e-mail')}
             placeholder={t('setup.forgot_email_placeholder', 'Váš e-mail')}
             value={email}
@@ -366,15 +445,25 @@ function ForgotPassword() {
 }
 
 /**
- * Where a successful login goes: the app page the visitor was sent here from
- * (the shell's login guard adds ?next=), otherwise the dashboard. Only a path
- * inside the app is followed - an absolute or protocol-relative URL in the
- * query would turn the login page into an open redirect.
+ * The app page the visitor was sent here from (the shell's login guard adds
+ * ?next=), or null. Only a path inside the app is followed - an absolute or
+ * protocol-relative URL in the query would turn the login page into an open
+ * redirect. bk_oauth_next() on the server holds a sign-in through a provider
+ * to the same rule.
  */
-function bk_after_login_target(): string {
+function nextPage(): string | null {
   const next = new URLSearchParams(window.location.search).get('next') ?? '';
-  if (/^\/(?!\/)[^\\]*$/.test(next) && !next.includes('://')) {
-    return '/app' + next;
-  }
-  return '/app/';
+  if (!/^\/(?!\/)[\x21-\x5b\x5d-\x7e]*$/.test(next) || next.includes('://')) return null;
+  // The browser resolves "/../", and its encoded forms too, so that would lead out of /app.
+  return /^[^?#]*\/(\.|%2e){1,2}([/?#]|$)/i.test(next) ? null : next;
+}
+
+/** Where a successful login goes: the page asked for, otherwise the dashboard. */
+function bk_after_login_target(): string {
+  return '/app' + (nextPage() ?? '/');
+}
+
+/** replace(), so Back leads to the page before the sign-in and not to its form. */
+function leave(): void {
+  window.location.replace(bk_after_login_target());
 }

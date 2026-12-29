@@ -6,7 +6,8 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { useLanguage } from '@/context/language-context';
 import { ErrorState } from '@/components/ui/states';
-import { apiBody } from '@/api/app-api';
+import { apiAnswer } from '@/api/app-api';
+import { useCopy } from '@/lib/use-copy';
 
 /**
  * Two-factor enrollment for the logged-in user.
@@ -32,7 +33,7 @@ export function TotpSection({
   const { t } = useLanguage();
   const [phase, setPhase] = React.useState<'idle' | 'setup' | 'disable' | 'codes' | 'regen'>('idle');
   const [recoveryCodes, setRecoveryCodes] = React.useState<string[]>([]);
-  const [codesCopied, setCodesCopied] = React.useState(false);
+  const { copy, copyLabel } = useCopy();
   const [qrDataUrl, setQrDataUrl] = React.useState<string | null>(null);
   const [secret, setSecret] = React.useState('');
   const [code, setCode] = React.useState('');
@@ -47,9 +48,7 @@ export function TotpSection({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    const data = await apiBody(res);
-    if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
-    return data;
+    return apiAnswer(res);
   };
 
   const startSetup = async () => {
@@ -63,7 +62,7 @@ export function TotpSection({
       setQrDataUrl(await QRCode.toDataURL(data.otpauthUri, { width: 192, margin: 1 }));
       setPhase('setup');
     } catch (e) {
-      setError(e instanceof Error ? e.message : t('totp.failed', 'Operace se nepodařila.'));
+      setError(e instanceof Error ? e.message : t('common.failed', 'Operace se nepodařila.'));
     } finally {
       setBusy(false);
     }
@@ -84,7 +83,7 @@ export function TotpSection({
       setPhase('codes');
       onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('totp.failed', 'Operace se nepodařila.'));
+      setError(err instanceof Error ? err.message : t('common.failed', 'Operace se nepodařila.'));
     } finally {
       setBusy(false);
     }
@@ -100,7 +99,7 @@ export function TotpSection({
       setPassword('');
       onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('totp.failed', 'Operace se nepodařila.'));
+      setError(err instanceof Error ? err.message : t('common.failed', 'Operace se nepodařila.'));
     } finally {
       setBusy(false);
     }
@@ -127,7 +126,7 @@ export function TotpSection({
             {t('totp.hint', 'Přihlášení bude kromě hesla chtít i 6místný kód z autentikační aplikace.')}
           </p>
           <Button size="sm" onClick={startSetup} disabled={busy}>
-            {busy ? t('totp.working', 'Pracuji…') : t('totp.enable', 'Zapnout 2FA')}
+            {busy ? t('install.working', 'Pracuji…') : t('totp.enable', 'Zapnout 2FA')}
           </Button>
         </div>
       )}
@@ -228,23 +227,13 @@ export function TotpSection({
             ))}
           </div>
           <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                navigator.clipboard?.writeText(recoveryCodes.join('\n')).then(
-                  () => setCodesCopied(true),
-                  () => {}
-                );
-              }}
-            >
-              {codesCopied ? t('totp.codes_copied', 'Zkopírováno') : t('totp.codes_copy', 'Zkopírovat kódy')}
+            <Button size="sm" variant="outline" onClick={() => void copy(recoveryCodes.join('\n'))}>
+              {copyLabel(t('totp.codes_copy', 'Zkopírovat kódy'))}
             </Button>
             <Button
               size="sm"
               onClick={() => {
                 setRecoveryCodes([]);
-                setCodesCopied(false);
                 setPhase('idle');
               }}
             >
@@ -267,7 +256,7 @@ export function TotpSection({
               setPhase('codes');
               onChanged();
             } catch (err) {
-              setError(err instanceof Error ? err.message : t('totp.failed', 'Operace se nepodařila.'));
+              setError(err instanceof Error ? err.message : t('common.failed', 'Operace se nepodařila.'));
             } finally {
               setBusy(false);
             }

@@ -144,7 +144,8 @@ if (isset($data['action']) && $data['action'] === 'register') {
     // INSERT left the asset behind, and every retry of --register added
     // another empty device.
     try {
-        $created = bk_monitor_create($pdo, ['name' => $name, 'type' => $type, 'target' => 'Local VPS Agent']);
+        // Without a target, so its first report fills in the host name.
+        $created = bk_monitor_create($pdo, ['name' => $name, 'type' => $type, 'target' => '']);
         $new_id = $created['id'];
         $agent_key = $created['agent_key'];
     } catch (Throwable $e) {

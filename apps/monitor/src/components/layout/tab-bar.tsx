@@ -50,7 +50,7 @@ export function TabBar({
           const Icon = item.icon;
           const count = item.badge === 'findings' ? attention : null;
           const countLabel =
-            count != null && count > 0 ? t('nav.findings_badge', { count }, `Upozornění k řešení: ${count}`) : null;
+            count != null && count > 0 ? t('header.bell_count', { count }, `Upozornění k řešení: ${count}`) : null;
           return (
             <li key={item.to} className="flex flex-1">
               <NavLink

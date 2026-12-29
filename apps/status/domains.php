@@ -399,6 +399,9 @@ function bk_domains_ask(PDO $pdo, int $now, ?callable $fetch = null): ?string {
     } elseif (($has === 0 || $outcome === 'no_answer') && in_array($before, ['renewing', 'deleted', 'gone'], true)) {
         // Silence takes nothing back. The administrators would hear about it again after the next answer.
         $outcome = $before;
+    } elseif ($has === 0 && $outcome !== 'not_found' && $days !== null && $days < 0 && $domain['yearly']) {
+        // Whether it was extended is only in DNS, so one lost answer means another question in an hour.
+        $outcome = 'no_answer';
     }
     $pdo->prepare('UPDATE domains SET registry = ?, seen_at = IF(?, ?, seen_at) WHERE name = ?')->execute([$outcome, (int)$seen, $time, $name]);
     // A later day next to a registration the registry extended on its own is the administrator's word that it is paid.
@@ -493,7 +496,8 @@ function bk_domain_message(array $domains): array {
  * Cron's turn with the domains: one message to the administrators about those
  * that reached the next step (bk_domain_step). It waits for the hour of the
  * daily reminder, for the end of the quiet hours, and until the registry has
- * been asked about each of them that day (bk_domains_ask).
+ * been asked about each of them that day (bk_domains_ask). A domain extended
+ * every year waits a day longer when nobody has answered since its end.
  *
  * A message no channel took is tried again in an hour. $notify replaces the
  * channels in tests.
@@ -502,7 +506,7 @@ function bk_domain_message(array $domains): array {
  * @return list<string> the domains the administrators were told about
  */
 function bk_domains_run(PDO $pdo, int $now, ?callable $notify = null): array {
-    if (bk_quiet_until($now) !== null || !bk_daily_reminder_due('', (int)get_setting('daily_reminder_hour', '8'), $now)) {
+    if (!bk_daily_notice_due('', $now)) {
         return [];
     }
     $domains = bk_domains($pdo, $now);
@@ -511,6 +515,10 @@ function bk_domains_run(PDO $pdo, int $now, ?callable $notify = null): array {
     }
     $due = [];
     foreach ($domains as $name => $domain) {
+        if ($domain['yearly'] && $domain['days'] === -1 && $domain['registry'] === 'no_answer') {
+            // It ended yesterday and is extended as a rule. A day of questions first, one an hour.
+            continue;
+        }
         $step = match ($domain['state']) {
             'off', 'unknown', 'ok' => null,
             'deleted', 'gone' => -2,

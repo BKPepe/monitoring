@@ -8,10 +8,10 @@
  * and monitoring watches that it reported in time.
  *
  * Usage at the end of a job:
- *   curl -fsS -m 10 https://bloodkings.eu/status/heartbeat.php?token=TOKEN
+ *   curl -fsS -m 10 https://example.com/status/heartbeat.php?token=TOKEN
  *
  * Reporting a failure (non-zero exit code or an error in the log):
- *   curl -fsS -m 10 "https://bloodkings.eu/status/heartbeat.php?token=TOKEN&status=fail&msg=Zaloha%20selhala"
+ *   curl -fsS -m 10 "https://example.com/status/heartbeat.php?token=TOKEN&status=fail&msg=Backup%20failed"
  *
  * The endpoint only records the signal. Cron evaluates the state on its next
  * run - one place deciding state and sending notifications, not two.

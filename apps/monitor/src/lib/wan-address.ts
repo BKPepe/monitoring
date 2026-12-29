@@ -9,7 +9,7 @@ type TranslateFn = (key: string, params?: Record<string, string | number> | stri
 export function publicIpv4Label(scope: unknown, t: TranslateFn): string | null {
   switch (scope) {
     case 'public':
-      return t('net.public_ipv4_yes', 'ano');
+      return t('common.yes', 'ano');
     case 'cgnat':
       return t('net.public_ipv4_cgnat', 'ne - za CGNAT poskytovatele');
     case 'private':
@@ -23,7 +23,7 @@ export function publicIpv4Label(scope: unknown, t: TranslateFn): string | null {
 
 /** Only `wan6` is read, so a WAN without an address of its own shows nothing. */
 export function publicIpv6Label(global: unknown, t: TranslateFn): string | null {
-  if (global === true) return t('net.public_ipv6_yes', 'ano');
+  if (global === true) return t('common.yes', 'ano');
   if (global === false) return t('net.public_ipv6_local', 'ne - jen lokální adresa');
   return null;
 }

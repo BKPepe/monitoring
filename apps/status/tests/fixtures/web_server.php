@@ -59,10 +59,11 @@ while ($conn = @stream_socket_accept($listen, 60)) {
                 while (@fwrite($conn, $filler)) {
                 }
             } else {
+                // The check may have read enough and be gone.
                 for ($i = 0; $m[1] === '/late' && $i < 48; $i++) {
-                    fwrite($conn, $filler);
+                    @fwrite($conn, $filler);
                 }
-                fwrite($conn, '<h1>Blood Kings</h1>');
+                @fwrite($conn, '<h1>Blood Kings</h1>');
             }
         }
     }

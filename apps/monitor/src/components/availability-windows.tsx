@@ -38,7 +38,8 @@ export function AvailabilityWindows({ monitorId }: { monitorId: number }) {
 
   React.useEffect(() => {
     let active = true;
-    fetch('/status/api.php?action=uptime_windows', { credentials: 'include' })
+    // Its own only: the whole list leaves an archived monitor out.
+    fetch(`/status/api.php?action=uptime_windows&monitor_id=${monitorId}`, { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((data) => {
         if (!active) return;
@@ -84,9 +85,9 @@ export function AvailabilityWindows({ monitorId }: { monitorId: number }) {
   };
   const cells: { label: string; value: number | null; since: string | null }[] = [
     { label: t('avail.d1', '24 hodin'), value: windows.d1, since: null },
-    { label: t('avail.d7', '7 dní'), value: windows.d7, since: since('d7') },
-    { label: t('avail.d30', '30 dní'), value: windows.d30, since: since('d30') },
-    { label: t('avail.d90', '90 dní'), value: windows.d90, since: since('d90') },
+    { label: t('common.days_7', '7 dní'), value: windows.d7, since: since('d7') },
+    { label: t('common.days_30', '30 dní'), value: windows.d30, since: since('d30') },
+    { label: t('common.days_90', '90 dní'), value: windows.d90, since: since('d90') },
   ];
   if (cells.every((c) => c.value == null)) return null;
 

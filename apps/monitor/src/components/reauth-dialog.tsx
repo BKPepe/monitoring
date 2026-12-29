@@ -66,7 +66,11 @@ export function ReauthDialog() {
       });
       // Only the server's own yes opens the window. A hosting's page with a
       // 200 closed the dialog as if the password had been right.
-      const data = (await res.json().catch(() => null)) as { success?: unknown; error?: string } | null;
+      const data = (await res.json().catch(() => null)) as {
+        success?: unknown;
+        error?: string;
+        message?: string;
+      } | null;
       if (res.ok && data?.success === true) {
         finish(true);
         return;
@@ -74,7 +78,7 @@ export function ReauthDialog() {
       setError(
         res.status === 400
           ? t('reauth.wrong', 'Nesprávné heslo.')
-          : (data?.error ?? t('reauth.failed', 'Heslo se nepodařilo ověřit.'))
+          : (data?.message ?? data?.error ?? t('reauth.failed', 'Heslo se nepodařilo ověřit.'))
       );
     } catch {
       setError(t('reauth.failed', 'Heslo se nepodařilo ověřit.'));
@@ -85,7 +89,7 @@ export function ReauthDialog() {
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && finish(false)}>
-      <DialogContent>
+      <DialogContent holdsInput>
         <form onSubmit={submit}>
           <DialogHeader className="border-b border-border">
             <DialogTitle>{t('reauth.title', 'Potvrďte heslo')}</DialogTitle>

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { requestSessionRecheck } from '@/api/session-recheck';
+import { ShellProvider, useShellUnsaved } from '@/components/layout/shell-context';
 import { LanguageProvider } from '@/context/language-context';
 import { IncidentsPage } from './incidents';
 
@@ -73,6 +74,10 @@ const DOWN = {
   duration_secs: 60,
 };
 
+/** Whether the shell would ask before the page goes. */
+const Unsaved = () => <output>{useShellUnsaved() ? 'rozepsané' : 'nic'}</output>;
+const unsaved = () => screen.getByRole('status').textContent;
+
 let recheckAt = Date.now();
 
 function open({
@@ -80,6 +85,7 @@ function open({
   lang = 'cs',
   announcements = [],
   hosting = {},
+  closed = {},
   refuse = '',
 }: {
   role?: 'admin' | 'user';
@@ -87,6 +93,8 @@ function open({
   announcements?: unknown[];
   /** What is different about the incident of the hosting. */
   hosting?: Partial<typeof HOSTING> | { acknowledgedBy: string };
+  /** And about the closed one. */
+  closed?: { onStatusPage?: boolean };
   /** The error every action is answered with. */
   refuse?: string;
 } = {}) {
@@ -111,7 +119,7 @@ function open({
         return Promise.resolve(
           json({
             incidents: [DOWN],
-            manualIncidents: [{ ...HOSTING, ...hosting }, ROUTER, CLOSED],
+            manualIncidents: [{ ...HOSTING, ...hosting }, ROUTER, { ...CLOSED, ...closed }],
             announcements,
             ...(role === 'admin' && { sentences: SENTENCES }),
           })
@@ -127,7 +135,10 @@ function open({
   render(
     <LanguageProvider>
       <MemoryRouter>
-        <IncidentsPage />
+        <ShellProvider>
+          <IncidentsPage />
+          <Unsaved />
+        </ShellProvider>
       </MemoryRouter>
     </LanguageProvider>
   );
@@ -303,6 +314,39 @@ describe('Zpráva k incidentu', () => {
     fireEvent.click(inc.getByRole('button', { name: 'Uložit postmortem' }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].body).toEqual({ id: 4, op: 'postmortem', postmortem: 'Vadný disk' });
+  });
+
+  it.each([
+    ['veřejné služby', true, /^Uvidí to každý na stavové stránce/],
+    ['skryté služby', false, /^Tahle služba na stavové stránce není/],
+  ])('než se postmortem %s uloží, je u něj, kdo ho uvidí', async (_, onStatusPage, who) => {
+    open({ closed: { onStatusPage } });
+    const inc = await card('Výpadek: E-shop', 'Průběh');
+    expect(inc.getByText(who)).toBeTruthy();
+  });
+
+  it('o rozepsaném textu aplikace ví, o odeslaném, vráceném ani zrušeném ne', async () => {
+    open();
+    const hosting = await card('Výpadek hostingu', 'Zprávy a akce');
+    expect(unsaved()).toBe('nic');
+    fireEvent.change(field(hosting), { target: { value: 'Měníme disk.' } });
+    expect(unsaved()).toBe('rozepsané');
+    fireEvent.click(hosting.getByRole('button', { name: 'Zveřejnit' }));
+    await waitFor(() => expect(unsaved()).toBe('nic'));
+
+    const eshop = await card('Výpadek: E-shop', 'Průběh');
+    const postmortem = eshop.getByRole('textbox', { name: 'Postmortem' });
+    fireEvent.change(postmortem, { target: { value: 'Vadný disk' } });
+    expect(unsaved()).toBe('rozepsané');
+    fireEvent.change(postmortem, { target: { value: '' } });
+    expect(unsaved()).toBe('nic');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Nahlásit nový incident' }));
+    expect(unsaved()).toBe('nic');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Název incidentu' }), { target: { value: 'Porucha' } });
+    expect(unsaved()).toBe('rozepsané');
+    fireEvent.click(screen.getByRole('button', { name: 'Zrušit' }));
+    expect(unsaved()).toBe('nic');
   });
 
   it('oznámení je na stránce první, správce ho odsud napíše i upraví', async () => {

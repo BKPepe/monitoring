@@ -6,11 +6,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Plus, Pencil, Trash2, ExternalLink, Eye, EyeOff, Globe, Code, Mail, PanelsTopLeft } from 'lucide-react';
-import { apiBody, appApi, type ApiMonitor } from '@/api/app-api';
+import { apiAnswer, appApi, type ApiMonitor } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { LoadingState, ErrorState, EmptyState } from '@/components/ui/states';
 import { confirmed } from '@/lib/ask';
+import { cn } from '@/lib/utils';
 
 export interface DisplayOptions {
   showRegions: boolean;
@@ -54,7 +55,8 @@ export function StatusPagesPage() {
   const isAdmin = session?.user?.role === 'admin';
 
   const [pages, setPages] = React.useState<StatusPage[] | null>(null);
-  const [monitors, setMonitors] = React.useState<ApiMonitor[]>([]);
+  const [monitors, setMonitors] = React.useState<ApiMonitor[] | null>(null);
+  const [monitorsFailed, setMonitorsFailed] = React.useState(false);
   const [editing, setEditing] = React.useState<StatusPage | 'new' | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
@@ -75,7 +77,9 @@ export function StatusPagesPage() {
       })
       .catch(() => setSubsFailed(true));
   }, []);
-  const deleteSubscriber = async (id: number) => {
+  const deleteSubscriber = async ({ id, email }: { id: number; email: string }) => {
+    const text = `${t('sp.subscriber_delete', 'Smazat odběratele')} ${email}?`;
+    if (!(await confirmed({ text, action: t('common.delete', 'Smazat'), danger: true }))) return;
     setSubDeleteError(null);
     try {
       const res = await fetch('/status/api.php?action=delete_public_subscriber', {
@@ -84,8 +88,7 @@ export function StatusPagesPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
     } catch (e) {
       setSubDeleteError(
         t('sp.subscriber_delete_failed', 'Odběratele se nepodařilo smazat.') +
@@ -102,19 +105,29 @@ export function StatusPagesPage() {
     fetch('/status/api.php?action=status_pages', { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((d) => {
-        if (Array.isArray(d?.pages)) setPages(d.pages);
+        if (!Array.isArray(d?.pages)) throw new Error('no list');
+        setPages(d.pages);
         setError(null);
       })
       .catch(() => setError(t('sp.load_error', 'Stavové stránky se nepodařilo načíst.')));
   }, [t]);
 
-  React.useEffect(() => {
-    load();
+  const loadMonitors = React.useCallback(() => {
+    setMonitorsFailed(false);
     appApi
       .getMonitors()
-      .then((rows) => setMonitors(Array.isArray(rows) ? rows : ((rows as any)?.monitors ?? [])))
-      .catch(() => {});
-  }, [load]);
+      .then(setMonitors)
+      .catch(() => setMonitorsFailed(true));
+  }, []);
+
+  React.useEffect(() => {
+    load();
+    loadMonitors();
+  }, [load, loadMonitors]);
+
+  /** How many of the chosen monitors a visitor finds on the page. Null when nobody can tell: only an admin's list has them all. */
+  const shownOn = (page: StatusPage) =>
+    isAdmin && monitors ? monitors.filter((m) => page.monitorIds.includes(m.id) && m.isPublic !== false).length : null;
 
   const remove = async (page: StatusPage) => {
     const text = t('sp.delete_confirm', { title: page.title }, `Smazat stránku „${page.title}“?`);
@@ -126,8 +139,7 @@ export function StatusPagesPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: page.id }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
       setNotice(t('sp.deleted', 'Stránka smazána.'));
       load();
     } catch (e) {
@@ -154,7 +166,7 @@ export function StatusPagesPage() {
         }
       />
 
-      {error && <ErrorState size="inline" message={error} />}
+      {error && pages !== null && <ErrorState size="inline" message={error} />}
       {notice && <p className="text-up text-xs font-semibold">{notice}</p>}
 
       {/* The main public page always exists - without this link there was no
@@ -226,7 +238,7 @@ export function StatusPagesPage() {
                   <span className="text-muted-foreground">{sub.lang}</span>
                   <button
                     type="button"
-                    onClick={() => void deleteSubscriber(sub.id)}
+                    onClick={() => void deleteSubscriber(sub)}
                     aria-label={t('sp.subscriber_delete', 'Smazat odběratele')}
                     className="text-muted-foreground hover:text-down focus-visible:ring-ring ml-auto rounded-md p-1 transition-colors focus-visible:ring-2 focus-visible:outline-none"
                   >
@@ -240,7 +252,11 @@ export function StatusPagesPage() {
       )}
 
       {pages === null ? (
-        <LoadingState label={t('sp.loading', 'Načítám…')} />
+        error ? (
+          <ErrorState message={error} onRetry={load} />
+        ) : (
+          <LoadingState label={t('common.loading', 'Načítám…')} />
+        )
       ) : pages.length === 0 ? (
         <EmptyState
           boxed
@@ -253,71 +269,77 @@ export function StatusPagesPage() {
         />
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
-          {pages.map((p) => (
-            <Panel
-              key={p.id}
-              icon={PanelsTopLeft}
-              title={p.title}
-              chip={
-                <Pill size="sm" tone={p.isPublic ? 'up' : 'neutral'}>
-                  {p.isPublic ? (
-                    <>
-                      <Eye aria-hidden="true" className="size-3" /> {t('sp.public', 'Veřejná')}
-                    </>
-                  ) : (
-                    <>
-                      <EyeOff aria-hidden="true" className="size-3" /> {t('sp.hidden', 'Skrytá')}
-                    </>
-                  )}
-                </Pill>
-              }
-              hint={p.description || undefined}
-              action={
-                isAdmin && (
-                  <div className="flex shrink-0 gap-1">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setEditing(p)}
-                      aria-label={t('common.edit', 'Upravit')}
-                    >
-                      <Pencil />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => remove(p)}
-                      aria-label={t('common.delete', 'Smazat')}
-                    >
-                      <Trash2 />
-                    </Button>
-                  </div>
-                )
-              }
-              bodyClassName="space-y-2"
-            >
-              <p className="text-muted-foreground text-2xs">
-                {p.monitorIds.length === 0
-                  ? t('sp.all_monitors', 'Zobrazuje všechny veřejné monitory')
-                  : t(
-                      'sp.selected_monitors',
-                      { count: p.monitorIds.length },
-                      `Vybráno ${p.monitorIds.length} monitorů`
+          {pages.map((p) => {
+            const count = p.monitorIds.length;
+            const shown = shownOn(p);
+            return (
+              <Panel
+                key={p.id}
+                icon={PanelsTopLeft}
+                title={p.title}
+                chip={
+                  <Pill size="sm" tone={p.isPublic ? 'up' : 'neutral'}>
+                    {p.isPublic ? (
+                      <>
+                        <Eye aria-hidden="true" className="size-3" /> {t('sp.public', 'Veřejná')}
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff aria-hidden="true" className="size-3" /> {t('sp.hidden', 'Skrytá')}
+                      </>
                     )}
-              </p>
-
-              {/* The text says where the link goes: the React public page. */}
-              <a
-                href={pageUrl(p.slug)}
-                target="_blank"
-                rel="noreferrer"
-                className="text-link inline-flex max-w-full items-center gap-1 font-mono text-xs hover:underline"
+                  </Pill>
+                }
+                hint={p.description || undefined}
+                action={
+                  isAdmin && (
+                    <div className="flex shrink-0 gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setEditing(p)}
+                        aria-label={t('common.edit', 'Upravit')}
+                      >
+                        <Pencil />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => remove(p)}
+                        aria-label={t('common.delete', 'Smazat')}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  )
+                }
+                bodyClassName="space-y-2"
               >
-                <span className="truncate">/app/public?page={p.slug}</span>
-                <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
-              </a>
-            </Panel>
-          ))}
+                <p className={cn('text-2xs', count > 0 && shown === 0 ? 'text-warning' : 'text-muted-foreground')}>
+                  {count === 0
+                    ? t('sp.all_monitors', 'Zobrazuje všechny veřejné monitory')
+                    : shown === null || shown === count
+                      ? t('sp.selected_monitors', { count }, `Vybráno ${count} monitorů`)
+                      : t(
+                          'sp.shown_monitors',
+                          { shown, count },
+                          `Na stránce je vidět ${shown} z ${count} vybraných monitorů.`
+                        )}
+                </p>
+
+                {/* The text says where the link goes: the React public page. */}
+                <a
+                  href={pageUrl(p.slug)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-link inline-flex max-w-full items-center gap-1 font-mono text-xs hover:underline"
+                >
+                  <span className="truncate">/app/public?page={p.slug}</span>
+                  <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
+                </a>
+              </Panel>
+            );
+          })}
         </div>
       )}
 
@@ -325,6 +347,8 @@ export function StatusPagesPage() {
         <PageDialog
           page={editing === 'new' ? null : editing}
           monitors={monitors}
+          monitorsFailed={monitorsFailed}
+          onRetryMonitors={loadMonitors}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
@@ -340,11 +364,16 @@ export function StatusPagesPage() {
 function PageDialog({
   page,
   monitors,
+  monitorsFailed,
+  onRetryMonitors,
   onClose,
   onSaved,
 }: {
   page: StatusPage | null;
-  monitors: ApiMonitor[];
+  /** Null until the list is there. */
+  monitors: ApiMonitor[] | null;
+  monitorsFailed: boolean;
+  onRetryMonitors: () => void;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -380,8 +409,7 @@ function PageDialog({
           displayOptions: display,
         }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
       onSaved();
     } catch (e) {
       setError(e instanceof Error ? e.message : t('sp.save_error', 'Stránku se nepodařilo uložit.'));
@@ -390,15 +418,25 @@ function PageDialog({
     }
   };
 
+  // The page lists the public set only: a private monitor ticked here never
+  // appeared, and a page made of them read "all online" over nothing. One
+  // already on the page stays tickable off. So does one that is not in the
+  // list any more, and only by hand: from the archive it may come back.
+  const choices = monitors && [
+    ...(page?.monitorIds ?? [])
+      .filter((id) => !monitors.some((m) => m.id === id))
+      .map((id) => ({ id, name: `#${id}`, unseen: true, note: t('sp.monitor_gone', 'smazaný nebo v archivu') })),
+    ...monitors.map(({ id, name, type, isPublic: seen }) => ({
+      id,
+      name,
+      unseen: seen === false,
+      note: seen === false ? `${t('sp.monitor_private', 'neveřejný')} · ${type}` : type,
+    })),
+  ];
+
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      {/* The form holds unsaved input - a stray click on the backdrop must not
-          throw it away. Escape and the close button still close it deliberately. */}
-      <DialogContent
-        className="flex max-h-[85dvh] flex-col"
-        onPointerDownOutside={(e) => e.preventDefault()}
-        onInteractOutside={(e) => e.preventDefault()}
-      >
+      <DialogContent holdsInput className="flex max-h-[85dvh] flex-col">
         <DialogHeader className="border-b border-border">
           <DialogTitle>
             {page ? t('sp.edit_title', 'Upravit stránku') : t('sp.new_title', 'Nová stavová stránka')}
@@ -433,7 +471,7 @@ function PageDialog({
 
           <label className="block">
             <span className="text-muted-foreground mb-1 block text-xs font-medium">
-              {t('sp.field_description', 'Popis')}
+              {t('common.description', 'Popis')}
             </span>
             <Input value={description ?? ''} onChange={(e) => setDescription(e.target.value)} />
           </label>
@@ -457,8 +495,8 @@ function PageDialog({
             <div className="space-y-1.5">
               {(
                 [
-                  ['showRegions', t('sp.opt_regions', 'Místa měření')],
-                  ['showEvents', t('sp.opt_events', 'Poslední události')],
+                  ['showRegions', t('public.regions', 'Místa měření')],
+                  ['showEvents', t('public.recent_events', 'Poslední události')],
                   ['showIncidents', t('sp.opt_incidents', 'Incidenty a oznámení')],
                   ['showUptime', t('sp.opt_uptime', 'Pásy dostupnosti (30 dní)')],
                 ] as const
@@ -499,31 +537,36 @@ function PageDialog({
                 'Nevyberete-li nic, stránka ukáže všechny veřejné monitory. Neveřejný monitor stránka nezobrazí, zveřejnit ho jde v jeho nastavení.'
               )}
             </p>
-            <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border border-border p-2">
-              {monitors.map((m) => {
-                // The page lists the public set only: a private monitor ticked
-                // here never appeared, and a page made of them read "all online"
-                // over nothing. One already on the page stays tickable off.
-                const isPrivate = m.isPublic === false;
-                const checked = selected.includes(m.id);
-                return (
-                  <label key={m.id} className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={isPrivate && !checked}
-                      onChange={(e) =>
-                        setSelected((prev) => (e.target.checked ? [...prev, m.id] : prev.filter((id) => id !== m.id)))
-                      }
-                    />
-                    <span className="truncate">{m.name}</span>
-                    <span className="text-muted-foreground ml-auto shrink-0 text-2xs">
-                      {isPrivate ? `${t('sp.monitor_private', 'neveřejný')} · ${m.type}` : m.type}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
+            {monitorsFailed ? (
+              <ErrorState
+                message={t('users.monitors_load_error', 'Seznam monitorů se nepodařilo načíst.')}
+                onRetry={onRetryMonitors}
+              />
+            ) : !choices ? (
+              <LoadingState size="inline" label={t('dashboard.loading_monitors', 'Načítám monitory…')} />
+            ) : (
+              <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border border-border p-2">
+                {choices.map(({ id, name, unseen, note }) => {
+                  const checked = selected.includes(id);
+                  return (
+                    <label key={id} className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={unseen && !checked}
+                        onChange={(e) =>
+                          setSelected((prev) =>
+                            e.target.checked ? [...prev, id] : prev.filter((other) => other !== id)
+                          )
+                        }
+                      />
+                      <span className="truncate">{name}</span>
+                      <span className="text-muted-foreground ml-auto shrink-0 text-2xs">{note}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 

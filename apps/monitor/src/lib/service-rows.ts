@@ -2,6 +2,7 @@ import type { ApiMonitor } from '@/api/app-api';
 import type { DayUptime } from '@/data/model';
 import { isStateItem, type AttentionItem } from '@/lib/attention';
 import { maintenanceState } from '@/lib/maintenance';
+import { plainText } from '@/lib/plain-text';
 import type { SparkSample } from '@/lib/sparkline-segments';
 import { monitorStatusKey, statusMeta, type StatusKey, type StatusMeta } from '@/lib/status';
 
@@ -28,7 +29,7 @@ export interface ServiceRow {
   problem: AttentionItem | null;
 }
 
-/** `attention` is buildNeedsAttention()'s list, so a monitor's own items come worst first. */
+/** `attention` is sorted (sortAttention), so a monitor's own items come worst first. */
 export function serviceRows(
   monitors: readonly ApiMonitor[],
   attention: readonly AttentionItem[],
@@ -117,12 +118,10 @@ export function filterServices(
   { state, query }: ServiceFilter,
   words: (row: ServiceRow) => string
 ): ServiceRow[] {
-  const needle = query.trim().toLowerCase();
+  const needle = plainText(query.trim());
   return rows.filter((row) => {
     if (state === 'attention' ? !row.problem : state !== 'all' && row.key !== state) return false;
-    return (
-      needle === '' || `${row.monitor.name} ${row.monitor.target ?? ''} ${words(row)}`.toLowerCase().includes(needle)
-    );
+    return plainText(`${row.monitor.name} ${row.monitor.target ?? ''} ${words(row)}`).includes(needle);
   });
 }
 

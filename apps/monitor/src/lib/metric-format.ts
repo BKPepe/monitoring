@@ -1,4 +1,4 @@
-import { convertRate, isRateMetric, suggestRateUnit } from './rate-units';
+import { convertRate, isRateMetric, suggestRateUnit, type RateUnit } from './rate-units';
 
 /**
  * Metric values as people read them (charts-23).
@@ -50,6 +50,26 @@ export function formatDuration(seconds: number, lang: Lang): string {
     }
   }
   return (seconds < 0 ? '−' : '') + parts.join(' ');
+}
+
+/** An agent's KB/s in the unit the reader picked. */
+export function formatRate(kbps: number | null | undefined, unit: RateUnit, lang: Lang): string {
+  const value = convertRate(kbps, unit);
+  return value === null ? '—' : `${formatNumber(value, lang, 3)} ${unit}`;
+}
+
+const BYTE_UNITS = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'] as const;
+
+/** Bytes in the unit that suits them: "870 MB", "1,25 GB". Unmeasured is a dash, never a zero. */
+export function formatBytes(bytes: number | null | undefined, lang: Lang): string {
+  if (bytes == null || !Number.isFinite(bytes)) return '—';
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return formatMetricValue(value, BYTE_UNITS[unit], lang);
 }
 
 /**

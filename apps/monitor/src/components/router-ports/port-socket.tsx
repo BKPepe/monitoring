@@ -48,7 +48,7 @@ export function stateLabel(state: PortState, t: T): string {
     case 'offline':
       return t('common.offline', 'Offline');
     case 'unverified':
-      return t('rsvc.lte_unverified', 'Neověřeno');
+      return t('fresh.unverified', 'Neověřeno');
   }
 }
 
@@ -79,10 +79,10 @@ function lteVerdict(s: PortSocket, t: T): string {
  * choice, so the sentence names the other end - and stays a plain muted line,
  * never a warning, because there is nothing here to fix.
  */
-export function slowerNote(s: PortSocket, t: T): string | null {
+export function slowerNote(s: PortSocket, t: T, lang: string): string | null {
   if (s.slower === null) return null;
-  const speed = rateLabel(s.slower.speedMbit) ?? '';
-  const cap = rateLabel(s.slower.capMbit) ?? '';
+  const speed = rateLabel(s.slower.speedMbit, lang) ?? '';
+  const cap = rateLabel(s.slower.capMbit, lang) ?? '';
   return s.slower.partnerKnown
     ? t(
         'lan.slower_partner',
@@ -124,21 +124,21 @@ function primary(s: PortSocket, t: T): { figure: string | null; words: string } 
 }
 
 /** What the socket is doing, in words: the headline of the detail and the body of the button's name. */
-function summaryLine(s: PortSocket, t: T): string {
+function summaryLine(s: PortSocket, t: T, lang: string): string {
   const p = primary(s, t);
   // "3 zařízení" reads as a sentence; "0 nic se neozvalo" would not, and the
   // words already carry the zero.
   const parts = [p.figure !== null && p.figure !== '—' && p.figure !== '0' ? `${p.figure} ${p.words}` : p.words];
-  const rate = rateLabel(s.speedMbit);
+  const rate = rateLabel(s.speedMbit, lang);
   if (rate !== null) parts.push(rate);
   if (s.duplex === 'half') parts.push(t('ports.duplex_half', 'poloviční duplex'));
   return parts.join(', ');
 }
 
 /** The whole socket in one sentence, for the button's accessible name. */
-function ariaSentence(s: PortSocket, t: T): string {
+function ariaSentence(s: PortSocket, t: T, lang: string): string {
   const name = s.netdev !== null && s.netdev !== s.label ? `${s.label} (${s.netdev})` : s.label;
-  return `${name}: ${summaryLine(s, t)}`;
+  return `${name}: ${summaryLine(s, t, lang)}`;
 }
 
 /** The name printed under a jack, the way a router's front is labelled: "lan1" reads "LAN 1", "WAN" stays. */
@@ -178,7 +178,7 @@ function Tile({ label, value, wide }: { label: string; value: React.ReactNode; w
  */
 function PortDetail({ s, ageSecs, stale }: { s: PortSocket; ageSecs: number | null; stale: boolean }) {
   const { t, lang } = useLanguage();
-  const note = slowerNote(s, t);
+  const note = slowerNote(s, t, lang);
   const rx = mbps(s.rxMbps, lang);
   const tx = mbps(s.txMbps, lang);
   const duplex =
@@ -189,12 +189,12 @@ function PortDetail({ s, ageSecs, stale }: { s: PortSocket; ageSecs: number | nu
         : null;
   const tiles: { label: string; value: React.ReactNode }[] = [];
   if (s.role === 'wan') tiles.push({ label: t('net.proto', 'Protokol'), value: s.proto });
-  if (s.speedApplies) tiles.push({ label: t('speed.title', 'Rychlost linky'), value: rateLabel(s.speedMbit) });
+  if (s.speedApplies) tiles.push({ label: t('speed.title', 'Rychlost linky'), value: rateLabel(s.speedMbit, lang) });
   if (s.duplexApplies) tiles.push({ label: 'Duplex', value: duplex });
   if (s.role === 'lan') {
     tiles.push(
-      { label: t('ports.row_cap', 'Port umí'), value: rateLabel(s.maxMbit) },
-      { label: t('ports.row_partner', 'Protistrana nabídla'), value: rateLabel(s.partnerMaxMbit) },
+      { label: t('ports.row_cap', 'Port umí'), value: rateLabel(s.maxMbit, lang) },
+      { label: t('ports.row_partner', 'Protistrana nabídla'), value: rateLabel(s.partnerMaxMbit, lang) },
       { label: t('ports.row_clients', 'Zařízení za portem'), value: s.clients }
     );
   }
@@ -208,7 +208,9 @@ function PortDetail({ s, ageSecs, stale }: { s: PortSocket; ageSecs: number | nu
         : null;
   return (
     <div className="space-y-2 text-xs">
-      <p className={cn('font-medium', TONE_CLASS[s.tone])}>{s.role === 'lte' ? lteVerdict(s, t) : summaryLine(s, t)}</p>
+      <p className={cn('font-medium', TONE_CLASS[s.tone])}>
+        {s.role === 'lte' ? lteVerdict(s, t) : summaryLine(s, t, lang)}
+      </p>
       <dl className="grid grid-cols-2 gap-1.5">
         {tiles.map((tile, i) => (
           <Tile key={tile.label} {...tile} wide={i === tiles.length - 1 && tiles.length % 2 === 1} />
@@ -288,7 +290,7 @@ export function PortSocketButton({ s, ageSecs, stale }: { s: PortSocket; ageSecs
   const { t, lang } = useLanguage();
   const coarse = useCoarsePointer();
   const [open, setOpen] = React.useState(false);
-  const rate = rateLabel(s.speedMbit);
+  const rate = rateLabel(s.speedMbit, lang);
   const half = s.duplex === 'half';
   const wan = s.role === 'wan';
   const edge = jackEdge(s, stale);
@@ -302,7 +304,7 @@ export function PortSocketButton({ s, ageSecs, stale }: { s: PortSocket; ageSecs
   const button = (
     <button
       type="button"
-      aria-label={ariaSentence(s, t)}
+      aria-label={ariaSentence(s, t, lang)}
       onClick={coarse ? () => setOpen(true) : undefined}
       className={cn(
         'group relative flex min-w-[72px] shrink-0 snap-start flex-col items-center rounded-xl px-1 pt-1 pb-1.5 text-center sm:min-w-[84px]',
@@ -379,7 +381,7 @@ export function PortSocketButton({ s, ageSecs, stale }: { s: PortSocket; ageSecs
       <li className="list-none">
         {button}
         <Dialog open={open} onOpenChange={setOpen}>
-          <DialogContent aria-describedby={undefined} className="max-w-sm">
+          <DialogContent holdsInput={false} aria-describedby={undefined} className="max-w-sm">
             <DialogHeader>
               <DialogTitle>{title}</DialogTitle>
             </DialogHeader>

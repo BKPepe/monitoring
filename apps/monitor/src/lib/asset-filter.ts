@@ -1,3 +1,5 @@
+import { plainText } from '@/lib/plain-text';
+
 /** The statuses a device can be in, as `api.php` reports them. */
 export type AssetStatus = 'up' | 'down' | 'warning' | 'paused' | 'maintenance' | 'unknown';
 
@@ -51,13 +53,11 @@ export function filterAssets<T extends { name: string; hostname?: string | null;
   assets: T[],
   { query, status }: { query?: string; status?: AssetStatus | null }
 ): T[] | null {
-  const q = (query ?? '').trim().toLowerCase();
+  const q = plainText((query ?? '').trim());
   if (!q && !status) return null;
 
   return assets.filter(
-    (a) =>
-      (!status || a.status === status) &&
-      (!q || a.name.toLowerCase().includes(q) || (a.hostname ?? '').toLowerCase().includes(q))
+    (a) => (!status || a.status === status) && (!q || plainText(`${a.name} ${a.hostname ?? ''}`).includes(q))
   );
 }
 

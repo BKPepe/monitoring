@@ -1,4 +1,5 @@
 import type { SmartState, StorageDisk, StorageDiskSmart } from '@/api/types';
+import { metricSeverity } from '@/lib/attention';
 
 /**
  * How one disk of `storage_disks[]` reads on the page (agent 0.1.7).
@@ -75,7 +76,7 @@ function diskSaysHot(smart: StorageDiskSmart | null | undefined): boolean {
 export function diskVerdict(disk: StorageDisk): DiskVerdict {
   const smart = disk.smart;
   const verdict = smart ? STATE_VERDICT[smart.state] : undefined;
-  if (!smart || !verdict) return { tone: 'muted', key: 'storage.not_measured' };
+  if (!smart || !verdict) return { tone: 'muted', key: 'common.not_measured' };
 
   if (KEEPS_LAST_READING.has(smart.state)) {
     // A disk that failed its last reading has not recovered by falling asleep.
@@ -122,7 +123,7 @@ export function tempTone(disk: StorageDisk): HealthTone {
 /** `67 °C`, or "not measured" - never "0 °C" for a disk that reported nothing. */
 export function tempLabel(disk: StorageDisk, t: TranslateFn): string {
   const temp = num(disk.smart?.temperature_c);
-  return temp === null ? t('storage.not_measured', 'neměřeno') : `${temp} °C`;
+  return temp === null ? t('common.not_measured', 'neměřeno') : `${temp} °C`;
 }
 
 /**
@@ -133,6 +134,9 @@ export function wearLabel(disk: StorageDisk, t: TranslateFn): string {
   const smart = disk.smart;
   const wear = num(smart?.wear_pct);
   if (wear === null) {
+    // An eMMC has no SMART and counts in tenths, for each kind of its cells.
+    const cells = [num(disk.emmc?.life_a), num(disk.emmc?.life_b)].filter((life) => life !== null);
+    if (cells.length > 0) return emmcRange(Math.max(...cells), t);
     // Without the drive database smartctl cannot name the vendor attributes,
     // so the wear is unreadable - which is fixable, and different from a disk
     // that has no such attribute.
@@ -152,22 +156,47 @@ export function wearLabel(disk: StorageDisk, t: TranslateFn): string {
 export function emmcRange(code: number | null | undefined, t: TranslateFn): string {
   const value = num(code);
   if (value === null || !Number.isInteger(value) || value < 1 || value > 11) {
-    return t('storage.not_measured', 'neměřeno');
+    return t('common.not_measured', 'neměřeno');
   }
   if (value === 11) return '> 100 %';
   return `${(value - 1) * 10}–${value * 10} %`;
 }
 
 /**
- * Share of the power cycles that ended without a clean shutdown (0-1).
- * Null when either counter is missing, and when they contradict each other:
- * more unclean shutdowns than power cycles is not a share of anything.
+ * How worn the disk is, by the levels of the weekly rule disk_wear_high: worth
+ * a warning from 80 % of its rated life, to be replaced from 90 %. An eMMC
+ * says it in tenths, and one whose reserve blocks are nearly gone is failing.
  */
-export function uncleanShare(disk: StorageDisk): number | null {
+export function wearTone(disk: StorageDisk): 'warning' | 'down' | null {
+  const worn = (pct: number, life: number) =>
+    reaches(disk.smart?.wear_pct, pct) || reaches(disk.emmc?.life_a, life) || reaches(disk.emmc?.life_b, life);
+  if (worn(90, 10) || disk.emmc?.pre_eol === 3) return 'down';
+  return worn(80, 9) || disk.emmc?.pre_eol === 2 ? 'warning' : null;
+}
+
+/** What nobody measured has reached no level. */
+function reaches(value: number | null | undefined, level: number): boolean {
+  const measured = num(value);
+  return measured !== null && measured >= level;
+}
+
+/** The router loses power instead of being shut down, by the weekly rule disk_unclean_shutdowns. */
+export function losesPower(disk: StorageDisk): boolean {
   const cycles = num(disk.smart?.power_cycles);
   const unclean = num(disk.smart?.unsafe_shutdowns);
-  if (cycles === null || unclean === null || cycles <= 0 || unclean < 0 || unclean > cycles) return null;
-  return unclean / cycles;
+  // More of them than power cycles is not a share of anything.
+  return cycles !== null && unclean !== null && unclean >= 10 && unclean <= cycles && unclean / cycles >= 0.5;
+}
+
+/** A read-only image is full by construction, so the messages leave it out as well (bk_fs_alert_eval). */
+export function isImage(fstype: string | null | undefined): boolean {
+  return ['squashfs', 'iso9660', 'erofs', 'romfs', 'cramfs'].includes(fstype ?? '');
+}
+
+/** The colour of how full a file system is: none until it is nearly full (C-9), then by its monitor's own limit. */
+export function fullTone(pct: number | null, limit: number): 'warning' | 'down' | null {
+  const tone = metricSeverity(pct, limit);
+  return tone === 'up' ? null : tone;
 }
 
 /** Lifetime bytes written per day of operation; null when either figure is missing. */

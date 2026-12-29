@@ -90,7 +90,8 @@ function DeviceCard({
   monitor: ApiMonitor;
   health: ScoredHealth | null;
   healthLoading: boolean;
-  trace: SparkSample[] | undefined;
+  /** Undefined while on its way, null when it could not be loaded. */
+  trace: SparkSample[] | null | undefined;
   window: { from: number; to: number } | null;
 }) {
   const { t, lang } = useLanguage();
@@ -134,7 +135,7 @@ function DeviceCard({
               score={health.score}
               grade={health.grade}
               size="sm"
-              caption={t('dashboard.device_health', { name: m.name }, `Zdraví: ${m.name}`)}
+              caption={t('common.health_of', { name: m.name }, `Zdraví: ${m.name}`)}
             />
           )
         )}
@@ -177,7 +178,7 @@ function DeviceCard({
             <StatBlock
               size="xs"
               icon={HardDrive}
-              label={t('dashboard.device_disk', 'Disk')}
+              label={t('common.disk', 'Disk')}
               value={pct(m.hdd)}
               secondary="%"
               tone={breachTone(metricSeverity(m.hdd, thresholdFor(m, 'hdd')))}
@@ -194,10 +195,16 @@ function DeviceCard({
       </div>
       <div className="border-border mt-auto flex items-center gap-3 border-t pt-3">
         <div className="min-w-0 flex-1">
-          {trace && trace.length >= 2 ? (
+          {trace === undefined ? (
+            <Skeleton className="h-7 w-full" />
+          ) : trace && trace.length >= 2 ? (
             <Sparkline points={trace} window={window} tone="neutral" unit="%" />
           ) : (
-            <span className="text-muted-foreground text-2xs">{t('sparkline.too_few', 'Málo dat na průběh')}</span>
+            <span className="text-muted-foreground text-2xs">
+              {trace
+                ? t('sparkline.too_few', 'Málo dat na průběh')
+                : t('dashboard.traffic_failed', 'Průběh se nepodařilo načíst.')}
+            </span>
           )}
         </div>
         {uptime != null && (

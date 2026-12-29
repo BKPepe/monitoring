@@ -122,7 +122,7 @@ export function TeamspeakCard({ monitorId, status }: { monitorId: number; status
   const loginFailed = (loginStep === false || loginStep === null) && !loginRejected;
 
   const portLabels: Record<string, string> = {
-    voice: t('ts3.port_voice', 'Hlasový port'),
+    voice: t('infra.ts3_voice_port', 'Hlasový port'),
     query: t('ts3.port_query', 'ServerQuery'),
     filetransfer: t('ts3.port_filetransfer', 'Přenos souborů'),
   };
@@ -145,11 +145,11 @@ export function TeamspeakCard({ monitorId, status }: { monitorId: number; status
       <div className="flex flex-wrap items-center gap-3 border-b border-border pb-3">
         <Mic className="text-muted-foreground size-5" aria-hidden="true" />
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold">{t('ts3.title', 'TeamSpeak server')}</h3>
+          <h3 className="text-sm font-semibold">{t('montype.teamspeak', 'TeamSpeak server')}</h3>
           <LastKnownNote status={status} at={checked.at} old={checked.old} />
           <p className="text-muted-foreground text-xs">
             {stages.version
-              ? t('ts3.version', { version: stages.version }, `Verze ${stages.version}`)
+              ? t('common.version', { version: stages.version }, `Verze ${stages.version}`)
               : t('ts3.subtitle', 'Stav ze ServerQuery')}
           </p>
         </div>

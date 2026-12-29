@@ -1,4 +1,5 @@
 import type { ApiMonitor } from '@/api/app-api';
+import { servicesOn } from './monitor-server';
 import { reportIsOld } from './monitor-type';
 
 /**
@@ -19,6 +20,47 @@ export function nestUnderServers(rows: ApiMonitor[]): { row: ApiMonitor; child: 
     groups.set(head, group);
   }
   return [...groups].flatMap(([head, group]) => group.map((row) => ({ row, child: row.id !== head })));
+}
+
+/** An outage that goes on, and what is down because of it. */
+export interface OutageGroup<T> {
+  outage: T;
+  /** The outages of the services on that server. Each has an incident of its own. */
+  services: T[];
+  /** What only the server's agent looks after. Nothing measured these down, so they have no outage to list. */
+  agentServices: ApiMonitor[];
+}
+
+/**
+ * Puts the outage of a service under the one of its server when the server is
+ * why the service is down. That is the API's to say (`advice` is 'out'): two
+ * outages at one time are not enough, a server's monitor is also down for a
+ * process it misses.
+ *
+ * A group stands where the first of it would, as above. An outage whose server
+ * has none in the list stands by itself, so nothing is left out.
+ */
+export function groupOutages<T extends { monitor_id: number }>(
+  outages: readonly T[],
+  monitors: readonly ApiMonitor[]
+): OutageGroup<T>[] {
+  const listed = new Map(monitors.map((m) => [m.id, m]));
+  const down = new Set(outages.map((o) => o.monitor_id));
+  const groups = new Map<number, T[]>();
+  for (const outage of outages) {
+    const monitor = listed.get(outage.monitor_id);
+    const server = monitor?.advice === 'out' ? monitor.server?.id : undefined;
+    const head = server !== undefined && down.has(server) ? server : outage.monitor_id;
+    const group = groups.get(head) ?? [];
+    if (outage.monitor_id === head) group.unshift(outage);
+    else group.push(outage);
+    groups.set(head, group);
+  }
+  return [...groups].map(([head, [outage, ...services]]) => ({
+    outage,
+    services,
+    agentServices: servicesOn(head, monitors).filter((m) => m.downWithServer),
+  }));
 }
 
 /** CPU/RAM of an agent-side check's process from the rankings of its server's agent, while that one still reports. */

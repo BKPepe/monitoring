@@ -81,9 +81,9 @@ describe('wan-verdict', () => {
 
   it('reads a rate and a flag out of the verdict numbers, and nothing else', () => {
     const verdict = omnia.wanBottleneck.verdict.dl;
-    expect(verdictNumber(verdict, 'speed_mbps')).toBe(1350.12);
+    expect(verdictNumber(verdict, 's_mbps')).toBe(1350.12);
     expect(verdictNumber(verdict, 'not_there')).toBeNull();
-    expect(verdictNumber({ numbers: { speed_mbps: 'fast' } }, 'speed_mbps')).toBeNull();
+    expect(verdictNumber({ numbers: { s_mbps: 'fast' } }, 's_mbps')).toBeNull();
     expect(verdictFlag({ numbers: { no_cpu_headroom: true } }, 'no_cpu_headroom')).toBe(true);
     expect(verdictFlag({ numbers: { no_cpu_headroom: false } }, 'no_cpu_headroom')).toBe(false);
     expect(verdictFlag(null, 'no_cpu_headroom')).toBe(false);

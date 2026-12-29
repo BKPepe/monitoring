@@ -6,6 +6,7 @@ import { isStarting, START_TAKES_MS, startingText, startText } from '@/component
 import { Button } from '@/components/ui/button';
 import { ErrorState } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
+import { everyWhileVisible } from '@/lib/every-while-visible';
 import { localeFor } from '@/lib/metric-format';
 import { cn, formatRelative } from '@/lib/utils';
 
@@ -13,6 +14,8 @@ type T = ReturnType<typeof useLanguage>['t'];
 
 /** While something is wrong with the server, or it is coming up, its state is read again this often. */
 const POLL_MS = 30_000;
+/** Of a server that is fine, this often: the button is for whoever sits over an open page when it goes off. */
+const FINE_POLL_MS = 120_000;
 /** A server is watched for an hour after a command (bk_hosting_run_device in hosting_panel.php). */
 const WATCHED_MS = 3_600_000;
 
@@ -150,12 +153,12 @@ export function ServerPowerBox({ assetId, onBack }: { assetId: number; onBack: (
   const last = power?.starts[0];
   const recent = isWithin(last, WATCHED_MS);
   const next = power?.next;
-  const changing = !refused && next !== undefined && (next !== 'fine' || (recent && !last?.error && !last?.backAt));
-  React.useEffect(() => {
-    if (!changing || busy) return;
-    const timer = window.setInterval(() => void load(), POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [changing, busy, load]);
+  const changing = next !== 'fine' || (recent && !last?.error && !last?.backAt);
+  const watched = !refused && next !== undefined && !busy;
+  React.useEffect(
+    () => (watched ? everyWhileVisible(() => void load(), changing ? POLL_MS : FINE_POLL_MS) : undefined),
+    [watched, changing, load]
+  );
 
   const before = React.useRef(next);
   React.useEffect(() => {

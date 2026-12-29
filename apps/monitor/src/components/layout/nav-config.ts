@@ -15,10 +15,10 @@ import {
 
 /**
  * The one map of the app's places: what the sidebar lists, which four the
- * phone tab bar carries, and what the header calls the page you are on and
- * where its back arrow leads. The sidebar, the tab bar and the header used to
- * be three hand-written lists; one of them always lagged (the incidents badge
- * named a page the phone could not reach).
+ * phone tab bar carries, which pages the search finds, and what the header
+ * calls the page you are on and where its back arrow leads. They used to be
+ * hand-written lists and one of them always lagged (the incidents badge named
+ * a page the phone could not reach).
  *
  * Labels are dictionary keys with the Czech text as the fallback. The keys
  * are spelled out here, so check:i18n-dead sees them used and
@@ -69,7 +69,7 @@ const TOP: Record<string, RouteMeta> = Object.fromEntries(
     { titleKey: item.labelKey, fallback: item.fallback, parent: null },
   ])
 );
-TOP['/profile'] = { titleKey: 'user_menu.profile_title', fallback: 'Můj účet', parent: null };
+TOP['/profile'] = { titleKey: 'profile.title', fallback: 'Můj účet', parent: null };
 
 /**
  * The header's title and back target for a path (the app's own path, without

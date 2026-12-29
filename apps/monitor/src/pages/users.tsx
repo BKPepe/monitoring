@@ -19,6 +19,7 @@ import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { resolveUrl } from '@/api/http-source';
 import { UserAuditLog } from '@/components/user-audit-log';
+import { monitorAddress } from '@/lib/monitor-type';
 import { LoadingState, EmptyState, ErrorState } from '@/components/ui/states';
 
 export function UsersPage() {
@@ -33,7 +34,10 @@ export function UsersPage() {
   const reload = React.useCallback(() => {
     appApi
       .getUsers()
-      .then(setUsers)
+      .then((list) => {
+        setUsers(list);
+        setError(null);
+      })
       .catch((err: unknown) =>
         setError(err instanceof Error ? err.message : t('users.load_error', 'Načtení uživatelů selhalo'))
       );
@@ -44,7 +48,7 @@ export function UsersPage() {
   }, [isAdmin, reload]);
 
   if (sessionLoading) {
-    return <LoadingState label={t('users.loading', 'Načítám…')} size="page" />;
+    return <LoadingState label={t('common.loading', 'Načítám…')} size="page" />;
   }
 
   if (!session?.authenticated) return <LoginRequired loginUrl={session?.loginUrl ?? '/app/setup'} />;
@@ -53,7 +57,7 @@ export function UsersPage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title={t('users.title', 'Uživatelé')}
+        title={t('nav.users', 'Uživatelé')}
         subtitle={t('users.subtitle', 'Účty, role a přístup do administrace.')}
         actions={
           <Button variant="primary" size="sm" onClick={() => setEditing('new')}>
@@ -64,7 +68,7 @@ export function UsersPage() {
       />
 
       {notice && <div className="border-up/30 bg-up/12 text-up rounded-lg border px-3 py-2 text-sm">{notice}</div>}
-      {error && <ErrorState message={error} />}
+      {error && users !== null && <ErrorState message={error} onRetry={reload} />}
 
       <Panel
         icon={Users}
@@ -74,7 +78,11 @@ export function UsersPage() {
         bodyClassName="pb-1"
       >
         {users === null ? (
-          <LoadingState label={t('users.loading', 'Načítám…')} />
+          error ? (
+            <ErrorState message={error} onRetry={reload} className="mx-4 mb-4" />
+          ) : (
+            <LoadingState label={t('common.loading', 'Načítám…')} />
+          )
         ) : users.length === 0 ? (
           <EmptyState title={t('users.none', 'Žádní uživatelé.')} />
         ) : (
@@ -146,9 +154,9 @@ export function UsersPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead className="pl-5">{t('users.col_user', 'Uživatel')}</TableHead>
-                    <TableHead>{t('users.col_role', 'Role')}</TableHead>
+                    <TableHead>{t('users.field_role', 'Role')}</TableHead>
                     <TableHead>{t('users.col_security', 'Zabezpečení')}</TableHead>
-                    <TableHead className="pr-5 text-right">{t('users.col_actions', 'Akce')}</TableHead>
+                    <TableHead className="pr-5 text-right">{t('common.actions', 'Akce')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -236,7 +244,6 @@ export function UsersPage() {
           onSaved={(message) => {
             setEditing(null);
             setNotice(message);
-            setError(null);
             reload();
           }}
         />
@@ -333,13 +340,13 @@ function UserDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+      <DialogContent holdsInput>
         <form onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>
               {user
-                ? t('users.edit_title', { name: user.username }, `Upravit ${user.username}`)
-                : t('users.new_user_title', 'Nový uživatel')}
+                ? t('users.edit_aria', { name: user.username }, `Upravit ${user.username}`)
+                : t('users.add_user', 'Nový uživatel')}
             </DialogTitle>
             <DialogDescription>
               {user
@@ -422,7 +429,7 @@ function DeleteDialog({ user, onClose, onDeleted }: { user: ApiUser; onClose: ()
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent holdsInput={false} className="max-w-md">
         <DialogHeader>
           <DialogTitle>{t('users.delete_confirm_title', 'Smazat uživatele?')}</DialogTitle>
           <DialogDescription>
@@ -466,20 +473,14 @@ function MonitorAccessField({
   const [monitors, setMonitors] = React.useState<ApiMonitor[] | null>(null);
   const [loadError, setLoadError] = React.useState(false);
 
-  React.useEffect(() => {
-    let active = true;
+  const load = React.useCallback(() => {
+    setLoadError(false);
     appApi
       .getMonitors()
-      .then((list) => {
-        if (active) setMonitors(list);
-      })
-      .catch(() => {
-        if (active) setLoadError(true);
-      });
-    return () => {
-      active = false;
-    };
+      .then(setMonitors)
+      .catch(() => setLoadError(true));
   }, []);
+  React.useEffect(load, [load]);
 
   if (role === 'admin') {
     return (
@@ -492,6 +493,7 @@ function MonitorAccessField({
   }
 
   const selected = new Set(value);
+  const ticked = (monitors ?? []).filter((m) => selected.has(m.id)).length;
   // One row per monitor with its target. Two monitors can share a name, and a
   // checkbox over a shared name used to grant both.
   const sorted = [...(monitors ?? [])].sort((a, b) => a.name.localeCompare(b.name, 'cs') || a.id - b.id);
@@ -508,9 +510,12 @@ function MonitorAccessField({
     <fieldset className="flex min-w-0 flex-col gap-1.5">
       <legend className="text-muted-foreground mb-1.5 text-xs font-medium">
         {t('users.field_monitors', 'Přístup k monitorům')}
-        <span className="ml-1.5 tabular-nums">
-          {t('users.monitors_count', { count: selected.size }, `${selected.size} přiřazeno`)}
-        </span>
+        {/* What is ticked below. Access to an archived monitor is kept, and nobody sees that one meanwhile. */}
+        {monitors && (
+          <span className="ml-1.5 tabular-nums">
+            {t('users.monitors_count', { count: ticked }, `${ticked} přiřazeno`)}
+          </span>
+        )}
       </legend>
       <p className="text-muted-foreground text-xs">
         {t(
@@ -519,9 +524,9 @@ function MonitorAccessField({
         )}
       </p>
       {loadError ? (
-        <ErrorState size="inline" message={t('users.monitors_load_error', 'Seznam monitorů se nepodařilo načíst.')} />
+        <ErrorState message={t('users.monitors_load_error', 'Seznam monitorů se nepodařilo načíst.')} onRetry={load} />
       ) : monitors === null ? (
-        <LoadingState size="inline" label={t('users.monitors_loading', 'Načítám monitory…')} />
+        <LoadingState size="inline" label={t('dashboard.loading_monitors', 'Načítám monitory…')} />
       ) : monitors.length === 0 ? (
         <p className="text-muted-foreground text-xs">{t('users.monitors_none', 'Zatím tu nejsou žádné monitory.')}</p>
       ) : (
@@ -531,12 +536,7 @@ function MonitorAccessField({
               <input type="checkbox" checked={selected.has(m.id)} onChange={(e) => toggle(m.id, e.target.checked)} />
               <span className="min-w-0 truncate">{m.name}</span>
               <span className="text-muted-foreground text-2xs shrink-0">{m.type}</span>
-              {m.target ? (
-                <span className="text-muted-foreground min-w-0 truncate font-mono text-2xs">
-                  {m.target}
-                  {m.port ? `:${m.port}` : ''}
-                </span>
-              ) : null}
+              <span className="text-muted-foreground min-w-0 truncate font-mono text-2xs">{monitorAddress(m)}</span>
             </label>
           ))}
         </div>
@@ -562,7 +562,7 @@ function LoginRequired({ loginUrl }: { loginUrl: string }) {
   return (
     <Panel bodyClassName="grid place-items-center gap-3 py-12 text-center">
       <div>
-        <p className="font-medium">{t('users.login_required_title', 'Přihlášení vyžadováno')}</p>
+        <p className="font-medium">{t('common.login_required', 'Přihlášení vyžadováno')}</p>
         <p className="text-muted-foreground text-sm">
           {t('users.login_required_desc', 'Správa uživatelů je dostupná jen přihlášeným administrátorům.')}
         </p>
@@ -578,7 +578,7 @@ function AdminRequired() {
   const { t } = useLanguage();
   return (
     <Panel bodyClassName="grid place-items-center gap-2 py-12 text-center">
-      <p className="font-medium">{t('users.insufficient_perms_title', 'Nedostatečná oprávnění')}</p>
+      <p className="font-medium">{t('common.no_permission', 'Nedostatečná oprávnění')}</p>
       <p className="text-muted-foreground text-sm">
         {t('users.insufficient_perms_desc', 'Správu uživatelů může otevřít jen administrátor.')}
       </p>

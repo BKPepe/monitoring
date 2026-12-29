@@ -109,8 +109,9 @@ describe('počítadlo návštěv', () => {
       const html = (await privacyPage(COUNTED, lang)) ?? '';
       const tags = html.match(/<script\b[^>]*cloudflareinsights[^>]*>/g) ?? [];
       expect(tags).toHaveLength(1);
-      expect(tags[0]).toContain('data-cfasync="false"');
-      const beacon = /data-cf-beacon="([^"]*)"/.exec(tags[0])?.[1].replace(/&(quot|#34);/g, '"') ?? '';
+      const [tag = ''] = tags;
+      expect(tag).toContain('data-cfasync="false"');
+      const beacon = /data-cf-beacon="([^"]*)"/.exec(tag)?.[1].replace(/&(quot|#34);/g, '"') ?? '';
       expect(JSON.parse(beacon)).toEqual({ token: 'not-a-real-token' });
       expect(html).toContain('Cloudflare Web Analytics');
     }

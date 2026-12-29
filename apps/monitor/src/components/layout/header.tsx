@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router';
 import { AlertTriangle, ArrowLeft, ArrowRight, Bell, CheckCircle2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { SearchCommand, type SearchResult } from '@/components/ui/search-command';
 import { ListRow, ListRows } from '@/components/ui/list-row';
 import { Pill } from '@/components/ui/pill';
 import { FreshnessPill } from '@/components/freshness-pill';
@@ -11,6 +10,7 @@ import { outagesOf } from '@/lib/outage-groups';
 import { cn } from '@/lib/utils';
 import { ErrorState, LoadingState } from '@/components/ui/states';
 import { routeMeta } from './nav-config';
+import { SearchCommand } from './search-command';
 import { useShellChrome } from './shell-context';
 import { attentionCount, type CountState, type FindingCounts } from './use-shell-counts';
 
@@ -24,8 +24,7 @@ import { attentionCount, type CountState, type FindingCounts } from './use-shell
  * registered its data's timestamp - a fixed "LIVE" is what main removed.
  */
 export function Header({
-  searchResults,
-  onSearchSelect,
+  isAdmin = false,
   findings = null,
   findingsState = 'loading',
   openIncidents = null,
@@ -33,8 +32,8 @@ export function Header({
   collectionStopped = false,
   onRefresh,
 }: {
-  searchResults?: SearchResult[];
-  onSearchSelect?: (result: SearchResult) => void;
+  /** The search offers the pages of administrators to them only. */
+  isAdmin?: boolean;
   /** The findings summary (action=findings&summary=1) the shell polls. */
   findings?: FindingCounts | null;
   findingsState?: CountState;
@@ -60,19 +59,10 @@ export function Header({
   // glow with e.g. 20 long-resolved outages with no way to dismiss them.
   // Read state lives on the server with the user - localStorage held only for
   // one browser, so "mark all as read" never took effect on another computer.
-  const [readUpToId, setReadUpToId] = useState<number>(0);
-  useEffect(() => {
-    let active = true;
-    fetch('/status/api.php?action=alerts_read_state', { credentials: 'include' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (active && typeof d?.readUpToId === 'number') setReadUpToId(d.readUpToId);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
+  // null = the server has not said it, and then nothing is called unread:
+  // every outage lit up as a new one until the answer came, or for good.
+  const [readUpToId, setReadUpToId] = useState<number | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const bellRef = useRef<HTMLButtonElement>(null);
 
@@ -92,7 +82,9 @@ export function Header({
   const [eventsState, setEventsState] = useState<'loading' | 'ok' | 'failed'>('loading');
   useEffect(() => {
     let active = true;
-    fetch('/status/api.php?action=events&limit=20', { credentials: 'include' })
+    // starts=1: an outage comes with its first failed check, however long it
+    // goes on. That check is its start in the list and the id it is read by.
+    fetch('/status/api.php?action=events&limit=20&starts=1', { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!active) return;
@@ -107,28 +99,49 @@ export function Header({
       .catch(() => {
         if (active) setEventsState('failed');
       });
+    fetch('/status/api.php?action=alerts_read_state', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active) return;
+        const upTo = data?.readUpToId;
+        // It only grows: this answer may be older than a click on "mark all as read".
+        if (typeof upTo === 'number') setReadUpToId((known) => Math.max(known ?? 0, upTo));
+        else setReadFailed(true);
+      })
+      .catch(() => {
+        if (active) setReadFailed(true);
+      });
     return () => {
       active = false;
     };
   }, [showNotifications]);
 
   const attention = attentionCount(findings);
-  const unreadAlerts = activeAlerts.filter((e) => typeof e.id === 'number' && e.id > readUpToId);
+  const isUnread = (e: any) => readUpToId !== null && typeof e.id === 'number' && e.id > readUpToId;
+  const unreadAlerts = activeAlerts.filter(isUnread);
+  // Matters only when there is something to read.
+  const readUnknown = readUpToId === null && activeAlerts.length > 0;
   // One number on the bell: whatever asks for action now - the findings that
   // are critical or warning, an open incident, an outage not yet read. They
   // overlap (an ongoing outage is all three), so the bell takes the largest,
   // never the sum.
   const alertCount = Math.max(attention ?? 0, openIncidents ?? 0, unreadAlerts.length);
-  const countUnknown = findingsState === 'failed' || incidentsState === 'failed';
+  const countFailed = findingsState === 'failed' || incidentsState === 'failed';
+  const countUnknown = countFailed || (readUnknown && readFailed);
   const allClearKnown =
-    eventsState === 'ok' && findingsState === 'ok' && incidentsState === 'ok' && alertCount === 0 && !collectionStopped;
+    eventsState === 'ok' &&
+    findingsState === 'ok' &&
+    incidentsState === 'ok' &&
+    !readUnknown &&
+    alertCount === 0 &&
+    !collectionStopped;
 
   // The server did not keep "read": the alerts would come back on the next
   // load, so they come back now and the panel says why.
   const [markReadFailed, setMarkReadFailed] = useState(false);
   const markAllRead = () => {
     const before = readUpToId;
-    const maxId = activeAlerts.reduce((mx, e) => (e.latestId > mx ? e.latestId : mx), readUpToId);
+    const maxId = activeAlerts.reduce((mx, e) => (e.latestId > mx ? e.latestId : mx), readUpToId ?? 0);
     setReadUpToId(maxId);
     setMarkReadFailed(false);
     fetch('/status/api.php?action=alerts_read_state', {
@@ -159,6 +172,7 @@ export function Header({
 
   // A count from a source that failed is a floor: said with the number, not instead of it.
   const unknownText = t('header.count_unknown', 'Počet upozornění se nepodařilo zjistit');
+  const failedText = t('header.alerts_failed', 'Upozornění se nepodařilo načíst. Stav uzlů teď není známý.');
   const bellLabel =
     alertCount > 0
       ? t('header.bell_count', { count: alertCount }, `Upozornění k řešení: ${alertCount}`) +
@@ -171,7 +185,7 @@ export function Header({
     <header className="bg-background/80 sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b border-border px-4 backdrop-blur-md sm:h-16 sm:gap-3 sm:px-6 print:hidden">
       {meta?.parent && (
         <Link
-          to={meta.parent}
+          to={chrome.parent ?? meta.parent}
           aria-label={t('header.back', 'Zpět')}
           title={t('header.back', 'Zpět')}
           className="text-muted-foreground hover:text-foreground hover:bg-accent focus-visible:ring-ring grid size-11 shrink-0 sm:size-9 place-items-center rounded-lg border border-border transition-colors focus-visible:ring-2 focus-visible:outline-none"
@@ -186,7 +200,7 @@ export function Header({
       {/* On a phone the search is an icon: as a full-width field it pushed
           the bell off a 390 px screen (W1-D3). */}
       <div className="min-w-0 shrink-0 sm:w-56 xl:w-72">
-        <SearchCommand results={searchResults} onSelect={onSearchSelect} />
+        <SearchCommand isAdmin={isAdmin} />
       </div>
 
       <div className="relative flex shrink-0 items-center gap-1.5 sm:gap-2" ref={dropdownRef}>
@@ -303,12 +317,12 @@ export function Header({
                   <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                     {findings.critical > 0 && (
                       <Pill tone="down" dot>
-                        {findings.critical} {t('rec.severity_critical', 'Kritické')}
+                        {findings.critical} {t('common.critical', 'Kritické')}
                       </Pill>
                     )}
                     {findings.warning > 0 && (
                       <Pill tone="warning" dot>
-                        {findings.warning} {t('rec.severity_warning', 'Varování')}
+                        {findings.warning} {t('common.warning', 'Varování')}
                       </Pill>
                     )}
                     {findings.info > 0 && (
@@ -320,7 +334,14 @@ export function Header({
                   <ArrowRight aria-hidden="true" className="text-muted-foreground size-3.5 shrink-0" />
                 </Link>
               )}
-              {countUnknown && <ErrorState tone="warning" className="mb-3" message={unknownText} />}
+              {countFailed && <ErrorState tone="warning" className="mb-3" message={unknownText} />}
+              {readUnknown && readFailed && (
+                <ErrorState
+                  tone="warning"
+                  className="mb-3"
+                  message={t('header.read_failed', 'Nepodařilo se zjistit, které výpadky už jsou přečtené.')}
+                />
+              )}
               {collectionStopped && (
                 <ErrorState
                   tone="warning"
@@ -339,22 +360,24 @@ export function Header({
                 />
               )}
 
+              {/* The list below is the one from before. */}
+              {eventsState === 'failed' && activeAlerts.length > 0 && (
+                <ErrorState tone="warning" className="mb-3" message={failedText} />
+              )}
+
               <div className="max-h-72 overflow-y-auto">
                 {activeAlerts.length > 0 ? (
-                  <ListRows label={t('header.outages_list', 'Výpadky')}>
+                  <ListRows label={t('dashboard.outages', 'Výpadky')}>
                     {activeAlerts.map((evt) => {
-                      const unread = typeof evt.id === 'number' && evt.id > readUpToId;
+                      const unread = isUnread(evt);
                       return (
                         <ListRow
                           key={evt.id}
                           icon={AlertTriangle}
                           iconTone={unread ? 'down' : 'neutral'}
                           highlight={unread ? 'down' : null}
-                          title={`${t('header.outage_label', 'Výpadek')}: ${evt.monitorName}`}
-                          subtitle={
-                            evt.errorMsg ||
-                            t('header.target_unresponsive', { target: evt.target }, `${evt.target} neodpovídá.`)
-                          }
+                          title={`${t('common.outage', 'Výpadek')}: ${evt.monitorName}`}
+                          subtitle={evt.errorMsg}
                           meta={evt.time}
                           className={cn(!unread && 'opacity-80')}
                         />
@@ -369,9 +392,7 @@ export function Header({
                 ) : eventsState === 'loading' ? (
                   <LoadingState size="inline" label={t('header.alerts_loading', 'Načítám upozornění...')} />
                 ) : eventsState === 'failed' || countUnknown ? (
-                  <ErrorState
-                    message={t('header.alerts_failed', 'Upozornění se nepodařilo načíst. Stav uzlů teď není známý.')}
-                  />
+                  <ErrorState message={failedText} />
                 ) : null}
               </div>
 

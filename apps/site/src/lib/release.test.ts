@@ -19,6 +19,9 @@ describe('poslední vydání', () => {
   it('rozliší vydání, žádné vydání a chybu', async () => {
     answer({ monitoring: 'v0.3.0-alpha', latestReleaseDate: '2026-09-24' });
     expect(await fetchLatestRelease()).toEqual(release);
+    // The worker learned the version from the download link, which has no day.
+    answer({ monitoring: 'v0.3.0-alpha', latestReleaseDate: null });
+    expect(await fetchLatestRelease()).toEqual({ ...release, date: null });
     answer({ monitoring: null, latestReleaseDate: null });
     expect(await fetchLatestRelease()).toEqual({ kind: 'none' });
     answer({ error: 'GitHub API error: 502' }, 503);

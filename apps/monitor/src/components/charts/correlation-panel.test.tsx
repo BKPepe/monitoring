@@ -41,6 +41,12 @@ describe('CorrelationPanel', () => {
     expect(screen.queryByText(/za zvolené období/)).toBeNull();
   });
 
+  it('writes the figure with its sign and a decimal comma', () => {
+    show(answer({}));
+    expect(screen.getByText('+0,90')).toBeTruthy();
+    expect(screen.getByTitle('Míra souběhu +0,90')).toBeTruthy();
+  });
+
   it('does not say a year is empty when only its last days are', () => {
     show(answer({ samples: 0, cappedDays: 30, correlations: [], total: 0 }));
     expect(screen.getByText(/Za posledních 30 dní tu nejsou žádná měření/)).toBeTruthy();

@@ -123,7 +123,7 @@ describe('WanBottleneckCard', () => {
 
   it('the WAN port ceiling is information, not a fault', async () => {
     stubApi(() =>
-      withVerdict({ class: 'link_limited', reason: 'wan_port', confidence: 'high', numbers: { speed_mbps: 2110 } })
+      withVerdict({ class: 'link_limited', reason: 'wan_port', confidence: 'high', numbers: { s_mbps: 2110 } })
     );
     renderCard();
     expect(await screen.findByText('Strop linky')).toBeTruthy();
@@ -133,17 +133,20 @@ describe('WanBottleneckCard', () => {
 
   it('a slow line is only said with a plan, and says how sure it is', async () => {
     stubApi(() =>
-      withVerdict({ class: 'line_limited', reason: 'below_plan', confidence: 'low', numbers: { speed_mbps: 1200 } })
+      withVerdict({ class: 'line_limited', reason: 'below_plan', confidence: 'low', numbers: { s_mbps: 1200 } })
     );
     renderCard();
     expect(await screen.findByText('Omezuje linka poskytovatele')).toBeTruthy();
     expect(screen.getByText(/zůstalo pod tarifem/)).toBeTruthy();
     expect(screen.getByText('nízká jistota')).toBeTruthy();
+    // The rate the verdict stands on, not the one of the newest test (1 350).
+    const measured = screen.getAllByText('Naměřeno')[0].closest('li') as HTMLElement;
+    expect(measured.textContent).toContain('1\u00a0200 Mbit/s');
   });
 
   it('a reached plan without headroom still says the router has nothing to spare', async () => {
     stubApi(() =>
-      withVerdict({ class: 'none', reason: 'plan_reached', numbers: { speed_mbps: 1900, no_cpu_headroom: true } })
+      withVerdict({ class: 'none', reason: 'plan_reached', numbers: { s_mbps: 1900, no_cpu_headroom: true } })
     );
     renderCard();
     expect(await screen.findByText(/rezervu nemá/)).toBeTruthy();
@@ -154,7 +157,7 @@ describe('WanBottleneckCard', () => {
     // card already renders it, so the two cannot drift apart later.
     stubApi(() =>
       withVerdict(
-        { class: 'cpu_limited', reason: 'packet_path', confidence: 'medium', numbers: { speed_mbps: 1400 } },
+        { class: 'cpu_limited', reason: 'packet_path', confidence: 'medium', numbers: { s_mbps: 1400 } },
         {
           tests: [
             {
@@ -191,6 +194,21 @@ describe('WanBottleneckCard', () => {
     expect(screen.getByText('Průměr přes všechna jádra (52 %) by tohle schoval.')).toBeTruthy();
   });
 
+  it('the evidence is written with a decimal comma and grouped thousands', async () => {
+    const dl = { squeeze_per_s: 12.4, softnet_dropped: 1234, retrans_pct: 1.35 };
+    const diagnostics = { v: 1, cpu_measured: true, background_dl_mbps: 3.4, wan_rx_ring_drops: 5678, dl };
+    stubApi(() => ({ ...base, tests: [{ ...base.tests[0], startedBy: 'agent', diagnostics }] }));
+    renderCard();
+    // The download comes first, the upload has the same rows with nothing measured.
+    await screen.findAllByText('Přetížení fronty paketů');
+    const value = (label: string) => screen.getAllByText(label)[0].nextSibling?.textContent?.replace(/\s/g, ' ');
+    expect(value('Přetížení fronty paketů')).toBe('12,4/s');
+    expect(value('Zahozené pakety při zpracování')).toBe('1 234');
+    expect(value('Přetečení fronty síťovky')).toBe('5 678');
+    expect(value('Opakované odeslání')).toBe('1,4 %');
+    expect(value('Provoz na pozadí')).toBe('3,4 Mbit/s');
+  });
+
   it('a test started by Turris OS says why there is no per-core data', async () => {
     stubApi(() => base);
     renderCard();
@@ -223,7 +241,7 @@ describe('WanBottleneckCard', () => {
     await screen.findByText('Cesta paketů');
     // The Omnia: flow offloading configured AND a flowtable in the ruleset, sqm: [] = checked, nothing shapes it.
     expect(screen.getByText('zapnuto · flowtable zapnuto')).toBeTruthy();
-    expect(screen.getByText('eth2 · 2500 Mbit/s')).toBeTruthy();
+    expect(screen.getByText('eth2 · 2 500 Mbit/s')).toBeTruthy();
     cleanup();
 
     stubApi(() => ({ ...base, wanPath: { ...omnia.wanPath, sqm: null, flowtable_active: null } }));
@@ -380,7 +398,7 @@ describe('Rychlost linky: jedna karta místo dvou (W2-3)', () => {
     stubApi(() => base, true, historyOf(3));
     renderCard();
     // 1107 of the 2000 Mbit/s plan is 55 %; the week stands on 7 tests.
-    expect(await screen.findByText('Týden: průměr 1107 Mbit/s = 55 % tarifu · 7 měření')).toBeTruthy();
+    expect(await screen.findByText('Týden: průměr 1 107 Mbit/s = 55 % tarifu · 7 měření')).toBeTruthy();
     // Why there is no verdict is still said, once, under the line.
     expect(screen.getByText(/nejsou data o vytížení jader/)).toBeTruthy();
   });
@@ -415,7 +433,7 @@ describe('Rychlost linky: jedna karta místo dvou (W2-3)', () => {
   it('bez tarifu týdenní řádek nic nepočítá z nuly', async () => {
     stubApi(() => omnia.wanBottleneckNoPlan, true, historyOf(3));
     renderCard();
-    expect(await screen.findByText('Týden: průměr 1107 Mbit/s · 7 měření')).toBeTruthy();
+    expect(await screen.findByText('Týden: průměr 1 107 Mbit/s · 7 měření')).toBeTruthy();
     expect(screen.queryByText(/% tarifu/)).toBeNull();
   });
 });

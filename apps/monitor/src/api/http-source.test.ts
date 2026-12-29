@@ -40,6 +40,26 @@ describe('Datová vrstva: jedno schéma URL bez záloh na Go', () => {
     expect(urls().some((u) => u.includes('/api/v1/'))).toBe(false);
   });
 
+  it('chyba nese větu serveru, ne adresu dotazu', async () => {
+    stubFetch(json({ error: 'metric_unavailable', message: 'Údaje o metrice se nepodařilo načíst.' }, 500));
+    await expect(httpMetricsSource.getMetricDetail(7, 'cpu', 30)).rejects.toThrow(
+      /^Údaje o metrice se nepodařilo načíst\.$/
+    );
+    stubFetch(json({ error: 'Tento monitor už není.' }, 404));
+    await expect(httpMetricsSource.getMetricDetail(7, 'cpu', 30)).rejects.toThrow(/^Tento monitor už není\.$/);
+    // A code is no sentence, and a page of the hosting is no answer at all.
+    stubFetch(json({ error: 'database_unavailable' }, 500));
+    await expect(httpMetricsSource.getMetricDetail(7, 'cpu', 30)).rejects.toThrow(/^HTTP 500$/);
+    stubFetch({ ok: false, status: 502, json: () => Promise.reject(new SyntaxError()) } as unknown as Response);
+    await expect(httpMetricsSource.getMetricDetail(7, 'cpu', 30)).rejects.toThrow(/^HTTP 502$/);
+    // The same page with a 200. The browser wrote about a token in JSON.
+    const page = () => Promise.reject(new SyntaxError('Unexpected token <'));
+    stubFetch({ ok: true, status: 200, json: page } as unknown as Response);
+    await expect(httpMetricsSource.getMetricDetail(7, 'cpu', 30)).rejects.toThrow(
+      /^Server neposlal čitelnou odpověď \(HTTP 200\)\.$/
+    );
+  });
+
   it('úspěšný metric_series čte jen api.php', async () => {
     const urls = stubFetch(json({ points: [[1, 2]], unit: '%', label: 'CPU' }));
 

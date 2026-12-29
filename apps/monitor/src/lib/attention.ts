@@ -43,12 +43,12 @@ export interface AttentionLabels {
 }
 
 /**
- * Fallback used only where a monitor carries no configured limit - an
- * anonymous session does not receive them, and a monitor may never have had
- * one set. It is a STATED default, not a rule: where the admin configured a
- * limit, that limit decides.
+ * The limits where a monitor carries none: nobody set one, or an older server
+ * did not send them. The same as the server's BK_DEFAULT_THRESHOLDS, so what
+ * the app calls a problem is what the alert goes by. Where the admin
+ * configured a limit, that limit decides.
  */
-export const METRIC_ATTENTION_THRESHOLD = 90;
+export const DEFAULT_THRESHOLDS = { cpu: 90, ram: 95, hdd: 90 };
 
 /**
  * Where a value sits against its limit: at or above it is critical, within the
@@ -66,8 +66,7 @@ export function metricSeverity(value: number | null | undefined, limit: number):
 
 /**
  * The limit a metric is judged against: the effective one the server resolved
- * (preset first, then the monitor's own), and the stated fallback only where
- * nothing was configured or the caller is anonymous.
+ * (preset first, then the monitor's own), and the default only without one.
  *
  * Deliberately NOT the raw cpuThreshold/ramThreshold/hddThreshold fields: the
  * server fills those with a default and they ignore a preset, so a monitor
@@ -75,8 +74,9 @@ export function metricSeverity(value: number | null | undefined, limit: number):
  */
 export function thresholdFor(m: ApiMonitor, metric: 'cpu' | 'ram' | 'hdd'): number {
   const effective = m.effectiveThresholds?.[metric];
-  return typeof effective === 'number' && effective > 0 ? effective : METRIC_ATTENTION_THRESHOLD;
+  return typeof effective === 'number' && effective > 0 ? effective : DEFAULT_THRESHOLDS[metric];
 }
+
 /**
  * How many days before certificate expiry alerts start when the caller does
  * not know the server's `ssl_alert_days` - the server's own default.
@@ -95,6 +95,27 @@ export interface AttentionOptions {
 }
 
 const SEVERITY_RANK: Record<AttentionItem['severity'], number> = { down: 0, warning: 1, info: 2 };
+
+/**
+ * Nobody is called to such a monitor: whoever switched it off knows, and the
+ * server's daily report leaves it out too. The flag counts from the click, the
+ * state follows with the next run of the checks.
+ */
+export function isQuiet(m: ApiMonitor, now: number): boolean {
+  return m.status === 'paused' || maintenanceState(m, now) === 'active';
+}
+
+/**
+ * Outages first, then warnings, then information. Within a severity by name,
+ * and what went down with its server follows the servers. The items of one
+ * monitor that are equally bad keep their order.
+ */
+export function sortAttention(items: readonly AttentionItem[], monitors: readonly ApiMonitor[]): AttentionItem[] {
+  const withServer = new Set(monitors.filter((m) => m.advice === 'out').map((m) => m.id));
+  const rank = (item: AttentionItem) =>
+    SEVERITY_RANK[item.severity] + (item.severity === 'down' && withServer.has(item.monitorId) ? 0.5 : 0);
+  return [...items].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
 
 /**
  * Builds the list for the "Needs attention" section.
@@ -116,10 +137,7 @@ export function buildNeedsAttention(
     typeof options.sslAlertDays === 'number' && options.sslAlertDays > 0 ? options.sslAlertDays : SSL_ATTENTION_DAYS;
 
   for (const m of monitors) {
-    // Quiet on purpose: whoever switched it off knows, and the server's daily
-    // report leaves it out too. The flag counts from the click, the state
-    // follows with the next run of the checks.
-    if (m.status === 'paused' || maintenanceState(m, options.now ?? Date.now()) === 'active') continue;
+    if (isQuiet(m, options.now ?? Date.now())) continue;
 
     if (m.status === 'down') {
       items.push({
@@ -127,7 +145,8 @@ export function buildNeedsAttention(
         monitorId: m.id,
         name: m.name,
         severity: 'down',
-        text: labels.down(m),
+        // The outage and its reason are one line. While the whole server is down, that is the reason.
+        text: m.unreachableTarget && m.advice !== 'out' ? labels.unreachable : labels.down(m),
       });
     } else if (m.status === 'warning') {
       items.push({
@@ -164,7 +183,7 @@ export function buildNeedsAttention(
       });
     }
 
-    if (m.unreachableTarget) {
+    if (m.unreachableTarget && m.status !== 'down') {
       items.push({
         key: `unreach-${m.id}`,
         monitorId: m.id,
@@ -213,7 +232,8 @@ export function buildNeedsAttention(
     // meant a disk configured to warn at 70 stayed silent until 90, and a
     // monitor deliberately allowed to sit at 95 nagged every minute.
     for (const [metric, value, key] of [
-      ['CPU', m.cpu, 'cpu'],
+      // The minute of a router's own speed test loads its CPU, and no alert goes by it.
+      ['CPU', m.details?.speedtest_active === true ? null : m.cpu, 'cpu'],
       ['RAM', m.ram, 'ram'],
       ['Disk', m.hdd, 'hdd'],
     ] as const) {
@@ -230,10 +250,5 @@ export function buildNeedsAttention(
     }
   }
 
-  // Outages first, then warnings, then information. Within a severity by name,
-  // and what went down with its server follows the servers.
-  const withServer = new Set(monitors.filter((m) => m.advice === 'out').map((m) => m.id));
-  const rank = (item: AttentionItem) =>
-    SEVERITY_RANK[item.severity] + (item.severity === 'down' && withServer.has(item.monitorId) ? 0.5 : 0);
-  return items.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  return sortAttention(items, monitors);
 }

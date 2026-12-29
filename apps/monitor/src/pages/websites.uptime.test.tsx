@@ -31,7 +31,16 @@ describe('Weby: SLA okna s pětisekundovým výpadkem', () => {
         if (url.includes('action=monitors'))
           return Promise.resolve(
             json({
-              monitors: [{ id: 4, name: 'Blog', type: 'web', status: 'up', target: 'https://blog.example.test' }],
+              monitors: [
+                {
+                  id: 4,
+                  name: 'Blog',
+                  type: 'web',
+                  status: 'up',
+                  target: 'https://blog.example.test',
+                  responseMs: 1234,
+                },
+              ],
             })
           );
         return Promise.resolve(json({}));
@@ -48,6 +57,7 @@ describe('Weby: SLA okna s pětisekundovým výpadkem', () => {
     expect(await screen.findByText('100 %')).toBeTruthy();
     expect(screen.getAllByText('99,99 %')).toHaveLength(2);
     expect(screen.queryByText('100,00 %')).toBeNull();
+    expect(screen.getByText('Odezva HTTP').nextSibling?.textContent).toBe('1\u00a0234 ms');
   });
 
   it('cíl 99,95 % se ukáže celý, ne jako 99,9 % (R294)', async () => {

@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Layers, Plus, Pencil, Trash2 } from 'lucide-react';
 import { useLanguage } from '@/context/language-context';
 import { LoadingState, ErrorState } from '@/components/ui/states';
-import { apiBody } from '@/api/app-api';
+import { apiAnswer } from '@/api/app-api';
 import { confirmed } from '@/lib/ask';
 
 export interface MetricPreset {
@@ -72,8 +72,7 @@ export function PresetManager() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: preset.id }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
       setNotice(t('presets.deleted', 'Preset smazán.'));
       load();
     } catch (e) {
@@ -221,8 +220,7 @@ function PresetDialog({
           hddThreshold: hdd,
         }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
       onSaved();
     } catch (e) {
       setError(e instanceof Error ? e.message : t('presets.save_error', 'Preset se nepodařilo uložit.'));
@@ -233,19 +231,12 @@ function PresetDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      {/* The form holds unsaved input: a stray click on the overlay must not
-          throw it away. Escape and the close button still close it - that is
-          a deliberate act. There is no subtitle, so Radix is told explicitly
-          that nothing describes the dialog instead of warning about it. */}
-      <DialogContent
-        className="flex max-h-[85dvh] flex-col"
-        aria-describedby={undefined}
-        onPointerDownOutside={(e) => e.preventDefault()}
-        onInteractOutside={(e) => e.preventDefault()}
-      >
+      {/* There is no subtitle, so Radix is told explicitly that nothing
+          describes the dialog instead of warning about it. */}
+      <DialogContent holdsInput className="flex max-h-[85dvh] flex-col" aria-describedby={undefined}>
         <DialogHeader className="border-b border-border">
           <DialogTitle>
-            {preset ? t('presets.edit_title', 'Upravit preset') : t('presets.new_title', 'Nový preset')}
+            {preset ? t('presets.edit_title', 'Upravit preset') : t('presets.new', 'Nový preset')}
           </DialogTitle>
         </DialogHeader>
 
@@ -253,7 +244,7 @@ function PresetDialog({
         <div className="space-y-3 overflow-y-auto px-5 py-4">
           {error && <ErrorState size="inline" message={error} />}
 
-          <Field label={t('presets.field_name', 'Název')}>
+          <Field label={t('common.name', 'Název')}>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -262,7 +253,7 @@ function PresetDialog({
             />
           </Field>
 
-          <Field label={t('presets.field_description', 'Popis')}>
+          <Field label={t('common.description', 'Popis')}>
             <input
               value={description ?? ''}
               onChange={(e) => setDescription(e.target.value)}
@@ -315,7 +306,7 @@ function PresetDialog({
               [
                 ['CPU', cpu, setCpu],
                 ['RAM', ram, setRam],
-                [t('presets.disk', 'Disk'), hdd, setHdd],
+                [t('common.disk', 'Disk'), hdd, setHdd],
               ] as const
             ).map(([label, value, setter]) => (
               <Field key={label} label={`${label} (%)`}>

@@ -107,9 +107,9 @@ export function timelineSeverity(type: string): TimelineEvent['severity'] {
 
 export function timelineTitle(type: string, t: TranslateFn): string {
   const titleByType: Record<string, string> = {
-    status_changed_down: t('asset.tl_down', 'Výpadek služby'),
+    status_changed_down: t('asset.event_outage', 'Výpadek služby'),
     status_changed_up: t('asset.tl_up', 'Obnovení provozu'),
-    status_changed_warning: t('asset.tl_warning', 'Zhoršená odezva'),
+    status_changed_warning: t('asset.event_degraded', 'Zhoršená odezva'),
     status_changed_maintenance: t('asset.tl_maintenance', 'Plánovaná údržba'),
     status_changed_unknown: t('asset.tl_unknown', 'Stav neznámý'),
     remote_action: t('asset.tl_remote_action', 'Vzdálená akce'),

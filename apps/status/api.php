@@ -10,7 +10,7 @@ header('Content-Type: application/json; charset=utf-8');
 // The request's own origin, for CORS only. A link this API hands out is
 // built on bk_link_origin(), never on the Host header.
 $request_scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-$host = $_SERVER['HTTP_HOST'] ?? 'bloodkings.eu';
+$host = $_SERVER['HTTP_HOST'] ?? 'localhost';
 $default_origin = $request_scheme . '://' . $host;
 
 /**
@@ -119,10 +119,20 @@ function bk_api_fail(string $code, int $http = 500, ?Throwable $e = null, string
     }
     $body = ['error' => $code];
     if ($message !== '') {
-        $body['message'] = $message;
+        $body['message'] = bk_say($message);
     }
     echo json_encode($body, JSON_UNESCAPED_UNICODE);
     exit;
+}
+
+/** An answer with its sentence in the language of the page that asked. The log of the server keeps the Czech one. */
+function bk_api_said(array $payload): array {
+    foreach (['error', 'message'] as $field) {
+        if (is_string($payload[$field] ?? null)) {
+            $payload[$field] = bk_say($payload[$field]);
+        }
+    }
+    return $payload;
 }
 
 /**
@@ -145,12 +155,12 @@ function bk_api_fail(string $code, int $http = 500, ?Throwable $e = null, string
 function bk_api_json(array $payload, int $status = 200): never {
     global $action;
     $log_action = bk_api_printable($action);
-    $body = json_encode($payload, JSON_UNESCAPED_UNICODE);
+    $body = json_encode(bk_api_said($payload), JSON_UNESCAPED_UNICODE);
     if ($body === false) {
         error_log('[api.php action=' . $log_action . '] HTTP ' . $status . ' answer not encoded: ' . json_last_error_msg());
         $status = 500;
         $payload = ['error' => 'Odpověď serveru se nepodařilo sestavit.'];
-        $body = (string)json_encode($payload, JSON_UNESCAPED_UNICODE);
+        $body = (string)json_encode(bk_api_said($payload), JSON_UNESCAPED_UNICODE);
     }
     if ($status >= 500) {
         $logged = $payload['error'] ?? null;
@@ -164,10 +174,60 @@ function bk_api_json(array $payload, int $status = 200): never {
 
 /**
  * An error answer: `{"error": "<a sentence for people>"}` with $extra keys
- * after it, $status, and the end of the request (bk_api_json()).
+ * after it, $status, and the end of the request (bk_api_json()). The sentence
+ * is the Czech one. One with a value in it goes through bk_say() first.
  */
 function bk_api_error(int $status, string $message, array $extra = []): never {
     bk_api_json(['error' => $message] + $extra, $status);
+}
+
+/**
+ * Stops a save under an id that is gone: the UPDATE changes no row, and what
+ * was typed was reported as saved. Asked before it, because MySQL counts the
+ * changed rows and the same values saved again change none. 0 is a new one.
+ *
+ * @param 'metric_presets'|'status_pages' $table
+ */
+function bk_require_row(PDO $pdo, string $table, int $id, string $message): void {
+    $stmt = $pdo->prepare("SELECT 1 FROM {$table} WHERE id = ?");
+    $stmt->execute([$id]);
+    if ($id > 0 && $stmt->fetchColumn() === false) {
+        bk_api_error(404, $message);
+    }
+}
+
+/**
+ * Refuses a text longer than its column, by the name its field has in the app.
+ * A strict database ended the request with a 500 that said nothing, and one
+ * that is not strict cuts the text: an address or a password without its end.
+ *
+ * @param array<string, array{0: string, 1: ?string}> $texts column => [field, value]
+ */
+function bk_require_fit(PDO $pdo, string $table, array $texts): void {
+    $stmt = $pdo->prepare('SELECT COLUMN_NAME, CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?');
+    $stmt->execute([$table]);
+    $limits = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
+    foreach ($texts as $column => [$field, $value]) {
+        $length = mb_strlen((string)$value);
+        if ($length > (int)$limits[$column]) {
+            bk_api_error(400, bk_say('Pole „%s“ má %d znaků, vejde se do něj %d.', bk_say($field), $length, (int)$limits[$column]));
+        }
+    }
+}
+
+/**
+ * The period a report was asked for: month=YYYY-MM, or days= (30 without
+ * either). A month nobody can report on ends the request with 400.
+ *
+ * @return array{month:?string,from:string,to:string,days:int,start:int,end:int,closed:bool,now:int}
+ */
+function bk_api_period(): array {
+    $month = $_GET['month'] ?? null;
+    $period = bk_report_period(min(366, max(1, (int)($_GET['days'] ?? 30))), $month === null || is_string($month) ? $month : '', time());
+    if ($period === null) {
+        bk_api_json(['error' => 'month_unknown', 'message' => 'Měsíc se píše jako 2026-11 a musí už aspoň běžet.'], 400);
+    }
+    return $period;
 }
 
 /**
@@ -254,7 +314,8 @@ $bk_post_only_actions = [
     'clear_monitor_history', 'redetect_location',
     'generate_metrics_token', 'incident_action', 'create_incident', 'announcement_save', 'announcement_end',
     'save_preset', 'delete_preset',
-    'update_profile', 'reauth', 'oauth_link_start', 'oauth_unlink', 'totp_setup', 'totp_confirm', 'totp_disable', 'totp_recovery_regenerate',
+    'update_profile', 'reauth', 'oauth_link_start', 'oauth_unlink',
+    'telegram_link_start', 'telegram_link_check', 'telegram_unlink', 'telegram_switch', 'telegram_test', 'totp_setup', 'totp_confirm', 'totp_disable', 'totp_recovery_regenerate',
     'save_status_page', 'delete_status_page', 'send_digest', 'save_subscriptions',
     'save_annotation', 'delete_annotation', 'save_user', 'delete_user',
     'router_recommendation_mute', 'wan_settings_save',
@@ -295,7 +356,7 @@ if ($action === 'session') {
         $u_email = null;
         $u_totp = null;
         try {
-            $stmt_me = $pdo->prepare("SELECT email, totp_enabled FROM users WHERE id = ? LIMIT 1");
+            $stmt_me = $pdo->prepare("SELECT email, role, totp_enabled FROM users WHERE id = ? LIMIT 1");
             $stmt_me->execute([(int)($_SESSION['admin_id'] ?? 0)]);
             $me_row = $stmt_me->fetch();
             if ($me_row) {
@@ -303,7 +364,10 @@ if ($action === 'session') {
                 $u_totp = !empty($me_row['totp_enabled']);
             }
         } catch (PDOException $e) {
-            error_log('[api] session: e-mail uživatele se nepodařilo načíst: ' . $e->getMessage());
+            // The access checks fell back to the least rights, and the app
+            // would take that for the account's role. Without an answer it
+            // keeps the last one it had.
+            bk_api_fail('database_unavailable', 503, $e, 'Databáze teď neodpovídá. Zkuste to za chvíli znovu.');
         }
 
         $user = [
@@ -311,7 +375,9 @@ if ($action === 'session') {
             'username' => $_SESSION['admin_username'] ?? 'admin',
             // NULL = address unknown; inventing one is worse than not showing it.
             'email' => $u_email,
-            'role' => $_SESSION['admin_role'] ?? 'admin',
+            // Not the one of the session: when the check at the start of the
+            // request could not read it, that is the least there is.
+            'role' => $me_row['role'] ?? 'user',
             // NULL = could not determine; false would claim "disabled".
             'totpEnabled' => $u_totp,
         ];
@@ -491,7 +557,8 @@ if ($action === 'login_2fa') {
 // 1b3. OAuth sign-in and account linking, a browser navigation in both steps.
 //
 // oauth_start (?provider=github|google|discord|gitlab) sends the browser to the
-// provider with a fresh state. A link to the signed-in account starts at
+// provider with a fresh state, and keeps the page to open after it (&next=/reports)
+// in the session until the answer. A link to the signed-in account starts at
 // oauth_link_start instead, which asks for the password and answers the address
 // to send the browser to. The provider answers at admin.php, the callback URL every
 // provider has registered, which forwards here to oauth_callback. Both end in
@@ -516,8 +583,9 @@ if ($action === 'oauth_start') {
             : bk_app_url('/profile')));
         exit;
     }
-    $os_url = bk_oauth_authorize_url($os_provider, null);
-    header('Location: ' . ($os_url ?? bk_oauth_problem_url('unavailable', $os_provider, false)));
+    $os_next = bk_oauth_next($_GET['next'] ?? null);
+    $os_url = bk_oauth_authorize_url($os_provider, null, $os_next);
+    header('Location: ' . ($os_url ?? bk_oauth_problem_url('unavailable', $os_provider, false, $os_next)));
     exit;
 }
 
@@ -575,7 +643,8 @@ if ($action === 'oauth_callback') {
         header('Location: ' . bk_oauth_problem_url('state', $oc_provider, $oc_link !== null));
         exit;
     }
-    unset($_SESSION['oauth_state'], $_SESSION['oauth_provider'], $_SESSION['oauth_link_user_id']);
+    $oc_next = $_SESSION['oauth_next'] ?? null;
+    unset($_SESSION['oauth_state'], $_SESSION['oauth_provider'], $_SESSION['oauth_link_user_id'], $_SESSION['oauth_next']);
     if ($oc_code === '') {
         // The provider answered with an error instead of a code: the person
         // cancelled at the provider (access_denied), or it refused the request.
@@ -583,16 +652,16 @@ if ($action === 'oauth_callback') {
         // printable ASCII: a newline in it would start a line of their own.
         $oc_error = is_string($_GET['error'] ?? null) ? $_GET['error'] : '';
         error_log('[oauth] ' . $oc_provider . ' answered without a code: ' . bk_api_printable($oc_error));
-        header('Location: ' . bk_oauth_problem_url($oc_error === 'access_denied' ? 'denied' : 'provider', $oc_provider, $oc_link !== null));
+        header('Location: ' . bk_oauth_problem_url($oc_error === 'access_denied' ? 'denied' : 'provider', $oc_provider, $oc_link !== null, $oc_next));
         exit;
     }
     $oc_identity = bk_oauth_fetch_identity($oc_provider, $oc_code, bk_oauth_redirect_uri());
     if (!$oc_identity['ok']) {
         error_log('[oauth] ' . $oc_provider . ': ' . $oc_identity['error']);
-        header('Location: ' . bk_oauth_problem_url('provider', $oc_provider, $oc_link !== null));
+        header('Location: ' . bk_oauth_problem_url('provider', $oc_provider, $oc_link !== null, $oc_next));
         exit;
     }
-    header('Location: ' . bk_oauth_finish($pdo, $oc_provider, (string)$oc_identity['id'], $oc_link));
+    header('Location: ' . bk_oauth_finish($pdo, $oc_provider, (string)$oc_identity['id'], $oc_link, $oc_next));
     exit;
 }
 
@@ -668,6 +737,9 @@ if ($action === 'monitors') {
         }
         foreach ($mon_rows as $r) {
             $details = bk_monitor_details($r);
+            if (isset($details['ssl_days_remaining'])) {
+                $details['ssl_days_remaining'] = bk_cert_days($details, time());
+            }
             $details_by_id[(int)$r['id']] = $details;
             $mon_server = $mon_servers[(int)$r['id']] ?? null;
             if ($mon_server !== null) {
@@ -705,7 +777,7 @@ if ($action === 'monitors') {
                 // data and an agent gone quiet, which the SPA cannot
                 // tell apart from the status alone in the public view.
                 'statusKey' => bk_status_label((string)($r['status'] ?? 'up'), bk_monitor_has_reported($r, $details))['key'],
-                'category' => $r['category'] ?? 'Monitory',
+                'category' => $r['category'],
                 // null when the monitor has no asset. The monitor's own id stood
                 // in here, and the edit form posted it back as asset_id - onto
                 // whichever device owns that asset id, or into a foreign-key 500.
@@ -791,6 +863,22 @@ if ($action === 'monitors') {
         }
     }
 
+    // The limits that decide about CPU, RAM and the disk, the preset's first and
+    // null where nobody set one. For everybody who sees the monitor whole: an
+    // app that does not know them judges by the defaults, and then a user read
+    // a warning the alert knew nothing of. By itself, like the field above.
+    if (!$public_view) {
+        try {
+            foreach ($pdo->query('SELECT id, preset_id, cpu_threshold, ram_threshold, hdd_threshold FROM monitors')->fetchAll() as $r) {
+                if (isset($monitors[(int)$r['id']])) {
+                    $monitors[(int)$r['id']]['effectiveThresholds'] = bk_monitor_thresholds($pdo, $r);
+                }
+            }
+        } catch (PDOException $e) {
+            error_log('[api.php action=monitors] limits of the metrics: ' . $e->getMessage());
+        }
+    }
+
     // Configuration fields (may contain internals like the ServerQuery user,
     // webhook URLs, ...) are returned to a logged-in administrator only. A separate
     // query and separate try/catch - a missing/incompatible column here may cost
@@ -831,21 +919,12 @@ if ($action === 'monitors') {
                 $monitors[$mid]['maintenanceStart'] = bk_iso_time($r['maintenance_start'] === null ? null : (string)$r['maintenance_start']);
                 $monitors[$mid]['maintenanceEnd'] = bk_iso_time($r['maintenance_end'] === null ? null : (string)$r['maintenance_end']);
                 $monitors[$mid]['monitoredProcesses'] = $r['monitored_processes'];
+                // The raw columns, which the edit form writes back, with a default
+                // filled in and without the preset. They do not say what is
+                // configured, effectiveThresholds above does.
                 $monitors[$mid]['cpuThreshold'] = (int)($r['cpu_threshold'] ?? BK_DEFAULT_THRESHOLDS['cpu']);
                 $monitors[$mid]['ramThreshold'] = (int)($r['ram_threshold'] ?? BK_DEFAULT_THRESHOLDS['ram']);
                 $monitors[$mid]['hddThreshold'] = (int)($r['hdd_threshold'] ?? BK_DEFAULT_THRESHOLDS['hdd']);
-                // The limits that actually decide, preset first and null where
-                // nobody set one. The three fields above are the raw columns
-                // the edit form writes back, with a default filled in by ??,
-                // so they cannot answer "is this configured?" and they ignore
-                // a preset entirely - the frontend coloured a monitor whose
-                // preset says 70 against 90.
-                $eff = bk_monitor_thresholds($pdo, $r);
-                $monitors[$mid]['effectiveThresholds'] = [
-                    'cpu' => $eff['cpu'],
-                    'ram' => $eff['ram'],
-                    'hdd' => $eff['hdd'],
-                ];
                 $monitors[$mid]['presetId'] = $r['preset_id'] !== null ? (int)$r['preset_id'] : null;
                 // null = upozornovani na zpomaleni je vypnute
                 $monitors[$mid]['latencyThresholdMs'] = $r['latency_threshold_ms'] !== null ? (int)$r['latency_threshold_ms'] : null;
@@ -924,18 +1003,20 @@ if ($action === 'monitors') {
         } catch (Throwable $t) {
             error_log('[api.php action=monitors] Extended fields query failed: ' . $t->getMessage());
         }
-        // Four switches of the monitor dialog, in a query of their own so a
-        // pending migration costs these fields and nothing else.
+        // Four switches of the monitor dialog and the text a page must not
+        // hold, in a query of their own so a pending migration costs these
+        // fields and nothing else.
         // isPublic is the effective answer (the owner's choice, or the type's
         // default when never chosen), so the switch shows what the public page does.
         try {
-            foreach ($pdo->query("SELECT id, type, is_public, log_lines_enabled, restart_wan, cert_check FROM monitors")->fetchAll() as $r) {
+            foreach ($pdo->query("SELECT id, type, is_public, log_lines_enabled, restart_wan, cert_check, body_forbidden FROM monitors")->fetchAll() as $r) {
                 $mid = (int)$r['id'];
                 if (!isset($monitors[$mid])) continue;
                 $monitors[$mid]['isPublic'] = bk_monitor_is_public($r['is_public'], (string)$r['type']);
                 $monitors[$mid]['logLinesEnabled'] = (int)$r['log_lines_enabled'] === 1;
                 $monitors[$mid]['restartWan'] = (int)$r['restart_wan'] === 1;
                 $monitors[$mid]['certCheck'] = (int)$r['cert_check'] === 1;
+                $monitors[$mid]['bodyForbidden'] = $r['body_forbidden'];
             }
         } catch (Throwable $t) {
             error_log('[api.php action=monitors] public/log-lines switches not read: ' . $t->getMessage());
@@ -965,7 +1046,7 @@ if ($action === 'save_monitor') {
     require_once __DIR__ . '/hosting_panel.php';
     $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
     $id = isset($input['id']) ? (int)$input['id'] : 0;
-    bk_refuse_archived_write($pdo, $id);
+    bk_require_monitor_write($pdo, $id);
     $name = trim($input['name'] ?? '');
     $type = strtolower(trim($input['type'] ?? 'web'));
     if ($type === 'https' || $type === 'http') $type = 'web';
@@ -984,8 +1065,26 @@ if ($action === 'save_monitor') {
         $target = ($cp_parts['scheme'] ?? 'https') . '://' . $cp_parts['host'];
         $type = 'web';
     }
-    $port = !empty($input['port']) ? (int)$input['port'] : null;
-    $category = trim($input['category'] ?? ($type === 'web' ? 'Webové Portály & API' : ($type === 'teamspeak' || $type === 'minecraft' ? 'Komunikační & Herní Servery' : 'Síťová Infrastruktura & Routery')));
+    // One that has an unknown type from an older version can still be edited.
+    if (!in_array($type, BK_MONITOR_TYPES, true)) {
+        $stmt_type = $pdo->prepare('SELECT LOWER(type) FROM monitors WHERE id = ?');
+        $stmt_type->execute([$id]);
+        if ($stmt_type->fetchColumn() !== $type) {
+            bk_api_error(400, bk_say("Typ monitoru '%s' neznáme. Může to být: %s.", $type, implode(', ', BK_MONITOR_TYPES)));
+        }
+    }
+    $mon_port = static function (string $key, string $field) use ($input): ?int {
+        if (empty($input[$key])) {
+            return null;
+        }
+        $number = filter_var($input[$key], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]);
+        return $number !== false ? $number : bk_api_error(400, bk_say('%s musí být číslo od 1 do 65535.', bk_say($field)));
+    };
+    $port = in_array($type, BK_TYPES_WITH_PORT, true) ? $mon_port('port', 'Port') : null;
+    $category = trim($input['category'] ?? ($type === 'web' ? 'Webové Portály & API' : (in_array($type, ['teamspeak', 'minecraft', 'discord'], true) ? 'Komunikační & Herní Servery' : 'Síťová Infrastruktura & Routery')));
+    if ($category === '') {
+        $category = 'Ostatní'; // the column's own word for none, which the metrics print too
+    }
 
     $asset_id = !empty($input['asset_id']) ? (int)$input['asset_id'] : null;
     // An asset that does not exist is refused here: the foreign key made it a
@@ -994,7 +1093,7 @@ if ($action === 'save_monitor') {
         $stmt_asset = $pdo->prepare("SELECT COUNT(*) FROM assets WHERE id = ?");
         $stmt_asset->execute([$asset_id]);
         if ((int)$stmt_asset->fetchColumn() === 0) {
-            bk_api_error(400, 'Zařízení (asset) ' . $asset_id . ' neexistuje.');
+            bk_api_error(400, bk_say('Zařízení (asset) %d neexistuje.', $asset_id));
         }
     }
     // A device of this name is made with the save below, not before the
@@ -1009,18 +1108,28 @@ if ($action === 'save_monitor') {
     $maintenance_description = ($maintenance === 1 && !empty($input['maintenance_description'])) ? trim($input['maintenance_description']) : null;
     $maintenance_start = ($maintenance === 1 && !empty($input['maintenance_start'])) ? $input['maintenance_start'] : ($maintenance === 1 ? date('Y-m-d H:i:s') : null);
     $maintenance_end = ($maintenance === 1 && !empty($input['maintenance_end'])) ? $input['maintenance_end'] : null;
+    $mw_from = $maintenance_start === null ? null : strtotime((string)$maintenance_start);
+    $mw_to = $maintenance_end === null ? null : strtotime((string)$maintenance_end);
+    if ($mw_from === false || $mw_to === false) {
+        bk_api_error(400, 'Okno údržby má neplatné datum.');
+    }
     // A window that ends before it starts never applies: the monitor was
     // saved "in maintenance" and went on being checked and alerted as usual.
-    if ($maintenance_end !== null) {
-        $mw_from = strtotime((string)$maintenance_start);
-        $mw_to = strtotime((string)$maintenance_end);
-        if ($mw_from === false || $mw_to === false) {
-            bk_api_error(400, 'Okno údržby má neplatné datum.');
-        }
-        if ($mw_to <= $mw_from) {
-            bk_api_error(400, 'Konec údržby musí být později než začátek.');
+    if ($mw_to !== null && $mw_to <= $mw_from) {
+        bk_api_error(400, 'Konec údržby musí být později než začátek.');
+    }
+    // Neither does one that is over. The stored one may come from a form that was
+    // open while it ended: cron closes it with its line in the history.
+    if ($mw_to !== null && $mw_to <= time()) {
+        $stmt_window = $pdo->prepare('SELECT maintenance_end FROM monitors WHERE id = ?');
+        $stmt_window->execute([$id]);
+        if (substr((string)$stmt_window->fetchColumn(), 0, 16) !== date('Y-m-d H:i', $mw_to)) {
+            bk_api_error(400, 'Konec údržby už minul.');
         }
     }
+    // A moment with its zone is kept in the server's time, as toggle_maintenance does.
+    $maintenance_start = $mw_from === null ? null : date('Y-m-d H:i:s', $mw_from);
+    $maintenance_end = $mw_to === null ? null : date('Y-m-d H:i:s', $mw_to);
 
     $monitored_processes = !empty($input['monitored_processes']) ? trim($input['monitored_processes']) : null;
     // Preset i prahy zpomaleni: prazdna hodnota znamena "nenastaveno" (NULL),
@@ -1062,19 +1171,31 @@ if ($action === 'save_monitor') {
 
     $sq_username = (!empty($input['sq_username']) && $type === 'teamspeak') ? trim($input['sq_username']) : null;
     $sq_password = (!empty($input['sq_password']) && $type === 'teamspeak') ? trim($input['sq_password']) : null;
-    $ts3_filetransfer_port = (!empty($input['ts3_filetransfer_port']) && $type === 'teamspeak') ? (int)$input['ts3_filetransfer_port'] : null;
+    $ts3_filetransfer_port = $type === 'teamspeak' ? $mon_port('ts3_filetransfer_port', 'FileTransfer port') : null;
 
-    $rcon_port = (!empty($input['rcon_port']) && $type === 'minecraft') ? (int)$input['rcon_port'] : null;
+    $rcon_port = $type === 'minecraft' ? $mon_port('rcon_port', 'RCON port') : null;
     $rcon_password = (!empty($input['rcon_password']) && $type === 'minecraft') ? trim($input['rcon_password']) : null;
+
+    // An empty field keeps the stored password. It goes when the request says
+    // so, and with the type that had it: nobody could see it there any more.
+    $mon_forgets = static fn (string $password, string $of): int =>
+        (int)($type !== $of || in_array($input["remove_{$password}"] ?? null, [true, 1, '1'], true));
 
     $remote_actions_enabled = ($type === 'openwrt' && !empty($input['remote_actions_enabled'])) ? 1 : 0;
     $allowed_actions_input = isset($input['allowed_actions']) && is_array($input['allowed_actions']) ? $input['allowed_actions'] : [];
-    $allowed_actions = ($type === 'openwrt' && $remote_actions_enabled && !empty($allowed_actions_input))
+    // Kept while the actions are off, so that switching them on again brings
+    // back what was allowed. Every reader asks for the switch first.
+    $allowed_actions = ($type === 'openwrt' && !empty($allowed_actions_input))
         ? implode(',', array_intersect($allowed_actions_input, ['restart_wan', 'restart_wireguard', 'reboot_router', 'renew_dhcp', 'restart_service', 'reconnect_pppoe']))
         : null;
 
-    $enabled_metrics_input = isset($input['enabled_metrics']) && is_array($input['enabled_metrics']) ? $input['enabled_metrics'] : [];
-    $enabled_metrics = !empty($enabled_metrics_input) ? json_encode(array_values($enabled_metrics_input)) : null;
+    // Only what this type has. A website turned into a TeamSpeak kept the
+    // website's choice, so every area of the TeamSpeak was off and nobody chose that.
+    $enabled_metrics = array_values(array_intersect(
+        array_column(get_service_profiles()[$type]['metrics'] ?? [], 'key'),
+        array_filter((array)($input['enabled_metrics'] ?? []), 'is_string')
+    ));
+    $enabled_metrics = $enabled_metrics === [] ? null : json_encode($enabled_metrics);
 
     // Heartbeat: interval je povinny, protoze bez nej neni podle ceho poznat
     // zpozdeni. Tolerance je volitelna (NULL = hlida se presne na interval).
@@ -1106,15 +1227,9 @@ if ($action === 'save_monitor') {
     // check_teamspeak reads it. Sent, it replaces a port already in the
     // target; left out or empty, the target is saved as sent and the check
     // assumes 9987.
-    if ($type === 'teamspeak' && isset($input['teamspeak_voice_port']) && $input['teamspeak_voice_port'] !== '') {
-        $voice_port = filter_var($input['teamspeak_voice_port'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]);
-        if ($voice_port === false) {
-            bk_api_error(400, 'Hlasový port musí být číslo od 1 do 65535.');
-        }
-        if (substr_count($target, ':') === 1) {
-            $target = explode(':', $target)[0];
-        }
-        $target .= ':' . $voice_port;
+    $voice_port = $type === 'teamspeak' ? $mon_port('teamspeak_voice_port', 'Hlasový port') : null;
+    if ($voice_port !== null) {
+        $target = bk_target_address($target)[0] . ':' . $voice_port;
     }
 
     // Four switches of the dialog: on the public status page (W1-G3), the
@@ -1146,9 +1261,36 @@ if ($action === 'save_monitor') {
         }
     }
     // The restart of the WAN by itself goes with the permission to restart it.
-    if (!in_array('restart_wan', explode(',', (string)$allowed_actions), true)) {
+    if ($remote_actions_enabled === 0 || !in_array('restart_wan', explode(',', (string)$allowed_actions), true)) {
         $mon_switches['restart_wan'] = 0;
     }
+    // The text a page must not hold is kept like the switches when an older
+    // form leaves it out, and has to go together with the one it must hold.
+    if (!array_key_exists('body_forbidden', $input)) {
+        $stmt_forbidden = $pdo->prepare('SELECT body_forbidden FROM monitors WHERE id = ?');
+        $stmt_forbidden->execute([$id]);
+        $input['body_forbidden'] = $stmt_forbidden->fetchColumn();
+    }
+    $mon_forbidden = $type === 'web' && is_scalar($input['body_forbidden']) ? trim((string)$input['body_forbidden']) : '';
+    $mon_switches['body_forbidden'] = $mon_forbidden === '' ? null : $mon_forbidden;
+    $mon_texts = bk_page_texts_refused($body_keyword, $mon_switches['body_forbidden']);
+    if ($mon_texts !== null) {
+        bk_api_error(400, $mon_texts);
+    }
+    bk_require_fit($pdo, 'assets', ['name' => ['Název zařízení', $new_asset_name]]);
+    bk_require_fit($pdo, 'monitors', [
+        'name' => ['Zobrazovaný název', $name],
+        'target' => [$type === 'agent_service' ? 'Název procesu' : 'Cíl', $target],
+        'category' => ['Kategorie', $category],
+        'cpanel_stats_url' => ['Adresa cPanel Stats API', $cpanel_stats_url],
+        'sq_username' => ['Uživatel ServerQuery', $sq_username],
+        'sq_password' => ['Heslo ServerQuery', $sq_password],
+        'rcon_password' => ['Heslo RCON', $rcon_password],
+        'discord_webhook_url' => ['Discord webhook URL', $mon_discord],
+        'slack_webhook_url' => ['Slack webhook URL', $mon_slack],
+        'telegram_bot_token' => ['Telegram bot token', $mon_tg_token],
+        'telegram_chat_id' => ['Telegram chat ID', $mon_tg_chat],
+    ]);
     $mon_save_switches = function (int $monitor_id) use ($pdo, $mon_switches): void {
         foreach ($mon_switches as $column => $sw_val) {
             $pdo->prepare("UPDATE monitors SET {$column} = ? WHERE id = ?")->execute([$sw_val, $monitor_id]);
@@ -1165,10 +1307,14 @@ if ($action === 'save_monitor') {
         }
 
         if ($id > 0) {
-            $stmt_prev = $pdo->prepare("SELECT asset_id, type, restart_service FROM monitors WHERE id = ?");
+            $stmt_prev = $pdo->prepare("SELECT name, asset_id, type, restart_service FROM monitors WHERE id = ?");
             $stmt_prev->execute([$id]);
             $prev = $stmt_prev->fetch();
             $prev_asset_id = isset($prev['asset_id']) ? (int)$prev['asset_id'] : null;
+            // Left out, it stays where it is, like whatever else a client does not know.
+            if (!array_key_exists('asset_id', $input)) {
+                $asset_id = $prev_asset_id;
+            }
             // Under another server, or on its own.
             $mon_moves = $prev && ($new_asset_name !== '' || $asset_id !== $prev_asset_id);
             if ($mon_moves) {
@@ -1184,17 +1330,22 @@ if ($action === 'save_monitor') {
             if ($new_asset_name !== '') {
                 $asset_id = bk_asset_create($pdo, $new_asset_name);
             }
-            // Passwords (ServerQuery, RCON) are overwritten only when the administrator
-            // typed a new value - an empty edit-form field must not erase a stored password.
             $stmt = $pdo->prepare("
                 UPDATE monitors
-                SET name = ?, type = ?, target = ?, port = ?, category = ?, timeout = ?, email_notifications = ?, sms_notifications = ?, notes = ?, maintenance = ?, monitored_processes = ?, maintenance_description = ?, maintenance_start = ?, maintenance_end = ?, cpanel_stats_url = ?, cpu_threshold = ?, ram_threshold = ?, hdd_threshold = ?, preset_id = ?, latency_threshold_ms = ?, latency_threshold_mins = ?, body_keyword = ?, sq_username = ?, sq_password = COALESCE(?, sq_password), ts3_filetransfer_port = ?, enabled_metrics = ?, rcon_port = ?, rcon_password = COALESCE(?, rcon_password), remote_actions_enabled = ?, allowed_actions = ?, asset_id = ?, heartbeat_interval = ?, heartbeat_grace = ?, discord_webhook_url = ?, slack_webhook_url = ?, telegram_bot_token = ?, telegram_chat_id = ?
+                SET name = ?, type = ?, target = ?, port = ?, category = ?, timeout = ?, email_notifications = ?, sms_notifications = ?, notes = ?, maintenance = ?, monitored_processes = ?, maintenance_description = ?, maintenance_start = ?, maintenance_end = ?, cpanel_stats_url = ?, cpu_threshold = ?, ram_threshold = ?, hdd_threshold = ?, preset_id = ?, latency_threshold_ms = ?, latency_threshold_mins = ?, body_keyword = ?, sq_username = ?, sq_password = COALESCE(?, IF(?, NULL, sq_password)), ts3_filetransfer_port = ?, enabled_metrics = ?, rcon_port = ?, rcon_password = COALESCE(?, IF(?, NULL, rcon_password)), remote_actions_enabled = ?, allowed_actions = ?, asset_id = ?, heartbeat_interval = ?, heartbeat_grace = ?, discord_webhook_url = ?, slack_webhook_url = ?, telegram_bot_token = ?, telegram_chat_id = ?
                 WHERE id = ?
             ");
             // Token se pri editaci zamerne neprepisuje: uloha uz ho ma zadraty
             // v curl prikazu na svem stroji a zmena by ji tise odstrihla.
-            $stmt->execute([$name, $type, $target, $port, $category, $timeout, $email_notifications, $sms_notifications, $notes, $maintenance, $monitored_processes, $maintenance_description, $maintenance_start, $maintenance_end, $cpanel_stats_url, $cpu_threshold, $ram_threshold, $hdd_threshold, $preset_id, $latency_threshold_ms, $latency_threshold_mins, $body_keyword, $sq_username, $sq_password, $ts3_filetransfer_port, $enabled_metrics, $rcon_port, $rcon_password, $remote_actions_enabled, $allowed_actions, $asset_id, $heartbeat_interval, $heartbeat_grace, $mon_discord, $mon_slack, $mon_tg_token, $mon_tg_chat, $id]);
+            $stmt->execute([$name, $type, $target, $port, $category, $timeout, $email_notifications, $sms_notifications, $notes, $maintenance, $monitored_processes, $maintenance_description, $maintenance_start, $maintenance_end, $cpanel_stats_url, $cpu_threshold, $ram_threshold, $hdd_threshold, $preset_id, $latency_threshold_ms, $latency_threshold_mins, $body_keyword, $sq_username, $sq_password, $mon_forgets('sq_password', 'teamspeak'), $ts3_filetransfer_port, $enabled_metrics, $rcon_port, $rcon_password, $mon_forgets('rcon_password', 'minecraft'), $remote_actions_enabled, $allowed_actions, $asset_id, $heartbeat_interval, $heartbeat_grace, $mon_discord, $mon_slack, $mon_tg_token, $mon_tg_chat, $id]);
             $mon_save_switches($id);
+            // The status page and the feed call its incidents by its name. Only a
+            // title that is the app's to the letter changes, because one that a
+            // person wrote is theirs.
+            if ($prev && $prev['name'] !== $name) {
+                $pdo->prepare('UPDATE incidents SET title = ?, updated_at = updated_at WHERE monitor_id = ? AND CAST(title AS BINARY) = CAST(? AS BINARY)')
+                    ->execute([bk_incident_title($name), $id, bk_incident_title((string)$prev['name'])]);
+            }
             if ($prev && strtolower((string)$prev['type']) !== $type) {
                 // One sent stands, null too: it asks for the new type's default.
                 if (!array_key_exists('is_public', $mon_switches)) {
@@ -1222,7 +1373,7 @@ if ($action === 'save_monitor') {
             if ($mon_rule_ends) {
                 bk_audit_log($pdo, 'service_restart_off', $name, 'monitor', $id);
             }
-            echo json_encode(['success' => true, 'id' => $id, 'message' => 'Monitor úspěšně upraven'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['success' => true, 'id' => $id, 'message' => bk_say('Monitor úspěšně upraven')], JSON_UNESCAPED_UNICODE);
         } else {
             // The device (a new one by that name, or one of its own named
             // after the monitor), the agent_key, a heartbeat token and the
@@ -1248,7 +1399,7 @@ if ($action === 'save_monitor') {
             if ($mon_wan_changed) {
                 bk_audit_log($pdo, 'wan_restart_on', $name, 'monitor', $created['id']);
             }
-            echo json_encode(['success' => true, 'id' => $created['id'], 'message' => 'Monitor úspěšně vytvořen'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['success' => true, 'id' => $created['id'], 'message' => bk_say('Monitor úspěšně vytvořen')], JSON_UNESCAPED_UNICODE);
         }
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
@@ -1281,7 +1432,7 @@ if ($action === 'heartbeat_info') {
         if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
             bk_api_error(405, 'Vyžadován POST.');
         }
-        bk_refuse_archived_write($pdo, $hb_id);
+        bk_require_monitor_write($pdo, $hb_id);
     }
 
     try {
@@ -1307,7 +1458,7 @@ if ($action === 'heartbeat_info') {
         $base = dirname($_SERVER['SCRIPT_NAME'] ?? '/status/api.php');
         $url = sprintf('%s%s/heartbeat.php?token=%s', bk_link_origin(), rtrim($base, '/'), $hb['heartbeat_token']);
 
-        $eval = bk_heartbeat_evaluate($hb);
+        $eval = bk_heartbeat_evaluate($hb + ['maintained' => bk_maintenance_of($pdo, (int)$hb['id'], (int)strtotime((string)$hb['last_heartbeat']))]);
 
         echo json_encode([
             'monitorId' => (int)$hb['id'],
@@ -1356,6 +1507,7 @@ if ($action === 'delete_monitor') {
             $pdo->prepare("DELETE FROM monitor_users WHERE monitor_id = ?")->execute([$del_id]);
             $stmt = $pdo->prepare("DELETE FROM monitors WHERE id = ?");
             $stmt->execute([$del_id]);
+            bk_prune_deleted_monitors($pdo);
             // Its device goes with the last monitor on it; nothing in /app
             // could delete the empty one later.
             if ($del_asset_id !== null) {
@@ -1407,7 +1559,7 @@ if ($action === 'archive_monitor' || $action === 'unarchive_monitor') {
             // An open incident of a monitor nobody watches any more would stay
             // open and escalate forever.
             foreach (bk_open_incidents($pdo, $am_id) as $am_incident) {
-                bk_incident_close($pdo, $am_incident['id'], 'Monitor byl archivován, incident je uzavřen.', 'The monitor was archived, the incident is closed.');
+                bk_incident_close($pdo, $am_incident['id'], BK_INCIDENT_ARCHIVED, 'The monitor was archived, the incident is closed.');
                 $am_closed++;
             }
             bk_hosting_tidy_users($pdo);
@@ -1498,7 +1650,8 @@ if ($action === 'discovered_services') {
         $existing_names = [];
         $existing_port_asset = [];
         $existing_games = [];
-        $stmt_ex = $pdo->query("SELECT LOWER(name) AS lname, type, port, asset_id FROM monitors WHERE archived_at IS NULL");
+        $existing_process = [];
+        $stmt_ex = $pdo->query("SELECT LOWER(name) AS lname, type, target, port, asset_id FROM monitors WHERE archived_at IS NULL");
         while ($ex = $stmt_ex->fetch()) {
             $existing_names[($ex['asset_id'] ?? '') . ':' . $ex['lname']] = true;
             if ($ex['port'] !== null && $ex['asset_id'] !== null) {
@@ -1508,6 +1661,9 @@ if ($action === 'discovered_services') {
             // no stored port, so neither of the two above knows it.
             if ($ex['asset_id'] !== null && in_array($ex['type'], ['teamspeak', 'minecraft'], true)) {
                 $existing_games[$ex['asset_id'] . ':' . $ex['type']] = true;
+            }
+            if ($ex['asset_id'] !== null && $ex['type'] === 'agent_service' && $ex['target'] !== '') {
+                $existing_process[$ex['asset_id'] . ':' . $ex['target']] = true;
             }
         }
 
@@ -1528,6 +1684,9 @@ if ($action === 'discovered_services') {
                 if ($asset_id !== null && isset($existing_games[$asset_id . ':' . strtolower((string)($svc['type'] ?? ''))])) continue;
 
                 $plan = bk_discovered_service_plan($svc, $row, $details);
+                // Without a port its process is all there is to know it by, once
+                // the monitor has been given another name.
+                if ($port === null && $asset_id !== null && isset($existing_process[$asset_id . ':' . $plan['process']])) continue;
 
                 $services[] = [
                     'sourceMonitorId' => (int)$row['id'],
@@ -1569,12 +1728,13 @@ if ($action === 'import_discovered_service') {
     $s_target = trim($input['target'] ?? '127.0.0.1');
     $source_monitor_id = !empty($input['sourceMonitorId']) ? (int)$input['sourceMonitorId'] : null;
     if ($source_monitor_id) {
-        bk_refuse_archived_write($pdo, $source_monitor_id);
+        bk_require_monitor_write($pdo, $source_monitor_id);
     }
 
     if ($s_name === '') {
         bk_api_error(400, 'Název služby je povinný.');
     }
+    bk_require_fit($pdo, 'monitors', ['name' => ['Název služby', $s_name], 'target' => ['Cíl', $s_target]]);
 
     // 'agent' mode: a private-network service is checked locally by the agent
     // itself (process + port), the server only receives results. The monitor's
@@ -1593,10 +1753,9 @@ if ($action === 'import_discovered_service') {
     // samba...) imports as a port check - otherwise the monitor just generated
     // unmeasurable 'unknown' records every minute (that is how kresd got
     // 0 % SLA despite never being tested by any check).
-    $cron_checkable = ['web', 'port', 'minecraft', 'teamspeak', 'discord', 'vps', 'openwrt', 'agent_service'];
-    if (!in_array($s_type, $cron_checkable, true)) {
+    if (!in_array($s_type, array_diff(BK_MONITOR_TYPES, ['heartbeat']), true)) {
         if (!$s_port) {
-            bk_api_error(400, "Typ služby '{$s_type}' zatím neumíme aktivně kontrolovat a služba nehlásí port, přes který by šla testovat. Import by generoval jen prázdné kontroly.");
+            bk_api_error(400, bk_say("Typ služby '%s' zatím neumíme aktivně kontrolovat a služba nehlásí port, přes který by šla testovat. Import by generoval jen prázdné kontroly.", $s_type));
         }
         $s_type = 'port';
     }
@@ -1649,7 +1808,7 @@ if ($action === 'import_discovered_service') {
             if ($s_closed !== null) {
                 $s_process = preg_match('/^[A-Za-z0-9_.@-]{1,64}$/', $s_process) ? $s_process : '';
                 if ($s_process === '' && !$s_port) {
-                    bk_api_error(400, 'Z hostingu se na službu nejde připojit a agent nehlásí proces ani port, podle kterého by ji hlídal. ' . $s_closed);
+                    bk_api_error(400, bk_say('Z hostingu se na službu nejde připojit a agent nehlásí proces ani port, podle kterého by ji hlídal. %s', $s_closed));
                 }
                 [$s_mode, $s_type, $s_target, $s_taken_over] = ['agent', 'agent_service', $s_process, true];
             }
@@ -1710,7 +1869,7 @@ if ($action === 'upload_logo') {
     }
     $f = $_FILES['logo'];
     if (($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
-        bk_api_error(400, 'Nahrání selhalo (kód ' . (int)$f['error'] . ').');
+        bk_api_error(400, bk_say('Nahrání selhalo (kód %d).', (int)$f['error']));
     }
     if ((int)$f['size'] > 2 * 1024 * 1024) {
         bk_api_error(400, 'Soubor je příliš velký (max 2 MB).');
@@ -1733,10 +1892,10 @@ if ($action === 'upload_logo') {
         bk_audit_log($pdo, 'setting_changed', 'custom_logo_url (upload loga, ' . strtoupper($ext) . ', ' . round($f['size'] / 1024) . ' kB)');
         echo json_encode(['success' => true, 'url' => $url], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
-        // Only the one sentence this action throws itself is shown; a PDO or
-        // filesystem message would name server paths.
-        $logo_why = $e instanceof RuntimeException ? ' ' . $e->getMessage() : '';
-        bk_api_fail('upload_logo_failed', 500, $e, 'Logo se nepodařilo uložit.' . $logo_why);
+        // Only the one sentence this action throws itself is shown. A database
+        // error is a RuntimeException as well, and it names tables and values.
+        $logo_why = $e::class === RuntimeException::class ? ' ' . bk_say($e->getMessage()) : '';
+        bk_api_fail('upload_logo_failed', 500, $e, bk_say('Logo se nepodařilo uložit.') . $logo_why);
     }
     exit;
 }
@@ -1782,7 +1941,7 @@ if ($action === 'trigger_remote_action') {
     $ra_mid = (int)($input['monitorId'] ?? 0);
     $ra_action = trim((string)($input['action'] ?? ''));
     $ra_service = trim((string)($input['serviceName'] ?? ''));
-    bk_refuse_archived_write($pdo, $ra_mid);
+    bk_require_monitor_write($pdo, $ra_mid);
 
     $ra_allowed_types = ['restart_wan', 'restart_wireguard', 'reboot_router', 'renew_dhcp', 'restart_service', 'reconnect_pppoe'];
     try {
@@ -1795,7 +1954,7 @@ if ($action === 'trigger_remote_action') {
             bk_api_error(400, 'Vzdálené akce nejsou pro tento monitor povolené - nejdřív je zapněte v jeho nastavení.');
         }
         if (!in_array($ra_action, $ra_allowed_types, true) || !in_array($ra_action, $ra_monitor_allowed, true)) {
-            bk_api_error(400, "Akce '{$ra_action}' není pro tento monitor v seznamu povolených akcí.");
+            bk_api_error(400, bk_say("Akce '%s' není pro tento monitor v seznamu povolených akcí.", $ra_action));
         }
         if ($ra_action === 'restart_service' && !preg_match('/^[A-Za-z0-9_.@-]{1,64}$/', $ra_service)) {
             bk_api_error(400, 'Akce restart_service vyžaduje název služby (povolené znaky: písmena, číslice, _.@-).');
@@ -1819,7 +1978,7 @@ if ($action === 'convert_to_agent_check') {
     $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
     $cv_id = (int)($input['id'] ?? 0);
     $cv_proc = trim((string)($input['process'] ?? ''));
-    bk_refuse_archived_write($pdo, $cv_id);
+    bk_require_monitor_write($pdo, $cv_id);
     if (!preg_match('/^[A-Za-z0-9_.@-]{1,64}$/', $cv_proc)) {
         bk_api_error(400, 'Zadejte název procesu (písmena, číslice, _.@-), který má agent kontrolovat.');
     }
@@ -2035,12 +2194,7 @@ if ($action === 'get_settings') {
         if ($is_env) {
             $env_locked[] = $key;
         }
-        // Mask passwords/tokens: empty stays empty, otherwise ••••••+last 4 chars
-        if (in_array($key, $secret_keys, true) && $val !== '') {
-            $suffix = mb_strlen($val) >= 4 ? mb_substr($val, -4) : $val;
-            $val = '••••••' . $suffix;
-        }
-        $settings[$key] = $val;
+        $settings[$key] = in_array($key, $secret_keys, true) ? bk_secret_mask((string)$val) : $val;
     }
 
     echo json_encode(['settings' => $settings, 'envLocked' => $env_locked], JSON_UNESCAPED_UNICODE);
@@ -2059,7 +2213,7 @@ if ($action === 'clear_monitor_history') {
     $ch_input = json_decode((string)file_get_contents('php://input'), true);
     $ch_id = (int)($ch_input['monitor_id'] ?? 0);
     $ch_confirm = trim((string)($ch_input['confirm_name'] ?? ''));
-    bk_refuse_archived_write($pdo, $ch_id);
+    bk_require_monitor_write($pdo, $ch_id);
     if ($ch_id <= 0) {
         bk_api_error(400, 'Chybí monitor_id.');
     }
@@ -2077,7 +2231,7 @@ if ($action === 'clear_monitor_history') {
         bk_clear_monitor_history($pdo, $ch_id);
         bk_audit_log($pdo, 'monitor_history_cleared', (string)$ch_name, 'monitor', $ch_id);
 
-        echo json_encode(['success' => true, 'message' => 'Historie monitoru byla smazána.'], JSON_UNESCAPED_UNICODE);
+        echo json_encode(['success' => true, 'message' => bk_say('Historie monitoru byla smazána.')], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
         error_log('[api.php action=clear_monitor_history] ' . $e->getMessage());
         bk_api_error(500, 'Historii se nepodařilo smazat.');
@@ -2111,29 +2265,34 @@ if ($action === 'redetect_location') {
 // box and saving the whole monitor - so during an actual maintenance window,
 // when speed matters, the operator was editing forms. Several monitors at once
 // was not possible at all.
+//
+// `services` go along with `monitor_ids`: what runs on a server goes down with
+// it. Switched on, one that has a window already keeps it, also a window that
+// has not begun, and the answer names it in `kept`.
 if ($action === 'toggle_maintenance') {
     // Admin only. Maintenance silences every alert for the monitors it covers,
     // and without an end it lasts forever: a 'user' account - the kind created
     // for notification subscriptions - could switch off alerting for the fleet.
     bk_require_admin();
     $tm_input = json_decode((string)file_get_contents('php://input'), true);
-    $tm_ids = [];
-    foreach ((array)($tm_input['monitor_ids'] ?? []) as $tm_id) {
-        $tm_id = (int)$tm_id;
-        if ($tm_id > 0) {
-            $tm_ids[] = $tm_id;
-        }
-    }
-    $tm_ids = array_values(array_unique($tm_ids));
-    foreach ($tm_ids as $tm_check_id) {
-        bk_refuse_archived_write($pdo, $tm_check_id);
-    }
-    $tm_on = !empty($tm_input['maintenance']);
-    $tm_desc = trim((string)($tm_input['description'] ?? ''));
-    $tm_end = trim((string)($tm_input['maintenance_end'] ?? ''));
-    if (count($tm_ids) === 0) {
+    $tm_list = static fn (string $key): array => array_values(array_unique(array_filter(
+        array_map('intval', (array)($tm_input[$key] ?? [])), static fn (int $id): bool => $id > 0)));
+    $tm_ids = $tm_list('monitor_ids');
+    if ($tm_ids === []) {
         bk_api_error(400, 'Chybí monitor_ids.');
     }
+    // One that was deleted meanwhile must not stop the others.
+    $tm_ids = bk_known_monitor_ids($pdo, $tm_ids);
+    if ($tm_ids === []) {
+        bk_api_error(404, 'Monitor nenalezen.');
+    }
+    $tm_on = !empty($tm_input['maintenance']);
+    $tm_services = bk_known_monitor_ids($pdo, array_diff($tm_list('services'), $tm_ids));
+    foreach ([...$tm_ids, ...$tm_services] as $tm_check_id) {
+        bk_require_monitor_write($pdo, $tm_check_id);
+    }
+    $tm_desc = trim((string)($tm_input['description'] ?? ''));
+    $tm_end = trim((string)($tm_input['maintenance_end'] ?? ''));
     // The window starts now, so an end that is not later never applies.
     if ($tm_on && $tm_end !== '') {
         $tm_to = strtotime($tm_end);
@@ -2143,8 +2302,21 @@ if ($action === 'toggle_maintenance') {
         if ($tm_to <= time()) {
             bk_api_error(400, 'Konec údržby musí být později než začátek.');
         }
+        // The app sends a moment with its zone, the window is kept in the server's time.
+        $tm_end = date('Y-m-d H:i:s', $tm_to);
     }
+    $tm_kept = [];
     try {
+        $pdo->beginTransaction();
+        if ($tm_on && $tm_services !== []) {
+            // Asked here and not left to the page: a window may have come since it was loaded.
+            // Every row is locked, so none comes before the write either.
+            $stmt = $pdo->prepare('SELECT id, maintenance FROM monitors WHERE id IN ('
+                . implode(',', array_fill(0, count($tm_services), '?')) . ') ORDER BY id FOR UPDATE');
+            $stmt->execute($tm_services);
+            $tm_kept = array_map('intval', array_keys(array_filter($stmt->fetchAll(PDO::FETCH_KEY_PAIR))));
+        }
+        $tm_ids = [...$tm_ids, ...array_values(array_diff($tm_services, $tm_kept))];
         $place = implode(',', array_fill(0, count($tm_ids), '?'));
         if ($tm_on) {
             // The window is written with the flag, so cron can end it by itself
@@ -2177,8 +2349,12 @@ if ($action === 'toggle_maintenance') {
             $tm_on ? 'maintenance_on' : 'maintenance_off',
             implode(', ', array_map('strval', $tm_ids))
         );
-        echo json_encode(['success' => true, 'changed' => count($tm_ids), 'maintenance' => $tm_on], JSON_UNESCAPED_UNICODE);
+        $pdo->commit();
+        echo json_encode(['success' => true, 'changed' => count($tm_ids), 'maintenance' => $tm_on, 'kept' => $tm_kept], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         error_log('[api.php action=toggle_maintenance] ' . $e->getMessage());
         bk_api_error(500, 'Údržbu se nepodařilo přepnout.');
     }
@@ -2380,12 +2556,12 @@ if ($action === 'notification_log') {
         }
         $nl_ts = strtotime($nl_raw);
         if ($nl_ts === false) {
-            bk_api_error(400, "Parametr {$nl_bound} není platné datum.");
+            bk_api_error(400, bk_say('Parametr %s není platné datum.', $nl_bound));
         }
         // A bare date as the upper bound means the whole day. "to=2026-09-20"
         // asked for that day, not for the split second it began.
         if ($nl_bound === 'to' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $nl_raw)) {
-            $nl_ts += 86399;
+            $nl_ts = bk_day_end($nl_raw);
         }
         $nl_range[$nl_bound] = date('Y-m-d H:i:s', $nl_ts);
     }
@@ -2468,6 +2644,8 @@ if ($action === 'notification_log') {
                 $nl_groups[(int)$r['log_id']][] = ['id' => (int)$r['id'], 'name' => $r['name']];
             }
         }
+        // The number of a chat says nothing to anybody. Its owner's name does.
+        $nl_chats = $pdo->query('SELECT telegram_chat_id, username FROM users WHERE telegram_chat_id IS NOT NULL')->fetchAll(PDO::FETCH_KEY_PAIR);
         $rows = [];
         foreach ($nl_fetched as $r) {
             $nl_row_kind = (string)($r['kind'] ?? 'other');
@@ -2487,6 +2665,7 @@ if ($action === 'notification_log') {
                 'channel' => $r['channel'],
                 // The address is the point of the record: "did it reach ME?"
                 'recipient' => $r['recipient'],
+                'account' => $r['channel'] === 'telegram' ? ($nl_chats[(string)$r['recipient']] ?? null) : null,
                 // The subject is the only part of a message ever stored.
                 'subject' => $r['subject'],
                 'method' => $r['method'],
@@ -2538,8 +2717,10 @@ if ($action === 'notification_log') {
 // configOutput: what config.php prints while it loads (db.php holds it back
 // from every response), or null. selfCheck: the cron's last check of the
 // public API (bk_self_check_run()), or null before its first run.
+// missingFiles: the hidden files of the package that an upload left out.
 if ($action === 'site_health') {
     bk_require_admin();
+    require_once __DIR__ . '/installer.php';
     try {
         $sh_stmt = $pdo->prepare("SELECT key_value FROM settings WHERE key_name = 'self_check_state'");
         $sh_stmt->execute();
@@ -2558,7 +2739,8 @@ if ($action === 'site_health') {
                 'alertResult' => $sh_state['alertResult'] ?? null,
             ];
         }
-        echo json_encode(['configOutput' => bk_config_output(), 'selfCheck' => $sh_self], JSON_UNESCAPED_UNICODE);
+        echo json_encode(['configOutput' => bk_config_output(), 'selfCheck' => $sh_self,
+            'missingFiles' => bk_install_missing_files(__DIR__)], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
         error_log('[api.php action=site_health] ' . $e->getMessage());
         // 500, never "all is well" from a read that died.
@@ -2581,7 +2763,7 @@ if ($action === 'notification_health') {
     bk_require_admin();
     try {
         ['rows' => $nh_rows, 'truncated' => $nh_truncated] = bk_notification_health_rows($pdo);
-        $nh_users = $pdo->query("SELECT username, email, phone FROM users")->fetchAll();
+        $nh_users = $pdo->query("SELECT username, email, phone, telegram_chat_id FROM users")->fetchAll();
         $nh_out = [];
         foreach (bk_notification_problems($nh_rows) as $p) {
             $who = bk_mask_recipient($p['recipient'], $nh_users);
@@ -2635,7 +2817,7 @@ if ($action === 'test_notification') {
     } catch (Exception $e) {
         error_log('[api.php action=test_notification] user lookup failed: ' . $e->getMessage());
     }
-    $tn_result = bk_send_test_notification($tn_channel, $tn_email, bk_recipient_lang($tn_me));
+    $tn_result = bk_send_test_notification($pdo, $tn_channel, $tn_email, bk_recipient_lang($tn_me));
     bk_audit_log($pdo, 'test_notification', $tn_channel . ': ' . ($tn_result['ok'] ? 'ok' : 'failed'));
     echo json_encode($tn_result, JSON_UNESCAPED_UNICODE);
     exit;
@@ -2668,7 +2850,7 @@ if ($action === 'save_settings') {
         }
     }
     if ($bk_bad_switches !== []) {
-        bk_api_error(400, 'Přepínač musí být 0 nebo 1, prázdná hodnota se neukládá: ' . implode(', ', $bk_bad_switches), ['invalidKeys' => $bk_bad_switches]);
+        bk_api_error(400, bk_say('Přepínač musí být 0 nebo 1, prázdná hodnota se neukládá: %s', implode(', ', $bk_bad_switches)), ['invalidKeys' => $bk_bad_switches]);
     }
 
     // Whole minutes, at least one. A cleared field reached the cron as 0, and an
@@ -2700,7 +2882,7 @@ if ($action === 'save_settings') {
     foreach (bk_settings_whole_number_keys() as $bk_key => $bk_label) {
         $bk_val = trim((string)($input['settings'][$bk_key] ?? ''));
         if ($bk_val !== '' && !is_setting_env_defined($bk_key) && preg_match('/^\d{1,6}$/', $bk_val) !== 1) {
-            bk_api_error(400, "Pole „{$bk_label}“ musí být celé číslo.", ['invalidKeys' => [$bk_key]]);
+            bk_api_error(400, bk_say('Pole „%s“ musí být celé číslo.', bk_say($bk_label)), ['invalidKeys' => [$bk_key]]);
         }
     }
 
@@ -2724,6 +2906,18 @@ if ($action === 'save_settings') {
         if ($bk_val !== '' && !is_setting_env_defined($bk_key) && !$bk_valid($bk_val)) {
             bk_api_error(400, $bk_message, ['invalidKeys' => [$bk_key]]);
         }
+    }
+
+    // Before the password, or it would be typed for a save that is refused anyway.
+    $bk_secrets = [];
+    foreach ($secret_keys as $bk_key) {
+        if (!is_setting_env_defined($bk_key)) {
+            $bk_secrets[$bk_key] = (string)get_setting($bk_key, '');
+        }
+    }
+    $bk_dotted = bk_settings_dotted_secrets($input['settings'], $bk_secrets);
+    if ($bk_dotted !== []) {
+        bk_api_error(400, 'Tečky stojí místo uložené hodnoty, takže za ně nejde nic připsat. Smažte celé pole a napište hodnotu znovu, nebo stránku načtěte, pokud se hodnota mezitím změnila jinde.', ['invalidKeys' => $bk_dotted]);
     }
 
     // A sensitive key that really changes asks for the password before
@@ -2767,7 +2961,7 @@ if ($action === 'save_settings') {
         if ($changed_settings !== []) {
             bk_audit_log($pdo, 'settings_updated', implode(', ', $changed_settings));
         }
-        echo json_encode(['success' => true, 'message' => 'Nastavení systému bylo úspěšně uloženo.'], JSON_UNESCAPED_UNICODE);
+        echo json_encode(['success' => true, 'message' => bk_say('Nastavení systému bylo úspěšně uloženo.')], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
@@ -2820,9 +3014,8 @@ if ($action === 'events') {
         // The last N rows COVER ONLY A FEW DOZEN MINUTES (cron writes every
         // minute per monitor), so outages older than the window were simply
         // absent and the UI claimed "all pass" while history had outages.
-        // The fresh window therefore always gets the latest down/warning rows
-        // mixed in regardless of age - the same principle the public status
-        // page uses to fill its incident list (a filtered query, not a log tail).
+        // The failures before the window are therefore mixed in, regardless of
+        // age and of how long another outage is (bk_newest_failures).
         $where_monitor = $monitor_id > 0 ? 'AND l.monitor_id = ?' : '';
         $select_cols = "l.id, l.checked_at, l.status, l.error_message, l.checked_from, l.response_time, l.source,
                        m.id as monitor_id, m.name as monitor_name, m.target, m.type";
@@ -2839,22 +3032,24 @@ if ($action === 'events') {
         $recent_rows = $stmt->fetchAll();
 
         // A remote probe's failure (source 'probe') is not an outage, so it is
-        // not mixed in; it shows only where it falls in the fresh window.
-        $fail_limit = min(50, $limit);
-        $stmt_fails = $pdo->prepare("
-            SELECT $select_cols
-            FROM monitor_logs l
-            JOIN monitors m ON l.monitor_id = m.id
-            WHERE l.status IN ('down', 'warning') AND (l.source IS NULL OR l.source <> 'probe')
-              $where_monitor AND {$ev_scope}
-            ORDER BY l.id DESC
-            LIMIT $fail_limit
-        ");
-        $stmt_fails->execute($ev_params);
-
-        $rows_by_id = [];
-        foreach (array_merge($recent_rows, $stmt_fails->fetchAll()) as $mr) {
-            $rows_by_id[(int)$mr['id']] = $mr;
+        // not mixed in and shows only where it falls in the fresh window.
+        $ev_ids = $monitor_id > 0
+            ? array_intersect([$monitor_id], $ev_visible ?? [$monitor_id])
+            : array_diff($ev_visible ?? $pdo->query('SELECT id FROM monitors')->fetchAll(PDO::FETCH_COLUMN), bk_archived_monitor_ids($pdo));
+        $rows_by_id = array_column($recent_rows, null, 'id');
+        $fail_ids = array_values(array_diff(
+            bk_newest_failures($pdo, array_values($ev_ids), min(50, $limit), ($_GET['starts'] ?? '') === '1'),
+            array_keys($rows_by_id)
+        ));
+        if ($fail_ids !== []) {
+            $stmt_fails = $pdo->prepare("
+                SELECT $select_cols
+                FROM monitor_logs l
+                JOIN monitors m ON l.monitor_id = m.id
+                WHERE l.id IN (" . implode(',', array_fill(0, count($fail_ids), '?')) . ')
+            ');
+            $stmt_fails->execute($fail_ids);
+            $rows_by_id += array_column($stmt_fails->fetchAll(), null, 'id');
         }
         krsort($rows_by_id);
         $rows = array_values($rows_by_id);
@@ -2904,9 +3099,8 @@ if ($action === 'events') {
         // the failure, 2-25 ms per outage.
         //
         // A remote probe's row (source 'probe') neither ends an outage nor is
-        // one: its 'down' gets no end, and its 'up' is skipped. source is not
-        // in idx_logs_cover_latency (monitor_id, status, checked_at), so a
-        // MIN() would read every 'up' row after the failure to filter it;
+        // one: its 'down' gets no end, and its 'up' is skipped. A MIN()
+        // filtered by source would read every 'up' row after the failure.
         // ORDER BY checked_at LIMIT 1 on that index, forced so the planner
         // cannot take the walk above, stops at the first 'up' that is not a
         // probe's - usually the first one.
@@ -3115,7 +3309,9 @@ if ($action === 'monitor_insights') {
 
         // As the list of monitors shows it: down with its server, and without
         // the tips its advice says better. The health score below stays that
-        // of the stored state, as everywhere else.
+        // of the stored state, as everywhere else. Of an archived one nothing
+        // is said but its history: nobody knows how it is now.
+        $archived = $monitor['archived_at'] !== null;
         $server = null;
         try {
             require_once __DIR__ . '/monitor_server.php';
@@ -3126,9 +3322,9 @@ if ($action === 'monitor_insights') {
         $shown = bk_row_with_server($monitor, $server);
 
         $enabled_metrics = bk_get_enabled_metrics($monitor, $pdo);
-        $knowledge_tips = bk_get_knowledge_tips($monitor, $details, $check_stages, $status, $enabled_metrics, $pdo);
+        $knowledge_tips = $archived ? [] : bk_get_knowledge_tips($monitor, $details, $check_stages, $status, $enabled_metrics, $pdo);
         $knowledge_tips = bk_tips_beside_advice($knowledge_tips, $server['advice']['kind'] ?? null);
-        $monitor_insights = array_merge(
+        $monitor_insights = $archived ? [] : array_merge(
             bk_get_forecast_insights($pdo, $monitor),
             bk_get_anomaly_insights($pdo, $monitor),
             bk_get_network_insights($pdo, $monitor, $details)
@@ -3202,6 +3398,8 @@ if ($action === 'monitor_insights') {
                 'type' => $e['event_type'],
                 'description' => $e['description'],
                 'at' => $e['ts'],
+                // With the offset, for a reader in another time zone.
+                'atIso' => date('c', (int)strtotime($e['ts'])),
                 'relative' => bk_relative_time_label($e['ts']),
             ], $timeline),
         ]);
@@ -3262,6 +3460,16 @@ if ($action === 'findings') {
         ");
         $fd_stmt->execute(array_merge($fd_scope_params, $fd_monitor > 0 ? [$fd_monitor] : []));
         $fd_rows = $fd_stmt->fetchAll();
+        // Nobody is called to a monitor that is paused or in a maintenance
+        // window: the overview leaves it out (isQuiet in lib/attention.ts), and
+        // the bell counted its certificate and disk, which nobody measures
+        // meanwhile. The page of that one monitor still says what is known.
+        $fd_quiet = [];
+        foreach ($fd_monitor > 0 ? [] : $fd_rows as $fd_row) {
+            if ($fd_row['status'] === 'paused' || is_in_maintenance($fd_row)) {
+                $fd_quiet[(int)$fd_row['id']] = true;
+            }
+        }
 
         $fd_findings = [];
         $fd_muted = [];
@@ -3329,6 +3537,9 @@ if ($action === 'findings') {
 
         foreach ($fd_rows as $fd_row) {
             $fd_mid = (int)$fd_row['id'];
+            if (isset($fd_quiet[$fd_mid])) {
+                continue;
+            }
             $fd_details = bk_monitor_details($fd_row);
             $fd_reasons = [];
             $fd_server = $fd_servers[$fd_mid] ?? null;
@@ -3341,8 +3552,10 @@ if ($action === 'findings') {
                 // The list of monitors shows an old load as unmeasured, so it is no finding either.
                 $fd_load_now = time() - (int)strtotime((string)$fd_row['load_at']) <= bk_agent_figures_max_age();
                 foreach (['cpu' => 'cpu_usage', 'ram' => 'ram_usage', 'hdd' => 'hdd_usage'] as $fd_key => $fd_col) {
+                    // The minute of a router's own speed test loads its CPU, and no alert goes by it.
+                    $fd_judged = $fd_load_now && !($fd_key === 'cpu' && ($fd_details['speedtest_active'] ?? null) === true);
                     $fd_metrics[$fd_key] = [
-                        'value' => $fd_load_now && $fd_row[$fd_col] !== null ? (float)$fd_row[$fd_col] : null,
+                        'value' => $fd_judged && $fd_row[$fd_col] !== null ? (float)$fd_row[$fd_col] : null,
                         'limit' => $fd_limits[$fd_key] ?? BK_DEFAULT_THRESHOLDS[$fd_key],
                     ];
                 }
@@ -3352,7 +3565,7 @@ if ($action === 'findings') {
                     'has_reported' => bk_monitor_has_reported($fd_row, $fd_details),
                     'type' => strtolower((string)($fd_row['type'] ?? '')),
                     'target' => (string)($fd_row['target'] ?? ''),
-                    'ssl_days' => is_numeric($fd_details['ssl_days_remaining'] ?? null) ? (int)$fd_details['ssl_days_remaining'] : null,
+                    'ssl_days' => bk_cert_days($fd_details, time()),
                     'ssl_alert_days' => $fd_ssl_days_limit,
                     'cert' => $fd_details,
                     'agent_version' => is_string($fd_details['agent_version'] ?? null) ? $fd_details['agent_version'] : null,
@@ -3365,6 +3578,10 @@ if ($action === 'findings') {
                 $fd_reasons = array_merge($fd_reasons, $fd_domains[$fd_domain] ?? []);
                 unset($fd_domains[$fd_domain]);
                 foreach ($fd_reasons as $fd_r) {
+                    // The advice about the outage says the same and what to do.
+                    if ($fd_r['kind'] === 'unreachable' && ($fd_server['advice']['kind'] ?? null) === 'reach') {
+                        continue;
+                    }
                     $fd_f = $fd_base($fd_row, $fd_source_of[$fd_r['kind']] ?? 'status', $fd_r['kind'], $fd_r['severity']);
                     $fd_text = bk_attention_reason_text($fd_r);
                     $fd_f['title'] = $fd_text['title'];
@@ -3424,7 +3641,7 @@ if ($action === 'findings') {
 
         // Router recommendations: the Monday e-mail's engine, read-only like
         // action=router_recommendations (the digest owns the snapshot).
-        $fd_routers = array_values(array_filter($fd_rows, fn ($r) => strtolower((string)$r['type']) === 'openwrt'));
+        $fd_routers = array_values(array_filter($fd_rows, fn ($r) => strtolower((string)$r['type']) === 'openwrt' && !isset($fd_quiet[(int)$r['id']])));
         if ($fd_routers) {
             try {
                 $fd_batch = bk_router_rec_inputs_batch($pdo, array_map(fn ($r) => (int)$r['id'], $fd_routers), date('Y-m-d'));
@@ -3493,7 +3710,7 @@ if ($action === 'findings') {
             }
             foreach ($fd_insights as $fd_i) {
                 $fd_row = $fd_by_id[(int)($fd_i['monitorId'] ?? 0)] ?? null;
-                if ($fd_row === null) {
+                if ($fd_row === null || isset($fd_quiet[(int)$fd_row['id']])) {
                     continue;
                 }
                 $fd_f = $fd_base($fd_row, 'insight', (string)($fd_i['kind'] ?? 'trend') . '-' . substr(md5((string)($fd_i['text'] ?? '')), 0, 10), (string)($fd_i['severity'] ?? 'info'));
@@ -3536,7 +3753,7 @@ if ($action === 'findings') {
             'total' => count($fd_findings),
             'counts' => $fd_counts,
             'devicesWithFindings' => count($fd_devices),
-            'monitorsChecked' => count($fd_rows),
+            'monitorsChecked' => count($fd_rows) - count($fd_quiet),
             'sourceErrors' => $fd_errors,
             'generatedAt' => date('c'),
         ];
@@ -3557,7 +3774,7 @@ if ($action === 'findings') {
             'counts' => $fd_counts,
             'devices' => $fd_devices,
             // Devices looked at, so the page can say "Ostatní zařízení bez nálezů (9)".
-            'monitorsChecked' => count($fd_rows),
+            'monitorsChecked' => count($fd_rows) - count($fd_quiet),
             'muted' => $fd_muted,
             'canMute' => ($_SESSION['admin_role'] ?? '') === 'admin',
             'sourceErrors' => $fd_errors,
@@ -3635,9 +3852,12 @@ if ($action === 'health') {
 // 2c1b. Daily availability breakdown for the last N days (dashboard heatmap) -
 // real aggregates from monitor_logs, not a guess from the monitor's current state.
 if ($action === 'daily_uptime') {
+    // A visitor of the status page sees a year back at most. A month can be any.
+    if (isset($_GET['month'])) {
+        bk_require_login();
+    }
+    $period = bk_api_period();
     try {
-        $days = min(366, max(1, (int)($_GET['days'] ?? 30)));
-
         // Public view: the public set. App view: the monitors this viewer may see.
         [$du_scope, $du_scope_params] = bk_list_scope_sql($pdo, bk_request_monitor_ids($pdo), 'id');
         $stmt_mon = $pdo->prepare("SELECT id, name FROM monitors WHERE type NOT IN ('node', 'probe') AND {$du_scope} ORDER BY id ASC");
@@ -3645,8 +3865,7 @@ if ($action === 'daily_uptime') {
         $mon_rows = $stmt_mon->fetchAll();
 
         $du_ids = array_map(fn ($m) => (int)$m['id'], $mon_rows);
-        $du_today = date('Y-m-d');
-        $du_first = date('Y-m-d', strtotime('-' . $days . ' day', strtotime($du_today)));
+        $du_today = date('Y-m-d', $period['now']);
 
         // Finished days come from the uptime_daily rollup: its seconds (the
         // day in time), its check counts and its average response. The rollup
@@ -3661,25 +3880,16 @@ if ($action === 'daily_uptime') {
                 SELECT monitor_id, day, checks_total, checks_up, checks_down, checks_warning, avg_response_ms,
                        secs_up, secs_down, secs_warning, secs_silent, secs_maintenance, secs_unmeasured
                 FROM uptime_daily
-                WHERE day >= ? AND day < ? AND monitor_id IN ({$du_in})
+                WHERE day >= ? AND day <= ? AND day < ? AND monitor_id IN ({$du_in})
             ");
-            $stmt_ud->execute(array_merge([$du_first, $du_today], $du_ids));
+            $stmt_ud->execute(array_merge([$period['from'], $period['to'], $du_today], $du_ids));
             foreach ($stmt_ud->fetchAll() as $ud) {
                 $du_roll[(int)$ud['monitor_id']][(string)$ud['day']] = $ud;
             }
         }
 
         // The raw logs are read only for the days the count rollup has not
-        // reached: today, and whatever cron has not rolled up yet (it runs
-        // over the last five days on every run, so after an outage of cron
-        // the gap is read from the logs until it catches up). The rollup
-        // writes every monitor of a day in one statement, so the newest
-        // rolled-up day of any monitor marks where the rollup stands.
-        $du_rolled_through = $pdo->query("SELECT MAX(day) FROM uptime_daily WHERE day < CURDATE() AND checks_total > 0")->fetchColumn();
-        $du_logs_from = $du_first;
-        if (is_string($du_rolled_through) && $du_rolled_through >= $du_first) {
-            $du_logs_from = date('Y-m-d', strtotime('+1 day', strtotime($du_rolled_through)));
-        }
+        // reached. The response is the hosting's, as in the rollup.
         $stmt_days = $pdo->prepare("
             SELECT monitor_id, DATE(checked_at) AS day,
                    SUM(CASE WHEN status = 'up' THEN 1 ELSE 0 END) AS up_count,
@@ -3687,12 +3897,12 @@ if ($action === 'daily_uptime') {
                    SUM(CASE WHEN status = 'warning' THEN 1 ELSE 0 END) AS warning_count,
                    SUM(CASE WHEN status = 'maintenance' THEN 1 ELSE 0 END) AS maint_count,
                    COUNT(*) AS total_count,
-                   AVG(CASE WHEN response_time > 0 THEN response_time END) AS avg_rt
+                   AVG(CASE WHEN response_time > 0 AND (source IS NULL OR source <> 'probe') THEN response_time END) AS avg_rt
             FROM monitor_logs
-            WHERE checked_at >= ?
+            WHERE checked_at >= ? AND checked_at < ?
             GROUP BY monitor_id, DATE(checked_at)
         ");
-        $stmt_days->execute([$du_logs_from . ' 00:00:00']);
+        $stmt_days->execute([bk_uptime_counted_from($pdo, $period['from'], $du_today) . ' 00:00:00', date('Y-m-d H:i:s', $period['end'])]);
 
         $by_monitor = [];
         while ($row = $stmt_days->fetch()) {
@@ -3720,7 +3930,7 @@ if ($action === 'daily_uptime') {
         // ten minutes). A day rolled up before the time columns existed knows
         // only its check counts and is flagged approx by bk_uptime_daily_part.
         $du_time = [];
-        foreach (bk_uptime_segments_for($pdo, strtotime($du_today . ' 00:00:00'), time(), $du_ids) as $du_mid => $du_seg) {
+        foreach ($period['closed'] ? [] : bk_uptime_segments_for($pdo, strtotime($du_today . ' 00:00:00'), $period['now'], $du_ids) as $du_mid => $du_seg) {
             $du_time[$du_mid][$du_today] = bk_uptime_summary($du_seg['segments'], $du_seg['from'], $du_seg['to']);
         }
         foreach ($du_roll as $du_mid => $du_days) {
@@ -3740,9 +3950,9 @@ if ($action === 'daily_uptime') {
         foreach ($mon_rows as $m) {
             $mid = (int)$m['id'];
             $day_list = [];
-            for ($i = $days - 1; $i >= 0; $i--) {
-                $day_key = date('Y-m-d', strtotime("-$i day"));
-                $day_display = date('j.n.', strtotime($day_key));
+            for ($at = $period['start']; $at < $period['end']; $at = strtotime('+1 day', $at)) {
+                $day_key = date('Y-m-d', $at);
+                $day_display = date('j.n.', $at);
                 $d = $by_monitor[$mid][$day_key] ?? null;
                 // A finished day the rollup has not reached yet (cron behind,
                 // the first minutes after a deploy) falls back to its check
@@ -3812,18 +4022,16 @@ if ($action === 'daily_uptime') {
 if ($action === 'uptime_windows') {
     try {
         // Public view: the public set. App view: the monitors this viewer may see.
-        $uw_visible = bk_request_monitor_ids($pdo);
-        $uw_archived = bk_archived_monitor_ids($pdo);
-        $uw_ids = [];
-        foreach ($pdo->query("SELECT id FROM monitors WHERE type NOT IN ('node', 'probe')")->fetchAll(PDO::FETCH_COLUMN) as $uw_id) {
-            $uw_id = (int)$uw_id;
-            if (in_array($uw_id, $uw_archived, true)) {
-                continue;
-            }
-            if ($uw_visible !== null && !in_array($uw_id, $uw_visible, true)) {
-                continue;
-            }
-            $uw_ids[] = $uw_id;
+        // The page of one monitor asks for its own, and an archived one is counted
+        // up to the day it was put away.
+        $uw_one = (int)($_GET['monitor_id'] ?? 0);
+        if ($uw_one > 0) {
+            bk_require_monitor_view($pdo, $uw_one);
+            $uw_ids = [$uw_one];
+        } else {
+            $uw_visible = bk_request_monitor_ids($pdo);
+            $uw_ids = array_map('intval', $pdo->query("SELECT id FROM monitors WHERE type NOT IN ('node', 'probe') AND archived_at IS NULL")->fetchAll(PDO::FETCH_COLUMN));
+            $uw_ids = $uw_visible === null ? $uw_ids : array_values(array_intersect($uw_ids, $uw_visible));
         }
         // In time, not in rows: the row count let a silent agent's blackout
         // vanish (one 'down' row). d1 is the last 24 hours from the logs;
@@ -3909,7 +4117,7 @@ if ($action === 'badge') {
                 } else {
                     $bdg_state = $bdg_uptime < 95.0 ? 'down' : ($bdg_uptime < 99.0 ? 'warning' : 'up');
                     // 99.999 (five seconds in 30 days) printed "100.00 %".
-                    $bdg_value = number_format(bk_uptime_pct_round($bdg_uptime, 2), 2, '.', '') . ' %';
+                    $bdg_value = number_format(bk_uptime_pct_round($bdg_uptime, 2), 2, $bdg_lang === 'en' ? '.' : ',', '') . ' %';
                 }
             } else {
                 // The fleet badge's verdict: with the collector stopped, a stored
@@ -4006,7 +4214,8 @@ if ($action === 'incidents') {
         $inc_visible = bk_request_monitor_ids($pdo);
         [$inc_scope, $inc_scope_params] = bk_list_scope_sql($pdo, $inc_visible, 'm.id');
         [$inc_m_scope, $inc_m_params] = bk_monitor_scope_sql($inc_visible, 'monitor_id');
-        $inc_manual_where = $inc_visible === null ? '1=1' : "(monitor_id IS NULL OR {$inc_m_scope})";
+        $inc_manual_where = ($inc_visible === null ? '1=1' : "(monitor_id IS NULL OR {$inc_m_scope})")
+            . ($inc_public ? ' AND ' . bk_incident_public_sql('incidents') : '');
 
         // Outages of TARGET monitors that are down RIGHT NOW - takes the latest
         // 'down' row per currently unavailable monitor, not every historical down
@@ -4020,11 +4229,13 @@ if ($action === 'incidents') {
         // monitor. The subquery used to sit in the WHERE of a scan over every
         // log row of the down monitors, so it ran once per row - 60 s on 26k
         // demo rows; MAX(id) over (monitor_id, status) reads only the down rows.
+        // A silent server has one such row of its outage, and after 30 days
+        // none: the outage goes on without a reason, it does not leave the list.
         $stmt_logs = $pdo->prepare("
-            SELECT l.id, l.monitor_id, l.checked_at, l.error_message,
+            SELECT l.id, m.id AS monitor_id, l.checked_at, l.error_message,
                    m.name as monitor_name, m.target, m.type, m.last_status_change
             FROM monitors m
-            JOIN monitor_logs l ON l.id = (SELECT MAX(l2.id) FROM monitor_logs l2
+            LEFT JOIN monitor_logs l ON l.id = (SELECT MAX(l2.id) FROM monitor_logs l2
                                            WHERE l2.monitor_id = m.id AND l2.status = 'down'
                                              AND (l2.source IS NULL OR l2.source <> 'probe'))
             WHERE m.status = 'down' AND {$inc_scope}
@@ -4063,11 +4274,12 @@ if ($action === 'incidents') {
                 ? strtotime((string)$r['last_status_change'])
                 : false;
             if ($start_ts === false || $start_ts <= 0) {
-                $start_ts = strtotime($r['checked_at']);
+                $start_ts = strtotime($r['checked_at'] ?? 'now');
             }
             $open_inc = $open_by_monitor[(int)$r['monitor_id']] ?? null;
             $incidents[] = [
-                'id' => (int)$r['id'],
+                // Without a row the monitor stands for it. Below zero it meets no row's id.
+                'id' => (int)($r['id'] ?? -$r['monitor_id']),
                 'incidentId' => $open_inc ? (int)$open_inc['id'] : null,
                 'acknowledgedBy' => ($open_inc && !$inc_public) ? $open_inc['acknowledged_by'] : null,
                 'acknowledgedAt' => ($open_inc && !empty($open_inc['acknowledged_at']))
@@ -4114,6 +4326,10 @@ if ($action === 'incidents') {
             $stmt_inc->execute($inc_visible === null ? [] : $inc_m_params);
             $inc_rows = array_merge($inc_rows, $stmt_inc->fetchAll());
         }
+        // The page counts the closed ones, and it gets the latest 50 of them.
+        $stmt_total = $pdo->prepare("SELECT COUNT(*) FROM incidents WHERE ({$inc_manual_where}) AND status = 'resolved'");
+        $stmt_total->execute($inc_visible === null ? [] : $inc_m_params);
+        $inc_resolved_total = (int)$stmt_total->fetchColumn();
         usort($inc_rows, fn ($a, $b) => (int)$b['id'] <=> (int)$a['id']);
         foreach ($inc_rows as $r) {
             $start_ts = strtotime($r['created_at']);
@@ -4180,6 +4396,7 @@ if ($action === 'incidents') {
         echo json_encode([
             'incidents' => $incidents,
             'manualIncidents' => $manual_incidents,
+            'resolvedTotal' => $inc_resolved_total,
             'announcements' => $inc_announced,
         ] + ($inc_sentences === [] ? [] : ['sentences' => $inc_sentences]), JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
@@ -4327,6 +4544,7 @@ if ($action === 'create_incident') {
     if ($title === '' && !$ci_reopen) {
         bk_api_error(400, 'Název incidentu je povinný.');
     }
+    bk_require_fit($pdo, 'incidents', ['title' => ['Název incidentu', $title]]);
     if ($ci_monitor_id > 0) {
         $stmt_ci_mon = $pdo->prepare("SELECT name, status FROM monitors WHERE id = ?");
         $stmt_ci_mon->execute([$ci_monitor_id]);
@@ -4334,7 +4552,7 @@ if ($action === 'create_incident') {
         if (!$ci_monitor) {
             bk_api_error(404, 'Monitor nenalezen.');
         }
-        bk_refuse_archived_write($pdo, $ci_monitor_id);
+        bk_require_monitor_write($pdo, $ci_monitor_id);
         $stmt_ci_open = $pdo->prepare("SELECT id FROM incidents WHERE monitor_id = ? AND status != 'resolved' LIMIT 1");
         $stmt_ci_open->execute([$ci_monitor_id]);
         $ci_open = $stmt_ci_open->fetchColumn();
@@ -4347,7 +4565,7 @@ if ($action === 'create_incident') {
             if ($ci_monitor['status'] !== 'down') {
                 bk_api_error(409, 'Monitor už zase běží, není co otevírat.');
             }
-            $title = 'Výpadek: ' . $ci_monitor['name'];
+            $title = bk_incident_title((string)$ci_monitor['name']);
             $impact = 'major';
         }
     }
@@ -4543,6 +4761,8 @@ if ($action === 'save_preset' || $action === 'delete_preset') {
             if ($name === '') {
                 bk_api_error(400, 'Název presetu nesmí být prázdný.');
             }
+            $description = trim((string)($input['description'] ?? ''));
+            bk_require_fit($pdo, 'metric_presets', ['name' => ['Název', $name], 'description' => ['Popis', $description]]);
             $metrics = [];
             foreach ((array)($input['metrics'] ?? []) as $mk) {
                 $clean = preg_replace('/[^a-z0-9_]/', '', strtolower((string)$mk));
@@ -4559,9 +4779,10 @@ if ($action === 'save_preset' || $action === 'delete_preset') {
                 return max(0, min(100, (int)$v));
             };
             $id = (int)($input['id'] ?? 0);
+            bk_require_row($pdo, 'metric_presets', $id, 'Preset nenalezen, někdo ho mezitím smazal.');
             $params = [
                 $name,
-                trim((string)($input['description'] ?? '')) ?: null,
+                $description ?: null,
                 trim((string)($input['serviceType'] ?? '')) ?: null,
                 json_encode(array_values(array_unique($metrics)), JSON_UNESCAPED_UNICODE),
                 $thr($input['cpuThreshold'] ?? null),
@@ -4587,11 +4808,18 @@ if ($action === 'save_preset' || $action === 'delete_preset') {
         // Monitors merely lose the preset and return to their own settings -
         // deleting a preset must not take anyone's monitoring down.
         $pdo->prepare("UPDATE monitors SET preset_id = NULL WHERE preset_id = ?")->execute([$id]);
-        $pdo->prepare("DELETE FROM metric_presets WHERE id = ?")->execute([$id]);
-        bk_audit_log($pdo, 'preset_deleted', "Preset #{$id} smazán", 'preset', $id);
+        $stmt = $pdo->prepare("DELETE FROM metric_presets WHERE id = ?");
+        $stmt->execute([$id]);
+        if ($stmt->rowCount() > 0) {
+            bk_audit_log($pdo, 'preset_deleted', "Preset #{$id} smazán", 'preset', $id);
+        }
         echo json_encode(['success' => true], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
-        bk_api_error(500, 'Operaci s presetem se nepodařilo provést.');
+        // Its name is the only unique thing about a preset.
+        if ($e instanceof PDOException && (string)$e->getCode() === '23000') {
+            bk_api_error(400, 'Preset s tímto názvem už existuje, zvolte jiný.');
+        }
+        bk_api_fail('preset_failed', 500, $e, 'Operaci s presetem se nepodařilo provést.');
     }
     exit;
 }
@@ -4662,6 +4890,7 @@ if ($action === 'export_config') {
         $export = [
             'exportedAt' => date('c'),
             'schemaVersion' => defined('BK_SCHEMA_VERSION') ? BK_SCHEMA_VERSION : null,
+            'devices' => $pdo->query('SELECT id, name, icon FROM assets ORDER BY id')->fetchAll(),
             'monitors' => [],
             'presets' => [],
             'statusPages' => [],
@@ -4669,12 +4898,17 @@ if ($action === 'export_config') {
             'settings' => [],
         ];
 
+        // The ids, because a status page and a preset are assigned by them. The API
+        // tests name the columns left out, so a new one has to be put on either side.
         $stmt = $pdo->query("
-            SELECT name, type, target, port, category, timeout, notes,
-                   email_notifications, sms_notifications,
+            SELECT id, name, type, target, port, category, timeout, notes, asset_id, preset_id, is_public,
+                   archived_at, email_notifications, sms_notifications, telegram_chat_id,
+                   maintenance, maintenance_description, maintenance_start, maintenance_end,
                    monitored_processes, cpu_threshold, ram_threshold, hdd_threshold,
-                   latency_threshold_ms, latency_threshold_mins,
-                   body_keyword, cert_check, cpanel_stats_url, enabled_metrics,
+                   latency_threshold_ms, latency_threshold_mins, heartbeat_interval, heartbeat_grace,
+                   body_keyword, body_forbidden, cert_check, cpanel_stats_url, enabled_metrics,
+                   sq_username, ts3_filetransfer_port, rcon_port, log_lines_enabled,
+                   wan_plan_down_mbit, wan_plan_up_mbit, wan_plan_ok_pct, wan_probe_enabled,
                    remote_actions_enabled, allowed_actions, restart_service, restart_wan
             FROM monitors ORDER BY id
         ");
@@ -4689,7 +4923,7 @@ if ($action === 'export_config') {
         unset($exp_monitor);
 
         try {
-            $export['presets'] = $pdo->query("SELECT name, description, service_type, metrics, cpu_threshold, ram_threshold, hdd_threshold FROM metric_presets ORDER BY name")->fetchAll();
+            $export['presets'] = $pdo->query("SELECT id, name, description, service_type, metrics, cpu_threshold, ram_threshold, hdd_threshold FROM metric_presets ORDER BY name")->fetchAll();
         } catch (Throwable $e) {
             // Stara DB bez tabulky presetu - export ostatniho ma stale smysl.
             // null, not []: the file must not claim there were no presets.
@@ -4697,7 +4931,7 @@ if ($action === 'export_config') {
             $export['presets'] = null;
         }
         try {
-            $export['statusPages'] = $pdo->query("SELECT title, slug, description, is_public, monitor_ids FROM status_pages ORDER BY title")->fetchAll();
+            $export['statusPages'] = $pdo->query("SELECT title, slug, description, is_public, monitor_ids, display_options FROM status_pages ORDER BY title")->fetchAll();
         } catch (Throwable $e) {
             // Same as presets: a backup that silently lacks the status pages
             // would restore without them. null says "not exported".
@@ -4768,6 +5002,7 @@ if ($action === 'my_profile' || $action === 'update_profile' || $action === 'oau
                 'totpEnabled' => !empty($mp['totp_enabled']),
                 'totpRecoveryRemaining' => !empty($mp['totp_enabled']) ? bk_totp_recovery_remaining($pdo, $mp_uid) : null,
                 'oauthProvider' => $mp['oauth_provider'] ?: null,
+                'telegram' => bk_telegram_out($pdo, $mp_uid, time()),
             ], JSON_UNESCAPED_UNICODE);
         } catch (Throwable $e) {
             error_log('[my_profile] ' . $e->getMessage());
@@ -4818,6 +5053,8 @@ if ($action === 'my_profile' || $action === 'update_profile' || $action === 'oau
         // formular original nezna a nesmi ho prepsat prazdnem).
         $mp_wa_key = trim((string)($mp_input['whatsappApikey'] ?? ''));
         $mp_wa_key_sql = $mp_wa_key !== '' ? $mp_wa_key : $mp_me['whatsapp_apikey'];
+        bk_require_fit($pdo, 'users', ['email' => ['E-mail', $mp_email], 'phone' => ['Telefon (SMS)', $mp_phone],
+            'whatsapp_apikey' => ['WhatsApp API klíč (CallMeBot)', $mp_wa_key]]);
 
         $mp_new_pass = (string)($mp_input['newPassword'] ?? '');
         $mp_hash = $mp_me['password_hash'];
@@ -4849,6 +5086,52 @@ if ($action === 'my_profile' || $action === 'update_profile' || $action === 'oau
     exit;
 }
 
+/**
+ * The account's own chat in Telegram (telegram.php).
+ *
+ * telegram_link_start gives the address that opens the bot, and the open
+ * profile asks telegram_link_check until Start is pressed. telegram_switch
+ * turns the messages off and on, telegram_test sends one and telegram_unlink
+ * forgets the chat. Each answers with what the profile shows then, and with a
+ * `problem` when the bot itself is of no use.
+ */
+if ($action === 'telegram_link_start' || $action === 'telegram_link_check' || $action === 'telegram_unlink'
+    || $action === 'telegram_switch' || $action === 'telegram_test') {
+    bk_require_login();
+    $tl_uid = (int)$_SESSION['admin_id'];
+    $tl_input = json_decode((string)file_get_contents('php://input'), true);
+    try {
+        $tl_answer = ['url' => null, 'problem' => null];
+        if ($action === 'telegram_link_start') {
+            $tl_answer = bk_telegram_link_start($pdo, $tl_uid, time());
+        } elseif ($action === 'telegram_link_check') {
+            $tl_answer['problem'] = bk_telegram_collect($pdo, time());
+        } elseif ($action === 'telegram_unlink') {
+            bk_telegram_unlink($pdo, $tl_uid);
+        } elseif ($action === 'telegram_switch') {
+            $tl_on = is_array($tl_input) ? ($tl_input['enabled'] ?? null) : null;
+            if (!is_bool($tl_on)) {
+                bk_api_error(400, 'Chybějící data.');
+            }
+            $pdo->prepare('UPDATE users SET telegram_notifications = ? WHERE id = ?')->execute([(int)$tl_on, $tl_uid]);
+            bk_audit_log($pdo, 'profile_updated', $tl_on ? 'Telegram zapnutý' : 'Telegram vypnutý', 'user', $tl_uid);
+        } else {
+            $stmt_tl = $pdo->prepare('SELECT username, email_lang, telegram_chat_id FROM users WHERE id = ? AND telegram_chat_id IS NOT NULL');
+            $stmt_tl->execute([$tl_uid]);
+            $tl_me = $stmt_tl->fetch(PDO::FETCH_ASSOC);
+            if ($tl_me === false) {
+                bk_api_error(409, 'Účet nemá propojený Telegram.');
+            }
+            $tl_said = bk_telegram_tell_own((string)get_setting('telegram_bot_token', ''), $tl_me, 'telegram_test');
+            bk_log_notification($pdo, null, 'test', 'telegram', (string)$tl_me['telegram_chat_id'],
+                ok: $tl_said['delivery'] !== 'failed', error: $tl_said['reason'], kind: 'test', delivery: $tl_said['delivery']);
+        }
+        bk_api_json(['telegram' => bk_telegram_out($pdo, $tl_uid, time())] + $tl_answer);
+    } catch (PDOException $e) {
+        bk_api_fail('telegram_unavailable', 500, $e, 'Propojení s Telegramem se nepodařilo zpracovat.');
+    }
+}
+
 // Nastaveni hesla z pozvanky / resetu - pro React stranku /app/set-password.
 //
 // Zrcadli bk_render_set_password_page z admin.php: token se hashuje, plati
@@ -4873,7 +5156,9 @@ if ($action === 'set_password') {
         $stmt_sp->execute([$sp_hash]);
         $sp_user = $stmt_sp->fetch();
         if (!$sp_user) {
-            bk_api_error(400, 'Odkaz je neplatný nebo už vypršel. Požádejte o nový.');
+            // The page offers a new link by the code, the same for a link that
+            // has run out and for one that never was.
+            bk_api_error(400, 'Odkaz je neplatný nebo už vypršel. Požádejte o nový.', ['code' => 'link_refused']);
         }
         $stmt_up = $pdo->prepare("UPDATE users SET password_hash = ?, password_reset_token_hash = NULL, password_reset_expires = NULL WHERE id = ?");
         $stmt_up->execute([password_hash($sp_pass, PASSWORD_BCRYPT), (int)$sp_user['id']]);
@@ -5087,8 +5372,11 @@ if ($action === 'save_status_page' || $action === 'delete_status_page') {
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     try {
         if ($action === 'delete_status_page') {
-            $pdo->prepare("DELETE FROM status_pages WHERE id = ?")->execute([(int)($input['id'] ?? 0)]);
-            bk_audit_log($pdo, 'status_page_deleted', 'Stavová stránka smazána', 'status_page', (int)($input['id'] ?? 0));
+            $stmt = $pdo->prepare("DELETE FROM status_pages WHERE id = ?");
+            $stmt->execute([(int)($input['id'] ?? 0)]);
+            if ($stmt->rowCount() > 0) {
+                bk_audit_log($pdo, 'status_page_deleted', 'Stavová stránka smazána', 'status_page', (int)($input['id'] ?? 0));
+            }
             echo json_encode(['success' => true], JSON_UNESCAPED_UNICODE);
             exit;
         }
@@ -5097,15 +5385,21 @@ if ($action === 'save_status_page' || $action === 'delete_status_page') {
         if ($title === '') {
             bk_api_error(400, 'Název stránky nesmí být prázdný.');
         }
+        $id = (int)($input['id'] ?? 0);
+        bk_require_row($pdo, 'status_pages', $id, 'Stavová stránka nenalezena, někdo ji mezitím smazal.');
 
         // The slug goes into the URL, hence safe characters only. Derived from
         // the title when the user leaves it empty.
-        $slug = strtolower(trim((string)($input['slug'] ?? '')));
-        if ($slug === '') {
-            $slug = $title;
-        }
-        $slug = preg_replace('/[^a-z0-9]+/', '-', bk_slug_ascii($slug));
+        $own_slug = trim((string)($input['slug'] ?? ''));
+        $slug = preg_replace('/[^a-z0-9]+/', '-', bk_slug_ascii($own_slug !== '' ? $own_slug : $title));
         $slug = trim((string)$slug, '-');
+        // One made from a long title is as long as an address may be. The page
+        // was refused for it, and nothing said that it is the address.
+        if ($own_slug === '') {
+            $slug = rtrim(substr($slug, 0, 60), '-');
+        }
+        $description = trim((string)($input['description'] ?? ''));
+        bk_require_fit($pdo, 'status_pages', ['title' => ['Název', $title], 'slug' => ['Adresa (slug)', $slug], 'description' => ['Popis', $description]]);
         if ($slug === '') {
             $slug = 'stranka-' . time();
         }
@@ -5139,12 +5433,11 @@ if ($action === 'save_status_page' || $action === 'delete_status_page') {
         $params = [
             $title,
             $slug,
-            trim((string)($input['description'] ?? '')) ?: null,
+            $description ?: null,
             !empty($input['isPublic']) ? 1 : 0,
             json_encode(array_values(array_unique($ids))),
             $display,
         ];
-        $id = (int)($input['id'] ?? 0);
         if ($id > 0) {
             $stmt = $pdo->prepare("UPDATE status_pages SET title = ?, slug = ?, description = ?, is_public = ?, monitor_ids = ?, display_options = ? WHERE id = ?");
             $stmt->execute(array_merge($params, [$id]));
@@ -5171,19 +5464,27 @@ if ($action === 'save_status_page' || $action === 'delete_status_page') {
 if ($action === 'regions') {
     try {
         $days = max(1, min(30, (int)($_GET['days'] ?? 7)));
-        // Public view: where the checks run from and how often they succeed,
-        // nothing more. A user's app view counts only their monitors and never
-        // reads or writes the fleet-wide cache.
+        // Public view: where the checks run from, how often they succeed and
+        // when the last one came, nothing more. A user's app view counts only
+        // their monitors and never reads or writes the fleet-wide cache.
         $rg_public = bk_public_view();
         $rg_visible = bk_request_monitor_ids($pdo);
+        // The places of one monitor, for the page of its response: the chart
+        // there holds the checks from the hosting only.
+        $rg_monitor = (int)($_GET['monitor_id'] ?? 0);
+        if ($rg_monitor > 0) {
+            bk_require_monitor_view($pdo, $rg_monitor);
+        }
         // Two shared caches: the public set, the same for every visitor, and
         // the whole fleet for administrators. A user's own scope is not cached.
-        $rg_cacheable = $rg_public || $rg_visible === null;
-        [$rg_scope, $rg_scope_params] = bk_list_scope_sql($pdo, $rg_visible, 'monitor_id');
+        $rg_cacheable = $rg_monitor <= 0 && ($rg_public || $rg_visible === null);
+        [$rg_scope, $rg_scope_params] = $rg_monitor > 0 ? ['monitor_id = ?', [$rg_monitor]]
+            : bk_list_scope_sql($pdo, $rg_visible, 'monitor_id');
         $rg_project = function (array $payload) use ($rg_public): array {
             if ($rg_public) {
                 $payload['regions'] = array_map(
-                    fn($r) => ['location' => $r['location'] ?? null, 'country' => $r['country'] ?? bk_location_country($r['location'] ?? null), 'successRate' => $r['successRate'] ?? null],
+                    fn($r) => ['location' => $r['location'] ?? null, 'country' => $r['country'] ?? bk_location_country($r['location'] ?? null), 'successRate' => $r['successRate'] ?? null,
+                        'lastSeenIso' => bk_iso_time($r['lastSeen'] ?? null)],
                     $payload['regions'] ?? []
                 );
             }
@@ -5210,7 +5511,8 @@ if ($action === 'regions') {
                    COUNT(*) AS checks,
                    SUM(status = 'up') AS up_checks,
                    SUM(status = 'down') AS down_checks,
-                   AVG(NULLIF(response_time, 0)) AS avg_response,
+                   -- What a failed check of a remote place sends is the time it waited.
+                   AVG(CASE WHEN status <> 'down' THEN NULLIF(response_time, 0) END) AS avg_response,
                    MIN(checked_at) AS first_seen,
                    MAX(checked_at) AS last_seen,
                    COUNT(DISTINCT monitor_id) AS monitors
@@ -5254,7 +5556,8 @@ if ($action === 'regions') {
             ];
         }
 
-        $regions_payload = ['days' => $days, 'regions' => $regions, 'cachedAt' => date('c')];
+        // Which monitor it is about, for a server that did not know monitor_id gave all of them.
+        $regions_payload = ['days' => $days] + ($rg_monitor > 0 ? ['monitorId' => $rg_monitor] : []) + ['regions' => $regions, 'cachedAt' => date('c')];
         if ($rg_cacheable) {
             bk_kv_cache_put($pdo, $regions_cache_key, $regions_payload);
         }
@@ -5392,23 +5695,38 @@ if ($action === 'sla_report') {
     bk_require_login();
     // A user's report covers only their monitors, and so do the fleet totals.
     [$sla_scope, $sla_scope_params] = bk_list_scope_sql($pdo, bk_visible_monitor_ids($pdo), 'm.id');
+    // Whole calendar days, and the same ones for every number of the report.
+    $period = bk_api_period();
+    $sla_today = date('Y-m-d', $period['now']);
+    $sla_start = date('Y-m-d H:i:s', $period['start']);
+    $sla_end = date('Y-m-d H:i:s', $period['end']);
     try {
-        $days = min(366, max(1, (int)($_GET['days'] ?? 30)));
-
-        // Per-monitor uptime and outages
         $stmt = $pdo->prepare("
-            SELECT m.id, m.name, m.target, m.type, m.status as current_status, m.last_status_change,
-                   COUNT(l.id) as total_checks,
-                   SUM(CASE WHEN l.status = 'up' THEN 1 ELSE 0 END) as up_checks,
-                   SUM(CASE WHEN l.status = 'down' THEN 1 ELSE 0 END) as down_checks
+            SELECT m.id, m.name, m.target, m.type, m.status as current_status, m.last_status_change, m.created_at
             FROM monitors m
-            LEFT JOIN monitor_logs l ON l.monitor_id = m.id AND l.checked_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
             WHERE m.type NOT IN ('node', 'probe') AND {$sla_scope}
-            GROUP BY m.id, m.name, m.target, m.type, m.status, m.last_status_change
             ORDER BY m.id ASC
         ");
-        $stmt->execute(array_merge([$days], $sla_scope_params));
+        $stmt->execute($sla_scope_params);
         $monitors = $stmt->fetchAll();
+        $sla_ids = array_map(fn ($m) => (int)$m['id'], $monitors);
+
+        // The outages as the incidents tell them. The time to recovery is
+        // theirs, and so is the last outage where the checks know of none.
+        $sla_told = bk_incident_outages($pdo, $sla_ids, $period['start'], $period['end']);
+        $sla_recoveries = [];
+        $sla_mean = static fn (array $secs): ?int => $secs === [] ? null : (int)round(array_sum($secs) / count($secs));
+        // 'source' says whose times these are: 'checks' = from the first failed
+        // check to the first good one, 'incident' = as both were confirmed.
+        $sla_outage = static fn (string $source, int $from, ?int $to, bool $resolved, ?string $reason): array => [
+            'start' => date('d.m.Y H:i:s', $from),
+            'end' => $resolved && $to !== null ? date('d.m.Y H:i:s', $to) : null,
+            'durationSec' => $to !== null ? max(0, $to - $from) : null,
+            // Null, not a made-up "Port neodpovídá" (see incidents).
+            'reason' => $reason ?: null,
+            'resolved' => $resolved,
+            'source' => $source,
+        ];
 
         // The loop here used to fire 3 queries PER monitor (last outage, its
         // end, percentiles) - N+1 in its purest form. Now three batched
@@ -5425,27 +5743,27 @@ if ($action === 'sla_report') {
         // probe's row (source 'probe'), see the start below.
         //
         // The fleet-wide MAX(id) stays a read of idx_logs_cover_latency alone:
-        // source is in no index, so filtering it there would look up every
-        // kept 'down' row of every monitor on every report. Only a monitor
+        // until cron has added source to it (bk_logs_index_source), filtering
+        // by it would look up every kept 'down' row of every monitor. Only a monitor
         // whose latest 'down' is a probe's gets a second lookup, backwards on
         // that index from its newest 'down' to the first that is not a probe's.
         $sla_out_end = "(SELECT u.checked_at FROM monitor_logs u
                     WHERE u.monitor_id = l.monitor_id AND u.status IN ('up', 'maintenance') AND u.id > l.id
                       AND (u.source IS NULL OR u.source <> 'probe')
                     ORDER BY u.id ASC LIMIT 1) AS end_at";
-        $stmt_out_all = $pdo->query("
+        $sla_out_all = "
             SELECT l.monitor_id, l.id, l.checked_at, l.error_message, l.source, {$sla_out_end}
             FROM monitor_logs l
             JOIN (SELECT monitor_id, MAX(id) AS max_id FROM monitor_logs WHERE status = 'down' GROUP BY monitor_id) ld
               ON ld.max_id = l.id
-        ");
+        ";
         $stmt_out_own = $pdo->prepare("
             SELECT l.monitor_id, l.id, l.checked_at, l.error_message, l.source, {$sla_out_end}
             FROM monitor_logs l FORCE INDEX (idx_logs_cover_latency)
             WHERE l.monitor_id = ? AND l.status = 'down' AND (l.source IS NULL OR l.source <> 'probe')
             ORDER BY l.checked_at DESC LIMIT 1
         ");
-        foreach ($stmt_out_all->fetchAll() as $orow) {
+        foreach ($period['closed'] ? [] : $pdo->query($sla_out_all)->fetchAll() as $orow) {
             if (($orow['source'] ?? null) === 'probe') {
                 $stmt_out_own->execute([(int)$orow['monitor_id']]);
                 $orow = $stmt_out_own->fetch();
@@ -5479,9 +5797,8 @@ if ($action === 'sla_report') {
         // is the second of that last 'up' or 'maintenance' row, the subquery
         // on u its id within that second. An earlier second is one lookup per
         // status: over an IN list MySQL reads the whole range instead of
-        // diving to its end. source is not in idx_logs_cover_latency
-        // (monitor_id, status, checked_at), so a MAX() would read the whole
-        // range to filter it; ORDER BY checked_at DESC LIMIT 1 on that index,
+        // diving to its end. A MAX() filtered by source would read the whole
+        // range as well. ORDER BY checked_at DESC LIMIT 1 on that index,
         // forced, stops at the newest row that is not a probe's. The start
         // itself is read the same way, ascending: over a month-long outage a
         // MIN() would look up every one of its down rows. Without either in
@@ -5516,21 +5833,24 @@ if ($action === 'sla_report') {
             // Exact percentiles in one pass: ROW_NUMBER/COUNT per monitor and
             // only the rows at percentile positions leave the query. The position
             // formula matches the original PHP: idx = floor(p*(n-1)), rn = idx+1.
+            // Only checks from the hosting: with one check in six from a place
+            // far away, p95 was the distance of that place.
             $stmt_pct = $pdo->prepare("
                 SELECT monitor_id, rn, cnt, response_time FROM (
                     SELECT monitor_id, response_time,
                            ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY response_time) AS rn,
                            COUNT(*) OVER (PARTITION BY monitor_id) AS cnt
                     FROM monitor_logs
-                    WHERE response_time IS NOT NULL AND response_time > 0
-                          AND checked_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
+                    WHERE response_time > 0 AND checked_at >= ? AND (source IS NULL OR source <> 'probe')
                 ) t
                 WHERE rn = FLOOR(0.50 * (cnt - 1)) + 1
                    OR rn = FLOOR(0.95 * (cnt - 1)) + 1
                    OR rn = FLOOR(0.99 * (cnt - 1)) + 1
             ");
-            $stmt_pct->execute([$days]);
-            foreach ($stmt_pct->fetchAll() as $prow) {
+            if (!$period['closed']) {
+                $stmt_pct->execute([$sla_start]);
+            }
+            foreach ($period['closed'] ? [] : $stmt_pct->fetchAll() as $prow) {
                 $p_mid = (int)$prow['monitor_id'];
                 $p_rn = (int)$prow['rn'];
                 $p_cnt = (int)$prow['cnt'];
@@ -5552,78 +5872,57 @@ if ($action === 'sla_report') {
         // Availability in time, not in rows (bk_uptime_segments): a silent
         // agent's single 'down' row used to leave a three-day blackout at
         // ~99.99 %, and outageMinutes was the number of down ROWS.
-        // Calendar days, today included: today live, the finished days from
-        // the uptime_daily rollup - which also reaches past the 30 days the
-        // raw logs are kept.
-        $sla_time = bk_uptime_day_windows($pdo, array_map(fn ($m) => (int)$m['id'], $monitors), [$days]);
+        // Today live, the finished days from the uptime_daily rollup, which
+        // also reaches past the 30 days the raw logs are kept.
+        $sla_time = bk_uptime_day_ranges($pdo, $sla_ids, ['period' => [$period['from'], $period['to']]], $period['now']);
 
-        // Check counts past the 30 days the raw logs are kept (W1-B2): "Rok"
-        // counted the last month of rows under a one-year label. The finished
-        // days come from the rollup, today from the logs - the same split the
-        // percentages use. Up to 30 days the logs hold everything.
-        $sla_checks = null;
-        if ($days > 30) {
-            $sla_checks = [];
-            $stmt_ck = $pdo->prepare("
-                SELECT monitor_id, SUM(checks_total) AS total, SUM(checks_up) AS up, SUM(checks_down) AS down
-                FROM uptime_daily
-                WHERE day >= ? AND day < CURDATE()
-                GROUP BY monitor_id
-            ");
-            $stmt_ck->execute([date('Y-m-d', strtotime('-' . ($days - 1) . ' day', strtotime('today')))]);
-            foreach ($stmt_ck->fetchAll() as $ck) {
-                $sla_checks[(int)$ck['monitor_id']] = ['total' => (int)$ck['total'], 'up' => (int)$ck['up'], 'down' => (int)$ck['down']];
-            }
-            $stmt_ck_today = $pdo->query("
-                SELECT monitor_id, COUNT(*) AS total, SUM(status = 'up') AS up, SUM(status = 'down') AS down
-                FROM monitor_logs
-                WHERE checked_at >= CURDATE() AND status IN ('up', 'down', 'warning')
-                GROUP BY monitor_id
-            ");
-            foreach ($stmt_ck_today->fetchAll() as $ck) {
-                $ck_mid = (int)$ck['monitor_id'];
-                $sla_checks[$ck_mid] = [
-                    'total' => ($sla_checks[$ck_mid]['total'] ?? 0) + (int)$ck['total'],
-                    'up' => ($sla_checks[$ck_mid]['up'] ?? 0) + (int)$ck['up'],
-                    'down' => ($sla_checks[$ck_mid]['down'] ?? 0) + (int)$ck['down'],
-                ];
+        // The check counts by the same split. "Rok" counted the last month of
+        // rows under a one-year label (W1-B2). A row of maintenance measured
+        // nothing, so it is not a check here.
+        $sla_checks = [];
+        $sla_counted_from = bk_uptime_counted_from($pdo, $period['from'], $sla_today);
+        $stmt_ck = $pdo->prepare("
+            SELECT monitor_id, SUM(checks_total) AS total, SUM(checks_up) AS up, SUM(checks_down) AS down
+            FROM uptime_daily
+            WHERE day >= ? AND day <= ? AND day < ?
+            GROUP BY monitor_id
+            UNION ALL
+            SELECT monitor_id, COUNT(*), SUM(status = 'up'), SUM(status = 'down')
+            FROM monitor_logs
+            WHERE checked_at >= ? AND checked_at < ? AND status IN ('up', 'down', 'warning')
+            GROUP BY monitor_id
+        ");
+        $stmt_ck->execute([$period['from'], $period['to'], $sla_counted_from, $sla_counted_from . ' 00:00:00', $sla_end]);
+        foreach ($stmt_ck->fetchAll() as $ck) {
+            foreach (['total', 'up', 'down'] as $ck_kind) {
+                $sla_checks[(int)$ck['monitor_id']][$ck_kind] = ($sla_checks[(int)$ck['monitor_id']][$ck_kind] ?? 0) + (int)$ck[$ck_kind];
             }
         }
         // The first day with data across the report, against the window's
         // first day (windowStart): a year over seven weeks of history says so.
         $sla_since = null;
 
-        // Incidents opened in the window, per monitor (W2-7: the SLA table's
-        // "incidenty" column). A failed read is null - unknown - and the
-        // report still goes out; it is not a zero.
-        $sla_incidents = null;
-        try {
-            $stmt_inc = $pdo->prepare("
-                SELECT monitor_id, COUNT(*) AS n FROM incidents
-                WHERE monitor_id IS NOT NULL AND created_at >= ?
-                GROUP BY monitor_id
-            ");
-            $stmt_inc->execute([date('Y-m-d', strtotime('-' . ($days - 1) . ' day', strtotime('today')))]);
-            $sla_incidents = [];
-            foreach ($stmt_inc->fetchAll() as $inc) {
-                $sla_incidents[(int)$inc['monitor_id']] = (int)$inc['n'];
-            }
-        } catch (Throwable $t) {
-            error_log('[api.php action=sla_report] incident counts unavailable: ' . $t->getMessage());
-        }
+        // Incidents that reach into the period, per monitor (W2-7: the SLA
+        // table's "incidenty" column): one that began the day before lasted in
+        // it too. One closed without the time of it counts where it began.
+        $stmt_inc = $pdo->prepare("
+            SELECT monitor_id, COUNT(*) AS n FROM incidents
+            WHERE monitor_id IS NOT NULL AND created_at < ?
+              AND (status <> 'resolved' OR COALESCE(resolved_at, created_at) >= ?)
+            GROUP BY monitor_id
+        ");
+        $stmt_inc->execute([$sla_end, $sla_start]);
+        $sla_incidents = $stmt_inc->fetchAll(PDO::FETCH_KEY_PAIR);
 
         $report = [];
-        $sla_window_start = strtotime('-' . ($days - 1) . ' day', strtotime('today'));
         foreach ($monitors as $m) {
             $mid = (int)$m['id'];
-            if ($sla_checks !== null) {
-                $m['total_checks'] = $sla_checks[$mid]['total'] ?? 0;
-                $m['up_checks'] = $sla_checks[$mid]['up'] ?? 0;
-                $m['down_checks'] = $sla_checks[$mid]['down'] ?? 0;
+            $sla_sum = $sla_time[$mid]['period'] ?? null;
+            // One added after the month has no place in its report. Its days say
+            // so together with created_at: a restored monitor has older ones.
+            if (($sla_sum['days'] ?? 0) === 0 && $m['created_at'] !== null && strtotime((string)$m['created_at']) >= $period['end']) {
+                continue;
             }
-            $up = (int)$m['up_checks'];
-            $down = (int)$m['down_checks'];
-            $sla_sum = $sla_time[$mid][$days] ?? null;
             // A monitor without a single measured second in the window has no
             // SLA - null, not a perfect 100.0 in a report nobody measured.
             $uptimePct = $sla_sum['pct'] ?? null;
@@ -5636,36 +5935,40 @@ if ($action === 'sla_report') {
             // following 'up' or 'maintenance' row (action=events ends one at the
             // next 'up' only). A monitor that left 'down' for warning or unknown
             // without either since has no measured end: end and duration stay
-            // null (it used to end at its own start, 0 s, and that went into
-            // the MTTR).
+            // null (it used to end at its own start, 0 s).
             $last_outage = null;
-            $out_end_ts = null;
             $out_row = $sla_outage_by_mid[$mid] ?? null;
             if ($out_row) {
                 $out_at = (string)$out_row['checked_at'];
-                $out_id = (int)$out_row['id'];
-                $stmt_out_start->execute([$mid, $out_at, $out_id, $mid, $out_at, $mid, $out_at, $mid, $out_at, $mid, $out_id]);
-                $out_start = strtotime((string)($stmt_out_start->fetchColumn() ?: $out_at));
                 $resolved = $m['current_status'] !== 'down';
-                $out_end_ts = $resolved
-                    ? ($out_row['end_at'] ? strtotime($out_row['end_at']) : null)
-                    : time();
-                $last_outage = [
-                    'start' => date('d.m.Y H:i:s', $out_start),
-                    'end' => $resolved && $out_end_ts !== null ? date('d.m.Y H:i:s', $out_end_ts) : null,
-                    'durationSec' => $out_end_ts !== null ? max(0, $out_end_ts - $out_start) : null,
-                    // Null, not a made-up "Port neodpovídá" (see incidents).
-                    'reason' => $out_row['error_message'] ?: null,
-                    'resolved' => $resolved,
-                ];
+                $out_end = $resolved ? ($out_row['end_at'] ? strtotime($out_row['end_at']) : null) : $period['now'];
+                // One that was over before the period began is not an outage of it.
+                if (max(strtotime($out_at), $out_end ?? 0) >= $period['start']) {
+                    $out_id = (int)$out_row['id'];
+                    $stmt_out_start->execute([$mid, $out_at, $out_id, $mid, $out_at, $mid, $out_at, $mid, $out_at, $mid, $out_id]);
+                    $last_outage = $sla_outage('checks', strtotime((string)($stmt_out_start->fetchColumn() ?: $out_at)), $out_end, $resolved, $out_row['error_message']);
+                }
+            }
+            // The checks are deleted after 30 days, and of a silent agent
+            // there are none.
+            $told = $sla_told[$mid] ?? [];
+            if ($last_outage === null && $told !== []) {
+                $last = end($told);
+                $resolved = ($last['to'] ?? $last['closed']) !== null || $m['current_status'] !== 'down';
+                $last_outage = $sla_outage('incident', $last['from'], $resolved ? $last['to'] : $period['now'], $resolved, $last['reason']);
             }
 
             // Null, not 0: nobody measured it, so nobody can say it had no outage.
             $outageMinutes = ($sla_sum['pct'] ?? null) !== null ? (int)round($sla_sum['outage'] / 60) : null;
-            // The recovery time of an outage that ended in this window. One from
-            // 25 days ago was a 7-day report's MTTR.
-            $mttr = ($last_outage['resolved'] ?? false) && $out_end_ts !== null && $out_end_ts >= $sla_window_start
-                ? $last_outage['durationSec'] : null;
+            // The outages that ended in this period, also one that began before
+            // it. Closed by hand, one has no return written and no such time.
+            $recoveries = [];
+            foreach ($told as $outage) {
+                if ($outage['to'] !== null && $outage['to'] < $period['end']) {
+                    $recoveries[] = $outage['to'] - $outage['from'];
+                }
+            }
+            $sla_recoveries = [...$sla_recoveries, ...$recoveries];
 
             $p50 = $sla_pct_by_mid[$mid]['p50'] ?? null;
             $p95 = $sla_pct_by_mid[$mid]['p95'] ?? null;
@@ -5679,9 +5982,9 @@ if ($action === 'sla_report') {
                 'currentStatus' => $m['current_status'],
                 'lastStatusChange' => $m['last_status_change'] ? date('c', strtotime($m['last_status_change'])) : null,
                 'uptimePercent' => $uptimePct,
-                'totalChecks' => (int)$m['total_checks'],
-                'upChecks' => $up,
-                'downChecks' => $down,
+                'totalChecks' => $sla_checks[$mid]['total'] ?? 0,
+                'upChecks' => $sla_checks[$mid]['up'] ?? 0,
+                'downChecks' => $sla_checks[$mid]['down'] ?? 0,
                 'outageMinutes' => $outageMinutes,
                 // Of which the agent was silent - the outage nobody wrote a row for.
                 'silentMinutes' => $sla_sum !== null ? (int)round($sla_sum['silent'] / 60) : 0,
@@ -5691,10 +5994,12 @@ if ($action === 'sla_report') {
                 // The time the percentage is taken over; budgetMinutes below
                 // is the downtime the SLA goal allows in it.
                 'measuredMinutes' => $sla_sum !== null ? (int)round($sla_sum['measured'] / 60) : null,
-                'incidentCount' => $sla_incidents === null ? null : ($sla_incidents[$mid] ?? 0),
+                'incidentCount' => (int)($sla_incidents[$mid] ?? 0),
                 'since' => $mon_since,
+                // Days that know only their check counts (bk_uptime_daily_part).
+                'approxDays' => $sla_sum['approxDays'] ?? 0,
                 'lastOutage' => $last_outage,
-                'mttrSec' => $mttr,
+                'mttrSec' => $sla_mean($recoveries),
                 'p50Ms' => $p50,
                 'p95Ms' => $p95,
                 'p99Ms' => $p99,
@@ -5721,8 +6026,6 @@ if ($action === 'sla_report') {
             : null;
         $outage_values = array_filter(array_column($report, 'outageMinutes'), fn ($v) => $v !== null);
         $total_outage = $outage_values !== [] ? array_sum($outage_values) : null;
-        $mttr_values = array_filter(array_column($report, 'mttrSec'), fn($v) => $v !== null);
-        $overall_mttr = !empty($mttr_values) ? round(array_sum($mttr_values) / count($mttr_values)) : null;
 
         // The Prometheus token is a credential - it belongs in the response ONLY
         // for a logged-in administrator. sla_report is otherwise a public endpoint,
@@ -5732,17 +6035,31 @@ if ($action === 'sla_report') {
         $metrics_token = $is_admin_session ? trim((string)get_setting('metrics_token')) : '';
         $site_title = trim((string)get_setting('site_title', 'Blood Kings Monitoring'));
         $custom_logo_url = trim((string)get_setting('custom_logo_url', ''));
+        // The oldest month there is anything to say about.
+        $sla_first_day = null;
+        if ($sla_ids !== []) {
+            $stmt_first = $pdo->prepare('SELECT MIN(day) FROM uptime_daily WHERE monitor_id IN (' . implode(',', array_fill(0, count($sla_ids), '?')) . ')');
+            $stmt_first->execute($sla_ids);
+            $sla_first_day = $stmt_first->fetchColumn();
+        }
 
         echo json_encode([
             'slaGoal' => $sla_goal,
-            'days' => $days,
-            'windowStart' => date('Y-m-d', strtotime('-' . ($days - 1) . ' day', strtotime('today'))),
+            'days' => $period['days'],
+            'month' => $period['month'],
+            'windowStart' => $period['from'],
+            'windowEnd' => $period['to'],
+            'firstMonth' => substr(is_string($sla_first_day) ? $sla_first_day : $sla_today, 0, 7),
+            'currentMonth' => substr($sla_today, 0, 7),
             'since' => $sla_since,
-            // Latency percentiles read raw logs, which are kept for 30 days.
-            'percentileDays' => min($days, 30),
+            // Latency percentiles read raw logs, which are kept for 30 days. A
+            // month that is over has none, they would cover less of it every day.
+            'percentileDays' => $period['closed'] ? 0 : min($period['days'], 30),
             'overallUptime' => $overall_uptime,
             'totalOutageMinutes' => $total_outage,
-            'overallMttrSec' => $overall_mttr,
+            // Of all the outages, not the mean of the monitors' means: one long
+            // outage would weigh as much as twenty short ones of another monitor.
+            'overallMttrSec' => $sla_mean($sla_recoveries),
             'monitors' => $report,
             'metricsToken' => $metrics_token,
             'siteTitle' => $site_title,
@@ -5885,7 +6202,7 @@ if ($action === 'metric_series') {
         $real_id = $stmt_mon->fetchColumn();
 
         if (!$real_id) {
-            echo json_encode(['points' => [], 'unit' => '', 'label' => 'Metrika', 'error' => 'Monitor nenalezen'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['points' => [], 'unit' => '', 'label' => bk_say('Metrika'), 'error' => bk_say('Monitor nenalezen')], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
@@ -5924,10 +6241,13 @@ if ($action === 'metric_series') {
             // > 0, not just IS NOT NULL: failed checks and maintenance rows used
             // to be logged as 0, and those rows stay for the 30-day retention.
             // An outage drawn as a 0 ms dip is the fastest point on the chart.
+            // A remote place (source 'probe') has a distance of its own and its
+            // points made a saw of the line: action=regions&monitor_id= has them.
             $stmt = $pdo->prepare("
                 SELECT UNIX_TIMESTAMP(checked_at) as ts, response_time as val
                 FROM monitor_logs
                 WHERE monitor_id = ? AND {$window_sql} AND response_time > 0
+                  AND (source IS NULL OR source <> 'probe')
                 ORDER BY checked_at ASC
             ");
             $stmt->execute(array_merge([$real_id], $window_params));
@@ -6009,7 +6329,7 @@ if ($action === 'metric_series') {
                 }
             }
         } else {
-            echo json_encode(['points' => [], 'unit' => '', 'label' => 'Metrika', 'error' => 'Neznámá metrika'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['points' => [], 'unit' => '', 'label' => bk_say('Metrika'), 'error' => bk_say('Neznámá metrika')], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
@@ -6064,7 +6384,7 @@ if ($action === 'metric_heatmap') {
         $stmt_mon = bk_visible_monitor_stmt($pdo, $monitor_id, 'id');
         $real_id = $stmt_mon->fetchColumn();
         if (!$real_id) {
-            echo json_encode(['days' => [], 'unit' => '', 'label' => '', 'error' => 'Monitor nenalezen'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['days' => [], 'unit' => '', 'label' => '', 'error' => bk_say('Monitor nenalezen')], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
@@ -6076,6 +6396,7 @@ if ($action === 'metric_heatmap') {
                        AVG(response_time) AS cell_val, COUNT(*) AS samples
                 FROM monitor_logs
                 WHERE monitor_id = ? AND checked_at >= DATE_SUB(NOW(), INTERVAL ? DAY) AND response_time > 0
+                  AND (source IS NULL OR source <> 'probe')
                 GROUP BY d, h
             ");
             $stmt->execute([$real_id, $hm_days]);
@@ -6101,7 +6422,7 @@ if ($action === 'metric_heatmap') {
             ");
             $stmt->execute([$real_id, $hm_days]);
         } else {
-            echo json_encode(['days' => [], 'unit' => '', 'label' => '', 'error' => 'Neznámá metrika'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['days' => [], 'unit' => '', 'label' => '', 'error' => bk_say('Neznámá metrika')], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
@@ -6187,7 +6508,7 @@ if ($action === 'metric_correlations') {
     if (!isset($BK_METRIC_COLUMN_MAP[$metric])) {
         echo json_encode([
             'correlations' => [],
-            'error' => 'Korelace se počítají jen pro metriky hlášené agentem.',
+            'error' => bk_say('Korelace se počítají jen pro metriky hlášené agentem.'),
         ], JSON_UNESCAPED_UNICODE);
         exit;
     }
@@ -6198,7 +6519,7 @@ if ($action === 'metric_correlations') {
         $stmt_mon = bk_visible_monitor_stmt($pdo, $monitor_id, 'id, type');
         $mon_row = $stmt_mon->fetch();
         if (!$mon_row) {
-            echo json_encode(['correlations' => [], 'error' => 'Monitor nenalezen'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['correlations' => [], 'error' => bk_say('Monitor nenalezen')], JSON_UNESCAPED_UNICODE);
             exit;
         }
         $real_id = (int)$mon_row['id'];
@@ -6366,6 +6687,9 @@ if ($action === 'link_traffic') {
 if ($action === 'metric_detail') {
     $monitor_id = (int)($_GET['monitor_id'] ?? 0);
     $metric = (string)($_GET['metric'] ?? '');
+    // How far back the events go: as far as the chart, and never further than
+    // they are kept. A year's chart marked those of the last month only.
+    $md_days = max(1, min(bk_personal_data_limits()['event_days'], (int)($_GET['days'] ?? 30)));
     bk_require_monitor_view($pdo, $monitor_id);
     $map = bk_metric_column_map();
 
@@ -6464,7 +6788,7 @@ if ($action === 'metric_detail') {
         }
 
         $events = [];
-        foreach (bk_get_monitor_timeline($pdo, (int)$mon['id'], 30) as $ev) {
+        foreach (bk_get_monitor_timeline($pdo, (int)$mon['id'], $md_days) as $ev) {
             $ts = strtotime((string)$ev['ts']);
             if ($ts === false) continue;
             $events[] = [
@@ -6472,6 +6796,16 @@ if ($action === 'metric_detail') {
                 'type' => $ev['event_type'],
                 'label' => (string)($ev['description'] ?: $ev['event_type']),
             ];
+        }
+
+        // When a router's primary line was down, for the charts of its two
+        // links: what they draw then did not go over it. `to` null = it lasts.
+        $wan_down = [];
+        if ($mon_type === 'openwrt' && in_array($metric, ['net', 'net_lte'], true)) {
+            $md_now = time();
+            foreach (bk_wan_down_ranges($pdo, [(int)$mon['id']], $md_now - $md_days * 86400, $md_now)[(int)$mon['id']] as [$from, $to]) {
+                $wan_down[] = ['from' => $from * 1000, 'to' => $to === null ? null : $to * 1000];
+            }
         }
 
         echo json_encode([
@@ -6508,10 +6842,11 @@ if ($action === 'metric_detail') {
             ],
             'related' => $related,
             'events' => $events,
+            'wanDown' => $wan_down,
         ], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
         error_log('[metric_detail] ' . $e->getMessage());
-        bk_api_error(500, 'Nepodařilo se načíst kontext metriky.');
+        bk_api_error(500, 'Údaje o metrice a její události se nepodařilo načíst.');
     }
     exit;
 }
@@ -6636,7 +6971,7 @@ if ($action === 'metric_series_batch') {
         $mon_type = strtolower((string)($mon_row['type'] ?? ''));
 
         if (!$real_id) {
-            echo json_encode(['series' => [], 'error' => 'Monitor nenalezen'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['series' => [], 'error' => bk_say('Monitor nenalezen')], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
@@ -6648,11 +6983,12 @@ if ($action === 'metric_series_batch') {
         $readings = [];
         $days_to_full = bk_days_to_full($pdo, (int)$real_id);
 
-        // Latency - from monitor_logs (one row per check)
+        // Latency - from monitor_logs (one row per check of the hosting, see metric_series)
         $stmt_lat = $pdo->prepare("
             SELECT UNIX_TIMESTAMP(checked_at) as ts, response_time as val
             FROM monitor_logs
             WHERE monitor_id = ? AND checked_at >= DATE_SUB(NOW(), INTERVAL ? MINUTE) AND response_time > 0
+              AND (source IS NULL OR source <> 'probe')
             ORDER BY checked_at ASC
         ");
         $stmt_lat->execute([$real_id, $minutes]);
@@ -6671,7 +7007,7 @@ if ($action === 'metric_series_batch') {
         // whose previous window lies past the 30-day raw retention).
         $prev_window = 'checked_at >= DATE_SUB(NOW(), INTERVAL ? MINUTE) AND checked_at < DATE_SUB(NOW(), INTERVAL ? MINUTE)';
         $prev_params = [$real_id, $minutes * 2, $minutes];
-        $stmt_lat_prev = $pdo->prepare("SELECT COUNT(response_time) AS n, AVG(response_time) AS a FROM monitor_logs WHERE monitor_id = ? AND {$prev_window} AND response_time > 0");
+        $stmt_lat_prev = $pdo->prepare("SELECT COUNT(response_time) AS n, AVG(response_time) AS a FROM monitor_logs WHERE monitor_id = ? AND {$prev_window} AND response_time > 0 AND (source IS NULL OR source <> 'probe')");
         $stmt_lat_prev->execute($prev_params);
         $lat_prev = $stmt_lat_prev->fetch() ?: ['n' => 0, 'a' => null];
         $series['response_time']['previousAvg'] = bk_aggregate_mean($lat_prev['n'], $lat_prev['a']);
@@ -6828,10 +7164,10 @@ if ($action === 'get_subscriptions') {
         $stmt_mon = $pdo->prepare("SELECT id, name, type, email_notifications, sms_notifications FROM monitors WHERE {$gs_scope} ORDER BY id ASC");
         $stmt_mon->execute($gs_scope_params);
         $monitors = $stmt_mon->fetchAll();
-        $stmt_me = $pdo->prepare("SELECT sms_notifications, whatsapp_notifications FROM users WHERE id = ?");
+        $stmt_me = $pdo->prepare("SELECT sms_notifications, whatsapp_notifications, telegram_chat_id FROM users WHERE id = ?");
         $stmt_me->execute([$user_id]);
         $gs_me = $stmt_me->fetch() ?: [];
-        $stmt_sub = $pdo->prepare("SELECT monitor_id, email_notifications, sms_notifications, whatsapp_notifications FROM user_subscriptions WHERE user_id = ?");
+        $stmt_sub = $pdo->prepare("SELECT monitor_id, email_notifications, sms_notifications, whatsapp_notifications, telegram_notifications FROM user_subscriptions WHERE user_id = ?");
         $stmt_sub->execute([$user_id]);
         $subs = [];
         foreach ($stmt_sub->fetchAll() as $s) {
@@ -6840,7 +7176,9 @@ if ($action === 'get_subscriptions') {
 
         // What the alert really uses, not 0 for a monitor without a row: an
         // administrator gets that monitor's alerts by its own switches.
+        // telegram only for an account with a chat.
         $gs_admin = bk_viewer()['is_admin'];
+        $gs_hidden = ($gs_me['telegram_chat_id'] ?? null) === null ? ['telegram' => 0] : [];
         $result = [];
         foreach ($monitors as $m) {
             $mid = (int)$m['id'];
@@ -6848,7 +7186,7 @@ if ($action === 'get_subscriptions') {
                 'id' => $mid,
                 'name' => $m['name'],
                 'type' => $m['type'],
-            ] + bk_subscription_effective($gs_admin, $subs[$mid] ?? null, $m, $gs_me);
+            ] + array_diff_key(bk_subscription_effective($gs_admin, $subs[$mid] ?? null, $m, $gs_me), $gs_hidden);
         }
         echo json_encode(['subscriptions' => $result], JSON_UNESCAPED_UNICODE);
     } catch (Throwable $e) {
@@ -6868,7 +7206,7 @@ if ($action === 'save_subscriptions') {
     }
     try {
         $pdo->beginTransaction();
-        $stmt_old = $pdo->prepare("SELECT monitor_id, email_notifications, sms_notifications, whatsapp_notifications FROM user_subscriptions WHERE user_id = ?");
+        $stmt_old = $pdo->prepare("SELECT monitor_id, email_notifications, sms_notifications, whatsapp_notifications, telegram_notifications FROM user_subscriptions WHERE user_id = ?");
         $stmt_old->execute([$user_id]);
         $ss_old = [];
         foreach ($stmt_old->fetchAll() as $o) {
@@ -6879,7 +7217,7 @@ if ($action === 'save_subscriptions') {
         $stmt_del = $pdo->prepare("DELETE FROM user_subscriptions WHERE user_id = ?
             AND monitor_id NOT IN (SELECT id FROM monitors WHERE archived_at IS NOT NULL)");
         $stmt_del->execute([$user_id]);
-        $stmt_ins = $pdo->prepare("INSERT INTO user_subscriptions (user_id, monitor_id, email_notifications, sms_notifications, whatsapp_notifications) VALUES (?, ?, ?, ?, ?)");
+        $stmt_ins = $pdo->prepare("INSERT INTO user_subscriptions (user_id, monitor_id, email_notifications, sms_notifications, whatsapp_notifications, telegram_notifications) VALUES (?, ?, ?, ?, ?, ?)");
         $stmt_me = $pdo->prepare("SELECT sms_notifications, whatsapp_notifications FROM users WHERE id = ?");
         $stmt_me->execute([$user_id]);
         $ss_me = $stmt_me->fetch() ?: [];
@@ -6909,10 +7247,15 @@ if ($action === 'save_subscriptions') {
                 foreach ($ss_shown as $ch => $v) {
                     $ss_shown[$ch] = (int)($s['shown'][$ch] ?? $v);
                 }
+                // Only the form of an account with a chat in Telegram has this box.
+                if (isset($s['telegram'], $s['shown']['telegram'])) {
+                    $ss_chosen['telegram'] = (int)$s['telegram'];
+                    $ss_shown['telegram'] = (int)$s['shown']['telegram'];
+                }
             }
             $ss_row = bk_subscription_row_to_store($ss_admin, $ss_old[$mid] ?? null, $ss_chosen, $ss_shown, $ss_mon, $ss_me);
             if ($ss_row === null) continue;
-            $stmt_ins->execute([$user_id, $mid, $ss_row['email_notifications'], $ss_row['sms_notifications'], $ss_row['whatsapp_notifications']]);
+            $stmt_ins->execute([$user_id, $mid, $ss_row['email_notifications'], $ss_row['sms_notifications'], $ss_row['whatsapp_notifications'], $ss_row['telegram_notifications']]);
         }
         $pdo->commit();
         echo json_encode(['success' => true], JSON_UNESCAPED_UNICODE);
@@ -7008,6 +7351,7 @@ if ($action === 'save_user' || $action === 'delete_user') {
     if ($su_username === '' || $su_email === '') {
         bk_api_error(400, 'Uživatelské jméno a e-mail jsou povinné.');
     }
+    bk_require_fit($pdo, 'users', ['username' => ['Uživatelské jméno', $su_username], 'email' => ['E-mail', $su_email], 'phone' => ['Telefon', $su_phone]]);
     if ($su_password !== '' && strlen($su_password) < 8) {
         bk_api_error(400, 'Heslo musí mít alespoň 8 znaků.');
     }
@@ -7075,18 +7419,11 @@ if ($action === 'save_user' || $action === 'delete_user') {
         $su_assign($su_new_id);
         $pdo->commit();
         $su_token = bk_issue_password_reset_token($pdo, $su_new_id);
-        $su_link = bk_link_origin() . '/app/set-password?token=' . $su_token;
-        $su_site = get_setting('site_title', 'Blood Kings');
-        $su_body = '<h1>Vítejte v ' . htmlspecialchars($su_site) . '</h1>'
-            . '<p>Byl pro vás vytvořen účet <strong>' . htmlspecialchars($su_username) . '</strong>. Nastavte si prosím heslo kliknutím na odkaz níže (platnost 48 hodin):</p>'
-            . '<p><a href="' . htmlspecialchars($su_link) . '">' . htmlspecialchars($su_link) . '</a></p>';
         bk_audit_log($pdo, 'user_created', $su_username . ' (' . $su_role . ', pozvánka e-mailem)', 'user', $su_new_id);
-        $su_sent = send_email($su_email, 'Nastavení hesla - ' . $su_site, $su_body, [], [
-            'kind' => 'invitation',
-        ]);
+        $su_sent = bk_send_password_mail(['username' => $su_username, 'email' => $su_email], 'invite', $su_token);
         // invited=false when the mail fails: the UI then truthfully says "account
         // created, but the invitation did not go out" instead of a lying "invitation sent".
-        echo json_encode(['success' => true, 'id' => $su_new_id, 'invited' => (bool)$su_sent], JSON_UNESCAPED_UNICODE);
+        echo json_encode(['success' => true, 'id' => $su_new_id, 'invited' => $su_sent], JSON_UNESCAPED_UNICODE);
     } catch (PDOException $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
@@ -7272,7 +7609,8 @@ if ($action === 'public_status') {
         $stmt_latency = $pdo->prepare("
             SELECT AVG(response_time) as avg_latency
             FROM monitor_logs
-            WHERE checked_at >= DATE_SUB(NOW(), INTERVAL 1 HOUR) AND response_time > 0 AND {$ps_log_scope}
+            WHERE checked_at >= DATE_SUB(NOW(), INTERVAL 1 HOUR) AND response_time > 0
+              AND (source IS NULL OR source <> 'probe') AND {$ps_log_scope}
         ");
         $stmt_latency->execute($ps_log_params);
         $lat_row = $stmt_latency->fetch() ?: null;
@@ -7510,7 +7848,7 @@ if ($action === 'router_recommendation_mute') {
     $rm_on = !empty($rm_input['muted']);
     $rm_reason = mb_substr(trim((string)($rm_input['reason'] ?? '')), 0, 255);
     bk_require_monitor_view($pdo, $rm_monitor_id);
-    bk_refuse_archived_write($pdo, $rm_monitor_id);
+    bk_require_monitor_write($pdo, $rm_monitor_id);
 
     // The key is stored and later matched against what the engine produces, so
     // it is validated the same way twice: shape, and a rule id that exists.
@@ -7854,7 +8192,7 @@ if ($action === 'wan_settings_save') {
     }
     $ws_monitor_id = (int)($ws_input['monitor_id'] ?? 0);
     bk_require_monitor_view($pdo, $ws_monitor_id);
-    bk_refuse_archived_write($pdo, $ws_monitor_id);
+    bk_require_monitor_write($pdo, $ws_monitor_id);
 
     $ws_bad = [];
     $ws_range = function ($value, int $min, int $max, string $name) use (&$ws_bad): ?int {
@@ -7871,7 +8209,7 @@ if ($action === 'wan_settings_save') {
     $ws_up = $ws_range($ws_input['plan_up_mbit'] ?? null, 1, 100000, 'plan_up_mbit');
     $ws_pct = $ws_range($ws_input['plan_ok_pct'] ?? null, 30, 100, 'plan_ok_pct');
     if ($ws_bad !== []) {
-        bk_api_error(400, 'Neplatná hodnota: ' . implode(', ', $ws_bad));
+        bk_api_error(400, bk_say('Neplatná hodnota: %s', implode(', ', $ws_bad)));
     }
 
     try {
@@ -7946,7 +8284,7 @@ if ($action === 'hosting_link' || $action === 'hosting_link_save'
         if ($action === 'hosting_link_save') {
             $hl_wrong = bk_hosting_link_save($pdo, $hl_asset_id, $hl_field('panel'), $hl_field('key'), $hl_field('hash'));
             if ($hl_wrong !== []) {
-                bk_api_error(400, 'Neplatná hodnota: ' . implode(', ', $hl_wrong), ['invalidKeys' => $hl_wrong]);
+                bk_api_error(400, bk_say('Neplatná hodnota: %s', implode(', ', $hl_wrong)), ['invalidKeys' => $hl_wrong]);
             }
             bk_audit_log($pdo, 'hosting_link_saved', $hl_name . ': ' . bk_panel_origin($hl_field('panel')), 'asset', $hl_asset_id);
         }
@@ -8117,7 +8455,7 @@ if ($action === 'service_restart' || $action === 'service_restart_now' || $actio
             bk_api_error(404, 'Monitor nenalezen.');
         }
         if ($action !== 'service_restart') {
-            bk_refuse_archived_write($pdo, $sr_id);
+            bk_require_monitor_write($pdo, $sr_id);
         }
 
         $sr_agent = bk_restart_agent(bk_restart_device($pdo, $sr_id)['monitors']);
@@ -8343,7 +8681,7 @@ if ($action === 'forgot_password') {
     $fp_email = trim((string)($input['email'] ?? ''));
 
     try {
-        bk_password_reset_request($pdo, $fp_email, get_setting('site_title', 'Blood Kings'));
+        bk_password_reset_request($pdo, $fp_email);
     } catch (Throwable $e) {
         // Even a send failure must not reveal whether the account exists. Into
         // the log yes, into the response no.
@@ -8352,7 +8690,7 @@ if ($action === 'forgot_password') {
 
     echo json_encode([
         'success' => true,
-        'message' => 'Pokud e-mail v systému existuje, byl na něj odeslán odkaz pro nastavení nového hesla.',
+        'message' => bk_say('Pokud e-mail v systému existuje, byl na něj odeslán odkaz pro nastavení nového hesla.'),
     ], JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -8386,6 +8724,7 @@ if ($action === 'setup') {
         if (!filter_var($su_email, FILTER_VALIDATE_EMAIL)) {
             bk_api_error(400, 'E-mail nemá platný tvar.');
         }
+        bk_require_fit($pdo, 'users', ['username' => ['Uživatelské jméno', $su_username], 'email' => ['E-mail', $su_email]]);
 
         $su_hash = password_hash($su_password, PASSWORD_BCRYPT, ['cost' => 12]);
         $stmt = $pdo->prepare("INSERT INTO users (username, email, role, password_hash) VALUES (?, ?, 'admin', ?)");
@@ -8444,7 +8783,7 @@ if ($action === 'save_annotation') {
     $ann_note = trim((string)($input['note'] ?? ''));
     $ann_ts_raw = trim((string)($input['timestamp'] ?? ''));
     $ann_ts = $ann_ts_raw !== '' ? strtotime($ann_ts_raw) : false;
-    bk_refuse_archived_write($pdo, $ann_monitor_id);
+    bk_require_monitor_write($pdo, $ann_monitor_id);
 
     if ($ann_monitor_id <= 0 || $ann_metric === '' || $ann_note === '' || $ann_ts === false) {
         bk_api_error(400, 'Chybí monitor, metrika, čas nebo text poznámky.');
@@ -8594,4 +8933,4 @@ if ($action === 'portal_status' || $action === '') {
  * that `save_annotation` (chart notes) and `setup` (the first-run wizard) were
  * missing from api.php. The caller got 200, the note was dropped, nobody learned anything.
  */
-bk_api_error(400, sprintf('Neznámá akce „%s".', $action));
+bk_api_error(400, bk_say('Neznámá akce „%s".', $action));

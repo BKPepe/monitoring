@@ -130,20 +130,19 @@ function Address() {
 }
 
 /** @param alerts What the shell's bell counts, null = not known. */
-function renderPage(entry = '/', alerts: number | null = 0) {
-  return render(
-    <LanguageProvider>
-      <MemoryRouter initialEntries={[entry]}>
-        <Routes>
-          <Route element={<Outlet context={alerts} />}>
-            <Route path="*" element={<DashboardPage />} />
-          </Route>
-        </Routes>
-        <Address />
-      </MemoryRouter>
-    </LanguageProvider>
-  );
-}
+const pageAt = (entry: string, alerts: number | null) => (
+  <LanguageProvider>
+    <MemoryRouter initialEntries={[entry]}>
+      <Routes>
+        <Route element={<Outlet context={alerts} />}>
+          <Route path="*" element={<DashboardPage />} />
+        </Route>
+      </Routes>
+      <Address />
+    </MemoryRouter>
+  </LanguageProvider>
+);
+const renderPage = (entry = '/', alerts: number | null = 0) => render(pageAt(entry, alerts));
 
 const tile = (label: string) =>
   screen.getByText(label, { selector: 'span' }).closest('[data-slot="stat-block"]') as HTMLElement;
@@ -293,6 +292,10 @@ describe('Souhrn: běžný den', () => {
       expect(await says({ advice: 'runs' })).toMatch(/^Broker · Nedostupná, i když web01 běží/);
       // The one the agent reports into has no server to name, and some may not see its name.
       expect(await says({ advice: 'runs', server: null })).toMatch(/^Broker · Nedostupná, i když její server běží/);
+      expect(await says({ advice: 'closed' })).toMatch(/^Broker · Neodpovídá zvenku, i když na web01 běží/);
+      expect(await says({ advice: 'closed', server: null })).toMatch(
+        /^Broker · Neodpovídá zvenku, i když na svém serveru běží/
+      );
       // By something else that answers nobody knows it, and that is not about its agent either.
       for (const advice of ['unheard', 'likely', 'agent']) {
         expect(await says({ advice })).toMatch(/^Broker · Služba je nedostupná/);
@@ -343,6 +346,97 @@ describe('Souhrn: běžný den', () => {
     renderPage('/', alerts);
     await waitFor(() => expect(services()).toHaveLength(1));
     expect(within(tile('Služby online')).getByText(sentence)).toBeTruthy();
+  });
+});
+
+describe('Souhrn: co našel jen server', () => {
+  const WEB = MONITORS[0];
+  const DB = { ...MONITORS[2], hdd: 40 };
+  const finding = (monitorId: number, source: string, severity: string, title: string) => ({
+    key: `${source}:${monitorId}:${title}`,
+    source,
+    kind: 'k',
+    severity,
+    monitorId,
+    monitorName: monitorId === 3 ? 'VPS db01' : 'Hlavní web',
+    monitorType: 'vps',
+    title,
+    detail: null,
+    action: null,
+    since: null,
+  });
+  const SMART = 'SMART hlásí varování - disk může selhávat, zálohujte data a naplánujte jeho výměnu.';
+  const FOUND = [
+    finding(3, 'tip', 'critical', SMART),
+    finding(3, 'tip', 'warning', 'Systemd hlásí selhání: backup.service. Důvod ukáže systemctl status.'),
+    finding(1, 'domain', 'info', 'Doména example.test se prodlouží sama'),
+  ];
+  const found = (findings: unknown[]) => Promise.resolve(json({ findings, total: findings.length }));
+  const upOnly = { monitors: () => Promise.resolve(json({ monitors: [WEB, DB] })) };
+  const pill = (name: string) => within(service(name)).getByText('Online').closest('[data-slot="pill"]');
+
+  it('běžící server s vadným diskem je červený, je v pruhu i mezi těmi k řešení', async () => {
+    vi.stubGlobal('fetch', api({ ...upOnly, findings: () => found(FOUND) }));
+    renderPage('/', 2);
+    await waitFor(() =>
+      expect(problem()?.textContent).toMatch(/^VPS db01 · SMART hlásí varování - disk může selhávat/)
+    );
+    expect(problem()?.dataset.tone).toBe('down');
+    // Nobody measured since when, so none is made up.
+    expect(problem()?.textContent).not.toMatch(/Od \d/);
+
+    expect(pill('VPS db01')?.getAttribute('data-tone')).toBe('down');
+    const row = within(service('VPS db01'));
+    expect(row.getByText(SMART)).toBeTruthy();
+    // The rest is counted. All of it is on the page of the server.
+    expect(row.getByText('+1')).toBeTruthy();
+    expect(row.getByText('a další (1)')).toBeTruthy();
+    expect(row.queryByText(/Systemd/)).toBeNull();
+    expect(service('VPS db01').querySelector('[title^="Systemd hlásí selhání"]')).not.toBeNull();
+
+    // A note about a domain that renews itself needs nobody.
+    expect(pill('Hlavní web')?.getAttribute('data-tone')).toBe('up');
+    expect(screen.getByRole('option', { name: 'K řešení (1)' })).toBeTruthy();
+    expect(within(tile('Služby online')).getByText('1 varování')).toBeTruthy();
+    expect(figure('Služby online')).toBe('2 / 2');
+  });
+
+  it('když zjištění nepřijdou, řádky zůstanou podle seznamu a počet řekne věta nahoře', async () => {
+    const fetchMock = api({ ...upOnly, findings: fail });
+    vi.stubGlobal('fetch', fetchMock);
+    renderPage('/', 2);
+    await waitFor(() => expect(calls(fetchMock, 'findings')).toBe(1));
+    await findService('VPS db01');
+    expect(pill('VPS db01')?.getAttribute('data-tone')).toBe('up');
+    expect(problem()).toBeNull();
+    expect(within(tile('Služby online')).getByText('Žádný výpadek. Upozornění k řešení: 2')).toBeTruthy();
+  });
+
+  it('ptá se, jen když zvonek něco počítá, a znovu až při změně počtu', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setInterval', 'clearInterval'] });
+    const fetchMock = api({ ...upOnly, findings: () => found(FOUND) });
+    vi.stubGlobal('fetch', fetchMock);
+    const asked = () => calls(fetchMock, 'findings');
+    const page = renderPage('/', null);
+    await findService('VPS db01');
+    expect(asked()).toBe(0);
+
+    page.rerender(pageAt('/', 2));
+    await waitFor(() => expect(problem()).not.toBeNull());
+    expect(asked()).toBe(1);
+    await act(async () => {
+      clock += 60_000;
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect([calls(fetchMock, 'monitors'), asked()]).toEqual([2, 1]);
+
+    page.rerender(pageAt('/', 1));
+    await waitFor(() => expect(asked()).toBe(2));
+    // Nothing to resolve any more: the last answer goes at once.
+    page.rerender(pageAt('/', 0));
+    expect(problem()).toBeNull();
+    expect(pill('VPS db01')?.getAttribute('data-tone')).toBe('up');
+    expect(asked()).toBe(2);
   });
 });
 

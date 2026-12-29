@@ -239,6 +239,7 @@ jobs:
         run: bash scripts/assemble-php-lib.sh --check apps/status
 
       - name: FTP Deploy to cPanel (status/ subfolder)
+        id: upload
         uses: SamKirkland/FTP-Deploy-Action@v4.4.0
         with:
           server: ${{ secrets.FTP_SERVER || secrets.server || secrets.FTP_server }}
@@ -299,7 +300,10 @@ jobs:
       # widget.php a badge.php takhle mesice vracely 500 (volaly funkci,
       # ktera v kodu nebyla) a nikdo si toho nevsiml - php -l chybu za
       # behu nevidi a nikdo ty stranky neotviral.
+      # It runs after an upload that broke off too: some files are new then and
+      # some old, and that is what somebody has to hear about.
       - name: Smoke test nasazených stránek
+        if: ${{ !cancelled() && steps.upload.outcome != 'skipped' }}
         run: |
           sleep 5
           php apps/status/tests/run_page_smoke.php

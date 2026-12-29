@@ -29,7 +29,7 @@ export function SubscribeConfirmPage() {
       setState('done');
     } catch (err) {
       setState('error');
-      setError(err instanceof Error ? err.message : t('pubsub.failed', 'Potvrzení se nepodařilo.'));
+      setError(err instanceof Error ? err.message : t('common.failed', 'Potvrzení se nepodařilo.'));
     }
   };
 

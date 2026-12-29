@@ -103,7 +103,7 @@ export function verdictNumber(verdict: WanVerdict | null | undefined, key: strin
   return num(verdict?.numbers?.[key]);
 }
 
-/** A flag of the `numbers` bag, e.g. `no_cpu_headroom` (rule 1) or `negotiated_below_port_max` (rule 3). */
+/** A flag of the `numbers` bag, e.g. `no_cpu_headroom` (rule 1). */
 export function verdictFlag(verdict: WanVerdict | null | undefined, key: string): boolean {
   return verdict?.numbers?.[key] === true;
 }

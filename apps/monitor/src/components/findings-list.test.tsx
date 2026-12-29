@@ -55,24 +55,31 @@ const renderList = (ui: React.ReactElement) =>
   );
 
 describe('FindingsList (C-12)', () => {
-  it('„top“ ukáže jen vybrané zdroje, nejvýš limit, a odkaz na všechna zjištění', async () => {
+  it('„top“ ukáže jen to, co zná jen server, nejvýš limit, a odkaz na všechna zjištění', async () => {
     serve(
       answer({
-        total: 4,
+        total: 8,
         findings: [
-          finding('a', 1, 'status', { severity: 'critical' }),
-          finding('b', 2, 'router'),
-          finding('c', 3, 'insight'),
-          finding('d', 4, 'insight'),
+          finding('stav', 1, 'status', { severity: 'critical' }),
+          finding('disk', 1, 'tip', { severity: 'critical' }),
+          finding('doména', 2, 'domain', { severity: 'critical' }),
+          finding('zátěž', 1, 'metric'),
+          finding('cíl', 2, 'check', { kind: 'unreachable' }),
+          finding('restart', 3, 'check', { kind: 'service_restart_broken' }),
+          finding('trend', 3, 'insight'),
+          finding('rada', 4, 'router'),
         ],
       })
     );
-    renderList(<FindingsList density="top" sources={['insight', 'router']} limit={2} />);
-    expect(await screen.findByText('Nález b')).toBeTruthy();
-    expect(screen.getByText('Nález c')).toBeTruthy();
-    expect(screen.queryByText('Nález a')).toBeNull();
-    expect(screen.queryByText('Nález d')).toBeNull();
-    expect(screen.getByRole('link', { name: 'Všechna upozornění (4) →' }).getAttribute('href')).toBe('/insights');
+    renderList(<FindingsList density="top" limit={4} />);
+    expect(await screen.findByText('Nález disk')).toBeTruthy();
+    expect(screen.getAllByText(/^Nález/).map((el) => el.textContent)).toEqual([
+      'Nález disk',
+      'Nález doména',
+      'Nález restart',
+      'Nález trend',
+    ]);
+    expect(screen.getByRole('link', { name: 'Všechna upozornění (8) →' }).getAttribute('href')).toBe('/insights');
   });
 
   it('nový klíč se zeptá znovu a starý seznam zůstane, dokud nepřijde nový', async () => {

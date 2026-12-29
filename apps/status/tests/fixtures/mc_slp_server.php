@@ -4,7 +4,7 @@
  * run_pipeline_tests.php: it answers a Server List Ping with the framing the
  * real one uses (length, packet id 0, length-prefixed JSON).
  *
- * Usage:  php fixtures/mc_slp_server.php full|hidden|garbage|drip|huge|second|pieces
+ * Usage:  php fixtures/mc_slp_server.php full|hidden|garbage|drip|huge|second|pieces|address [ADDRESS]
  * It listens on a free loopback port, prints that port on stdout and serves
  * connections one after another until the test terminates it (or nobody
  * connects for 30 s).
@@ -13,7 +13,7 @@
  * hides them may send), garbage with text that is not JSON. drip promises 2 MB
  * and sends a byte now and then, huge promises a text of 2 GB. second leaves
  * its first client without an answer, pieces sends its greeting in parts, as
- * Spigot and Paper may.
+ * Spigot and Paper may. address greets with the address the client asked for.
  */
 $mode = $argv[1] ?? 'full';
 $bodies = [
@@ -34,14 +34,14 @@ $varint = function (int $value): string {
     } while ($value > 0);
     return $out;
 };
-$server = stream_socket_server('tcp://127.0.0.1:0');
+$server = stream_socket_server('tcp://' . ($argv[2] ?? '127.0.0.1') . ':0');
 if ($server === false) {
     exit(1);
 }
 echo (int)substr(strrchr((string)stream_socket_get_name($server, false), ':'), 1), "\n";
 while ($client = @stream_socket_accept($server, 30)) {
     stream_set_timeout($client, 2);
-    fread($client, 512);
+    $said = fread($client, 512);
     if ($mode === 'drip' || $mode === 'huge') {
         fwrite($client, $varint(2097151) . $varint(0) . $varint($mode === 'drip' ? 2097000 : 2 ** 31) . '{');
         while ($mode === 'drip' && @fwrite($client, ' ')) {
@@ -55,7 +55,8 @@ while ($client = @stream_socket_accept($server, 30)) {
         $open[] = $client;
         continue;
     }
-    $body = $bodies[$mode];
+    // The handshake: its length, the packet 0, the protocol, the length of the address and the address.
+    $body = $mode === 'address' ? json_encode(['description' => substr($said, 4, ord($said[3]))]) : $bodies[$mode];
     $payload = $varint(0) . $varint(strlen($body)) . $body;
     fwrite($client, $varint(strlen($payload)) . $payload);
     fclose($client);

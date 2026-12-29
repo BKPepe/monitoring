@@ -14,3 +14,15 @@ export function maintenanceState(
   const start = v === '' ? NaN : new Date(v.includes('T') ? v : v.replace(' ', 'T')).getTime();
   return Number.isFinite(start) && start > now ? 'scheduled' : 'active';
 }
+
+/**
+ * Whether two windows began together. By the minute: the monitor's form keeps
+ * no seconds, so saving a monitor moves the start of its window.
+ */
+export function beganTogether(
+  a: { maintenanceStart?: string | null },
+  b: { maintenanceStart?: string | null }
+): boolean {
+  const minute = (v: string | null | undefined) => (v ?? '').slice(0, 16).replace(' ', 'T');
+  return minute(a.maintenanceStart) !== '' && minute(a.maintenanceStart) === minute(b.maintenanceStart);
+}

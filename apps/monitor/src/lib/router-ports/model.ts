@@ -32,9 +32,10 @@
  *     line rate, so it is never read.
  */
 
-import type { LanPort, LanPorts, StorageDisk } from '@/api/types';
+import type { LanPort, LanPorts, StorageDisk, WifiRadio } from '@/api/types';
 import { wanLinkState } from '@/lib/wan-link';
 import { lteBackupState, type LteBackupReason } from '@/lib/lte-backup';
+import { formatNumber } from '@/lib/metric-format';
 
 /**
  * What a socket is doing. LAN and uplink states are kept apart on purpose:
@@ -136,8 +137,11 @@ export interface PortPanel {
   groups: PortGroup[];
   /** Set when the LAN group is missing; says which of the two absences it is. */
   lanEmpty: LanEmptyReason | null;
-  /** The link(s) to the CPU every wired device shares. A fact, drawn as one. */
-  conduit: { devs: string; rateMbit: number | null } | null;
+  /**
+   * The link(s) between the switch and the CPU. `shared` = there is one, so
+   * every wired device goes through it. With two of them there is no such rate.
+   */
+  conduit: { devs: string; shared: boolean; rateMbit: number | null } | null;
   /** USB: the device count and the USB disks by name. null = nothing to draw. */
   usb: { devices: number | null; disks: string[] } | null;
   /**
@@ -185,10 +189,10 @@ function reportsPorts(version: string | null): boolean {
   return true;
 }
 
-/** 1000 and above reads as "1 Gbit/s"; the rest keeps its megabits. */
-export function rateLabel(mbit: number | null): string | null {
+/** 1000 and above reads as "1 Gbit/s", the rest keeps its megabits. */
+export function rateLabel(mbit: number | null, lang: string): string | null {
   if (mbit === null) return null;
-  return mbit >= 1000 ? `${Number((mbit / 1000).toFixed(1))} Gbit/s` : `${mbit} Mbit/s`;
+  return mbit >= 1000 ? `${formatNumber(mbit / 1000, lang, 1)} Gbit/s` : `${formatNumber(mbit, lang)} Mbit/s`;
 }
 
 function speedTier(mbit: number | null): 0 | 1 | 2 | 3 {
@@ -434,11 +438,13 @@ export function buildPortPanel(details: Record<string, unknown>, meta: PortPanel
   let conduit: PortPanel['conduit'] = null;
   const linkedConduits = (lanPorts?.conduits ?? []).filter((c) => c.link !== false);
   if (lan.length > 0 && linkedConduits.length > 0) {
-    // The slowest of them is what the household really shares.
-    const rates = linkedConduits.map((c) => c.speed_mbit).filter((m): m is number => m !== null);
+    // With two of them nothing says which port takes which, so neither rate is
+    // the one the household shares.
+    const shared = linkedConduits.length === 1;
     conduit = {
       devs: linkedConduits.map((c) => c.dev).join(', '),
-      rateMbit: rates.length > 0 ? Math.min(...rates) : null,
+      shared,
+      rateMbit: shared ? linkedConduits[0].speed_mbit : null,
     };
   }
 
@@ -451,7 +457,11 @@ export function buildPortPanel(details: Record<string, unknown>, meta: PortPanel
   const usb =
     (usbCount !== null && usbCount > 0) || usbDisks.length > 0 ? { devices: usbCount, disks: usbDisks } : null;
 
-  const ethernet = [...uplinks.filter((s) => s.role === 'wan'), ...lan];
+  // Sockets with a cable. A WAN over Wi-Fi has none, and the WAN alone is no
+  // count of the router's ports: "1 z 1" stood over a box with six.
+  const radios = (Array.isArray(details.wifi_radios) ? (details.wifi_radios as WifiRadio[]) : []).map((r) => r?.radio);
+  const wired = uplinks.filter((s) => s.role === 'wan' && !radios.includes(s.netdev));
+  const ethernet = lan.length > 0 ? [...wired, ...lan] : [];
   const summary = {
     inUse: ethernet.filter((s) => s.link === true).length,
     known: ethernet.filter((s) => s.link !== null).length,

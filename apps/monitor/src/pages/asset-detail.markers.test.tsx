@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
-import type { TimelineEvent } from '@/data/model';
 
 // jsdom has no canvas 2D context and the real chart throws inside setOption.
 vi.mock('@/components/charts/metric-chart', () => ({ MetricChart: () => null }));
@@ -8,45 +7,57 @@ vi.mock('@/components/charts/metric-chart', () => ({ MetricChart: () => null }))
 import { eventMarkers } from './asset-detail';
 
 /**
- * R117: the outage markers in the charts parsed `at`, the API's "d.m.Y H:i:s",
- * which is NaN, so none was ever drawn. From the ISO time, and only the
- * changes: a long outage is one marker where it began and one where it ended.
+ * Where outages began and ended in the charts. They used to be read from the
+ * log of checks: an outage after another one had no marker, and a long one
+ * began where the 200 newest rows did.
  */
-const ev = (
-  id: number,
-  iso: string,
-  severity: TimelineEvent['severity'],
-  over: Partial<TimelineEvent> = {}
-): TimelineEvent => ({
-  id,
-  title: `e${id}`,
-  detail: '',
-  at: '05.11.2026 08:00:00',
-  atIso: iso,
-  severity,
-  resolution: severity === 'down' ? 'Open' : severity === 'up' ? 'Resolved' : 'Info',
+const t = (_key: string, params?: unknown, fallback?: string) =>
+  fallback ?? (typeof params === 'string' ? params : _key);
+
+/** As the server sends it: `at` by its own clock, `atIso` with the offset. */
+const change = (type: string, atIso: string, over: object = {}) => ({
+  type,
+  description: null,
+  at: atIso.slice(0, 19).replace('T', ' '),
+  atIso,
+  relative: 'dnes',
   ...over,
 });
 
-describe('Značky výpadků v grafech (R117)', () => {
-  it('výpadek o třech kontrolách je jedna značka na začátku a jedna na konci', () => {
-    const events = [
-      ev(6, '2026-11-05T08:05:00+01:00', 'info'),
-      ev(5, '2026-11-05T08:04:00+01:00', 'up'),
-      ev(4, '2026-11-05T08:03:00+01:00', 'down'),
-      ev(3, '2026-11-05T08:02:00+01:00', 'down'),
-      ev(2, '2026-11-05T08:01:00+01:00', 'down'),
-      ev(1, '2026-11-05T08:00:00+01:00', 'info'),
+describe('Značky výpadků v grafech', () => {
+  it('každý výpadek má začátek i konec, i když před ním byl jiný', () => {
+    // Newest first, as the server sends them.
+    const timeline = [
+      change('status_changed_up', '2026-11-05T12:10:00+01:00'),
+      change('status_changed_down', '2026-11-05T12:00:00+01:00'),
+      change('status_changed_up', '2026-11-05T08:04:00+01:00'),
+      change('status_changed_down', '2026-11-05T08:01:00+01:00'),
     ];
-    expect(eventMarkers(events)).toEqual([
-      { t: Date.parse('2026-11-05T08:01:00+01:00'), label: 'e2', severity: 'alert' },
-      { t: Date.parse('2026-11-05T08:04:00+01:00'), label: 'e5', severity: 'info' },
+    const at = (iso: string) => Date.parse(iso);
+    expect(eventMarkers(timeline, t)).toEqual([
+      { t: at('2026-11-05T08:01:00+01:00'), label: 'Výpadek služby', severity: 'alert' },
+      { t: at('2026-11-05T08:04:00+01:00'), label: 'Obnovení provozu', severity: 'info' },
+      { t: at('2026-11-05T12:00:00+01:00'), label: 'Výpadek služby', severity: 'alert' },
+      { t: at('2026-11-05T12:10:00+01:00'), label: 'Obnovení provozu', severity: 'info' },
     ]);
   });
 
-  it('řádek bez strojového času a řádek vzdálené sondy značku nedají', () => {
-    expect(
-      eventMarkers([ev(2, '2026-11-05T08:01:00+01:00', 'down', { probe: true }), ev(1, '', 'down', { atIso: null })])
-    ).toEqual([]);
+  it('výpadek ukončí i jiný stav než provoz a řekne se jaký', () => {
+    const timeline = [
+      change('status_changed_up', '2026-11-05T09:00:00+01:00'),
+      change('status_changed_maintenance', '2026-11-05T08:30:00+01:00'),
+      change('status_changed_down', '2026-11-05T08:00:00+01:00'),
+    ];
+    expect(eventMarkers(timeline, t).map((m) => m.label)).toEqual(['Výpadek služby', 'Plánovaná údržba']);
+  });
+
+  it('zhoršená odezva, vzdálená akce a řádek bez času značku nedají', () => {
+    const timeline = [
+      change('status_changed_up', '2026-11-05T09:00:00+01:00'),
+      change('status_changed_warning', '2026-11-05T08:30:00+01:00'),
+      change('remote_action', '2026-11-05T08:10:00+01:00'),
+      change('status_changed_down', '2026-11-05T08:00:00+01:00', { atIso: undefined }),
+    ];
+    expect(eventMarkers(timeline, t)).toEqual([]);
   });
 });

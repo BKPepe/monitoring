@@ -4,7 +4,7 @@ import worker from './index';
 /** GitHub refuses the Worker often. The last good answer stands in, dated, for up to a week. */
 const HOUR = 3600 * 1000;
 const store = new Map<string, { body: string; until: number }>();
-let github: () => Response;
+let github: (url: string) => Response;
 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date('2026-12-20T10:00:00Z') });
@@ -24,7 +24,7 @@ beforeEach(() => {
   });
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => github())
+    vi.fn(async (url: string) => github(url))
   );
 });
 
@@ -59,6 +59,27 @@ describe('poslední dobrá odpověď GitHubu', () => {
     expect([status, readAt]).toEqual([200, '2026-12-20T10:00:00.000Z']);
     expect(body).toEqual({ monitoring: 'v0.1.0-alpha', latestReleaseDate: '2026-12-03' });
     expect(headers.get('Access-Control-Expose-Headers')).toBe('X-Read-At');
+  });
+
+  it('verze z odkazu ke stažení nezahodí den, který je už známý', async () => {
+    const zipOf = (tag: string) => (url: string) =>
+      url.startsWith('https://api.github.com/')
+        ? refuse()
+        : new Response(null, {
+            status: 302,
+            headers: { Location: `https://github.com/BKPepe/monitoring/releases/download/${tag}/x.zip` },
+          });
+    github = release;
+    await ask('/api/versions');
+    vi.advanceTimersByTime(HOUR);
+    github = zipOf('v0.1.0-alpha');
+    // The same release, asked now: its day holds and the answer is no older one.
+    const same = await ask('/api/versions');
+    expect(same.body).toEqual({ monitoring: 'v0.1.0-alpha', latestReleaseDate: '2026-12-03' });
+    expect(same.readAt).toBeNull();
+    vi.advanceTimersByTime(HOUR);
+    github = zipOf('v0.1.1-alpha');
+    expect((await ask('/api/versions')).body).toEqual({ monitoring: 'v0.1.1-alpha', latestReleaseDate: null });
   });
 
   it('po týdnu už ne a bez ní zůstane chyba chybou', async () => {

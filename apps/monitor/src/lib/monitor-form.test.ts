@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import type { ApiMonitor } from '@/api/app-api';
 import {
+  categoryOf,
   emptyMonitorForm,
   formFromMonitor,
   formToPayload,
   fromLocalInput,
+  pageTextsClash,
   settingsCame,
   targetOptional,
   toLocalInput,
+  usesPort,
   withMonitorType,
+  withoutEndedWindow,
+  withRemoteActions,
   type MonitorForm,
 } from './monitor-form';
 
@@ -148,8 +153,8 @@ function expectSameBody(actual: object, expected: object) {
 
 describe('formFromMonitor -> formToPayload: an untouched edit saves back what is stored', () => {
   it('web: every field, in the order the API has always received them', () => {
-    const mon = monitor({ ...CONFIGURED, type: 'web', target: 'https://example.test', port: 8443, category: 'Weby' });
-    expectSameBody(saveBack(mon), configuredPayload({ target: 'https://example.test', port: 8443 }));
+    const mon = monitor({ ...CONFIGURED, type: 'web', target: 'https://example.test:8443', category: 'Weby' });
+    expectSameBody(saveBack(mon), configuredPayload({ target: 'https://example.test:8443' }));
   });
 
   it.each([
@@ -200,7 +205,7 @@ describe('formFromMonitor -> formToPayload: an untouched edit saves back what is
     const mon = monitor({ type: 'teamspeak', target: 'ts.example.test' });
     const payload = saveBack(mon);
     expect(payload).toMatchObject({
-      category: 'Webové Portály & API',
+      category: '',
       timeout: 5,
       email_notifications: 1,
       sms_notifications: 0,
@@ -229,14 +234,33 @@ describe('settingsCame: what may be opened in the form', () => {
 });
 
 describe('formFromMonitor: target and port', () => {
-  it('splits host:port and keeps a stored port over the one in the target', () => {
-    expect(formFromMonitor(monitor({ type: 'minecraft', target: 'mc.example.test:25565' }))).toMatchObject({
-      target: 'mc.example.test',
-      port: '25565',
-    });
-    expect(formFromMonitor(monitor({ type: 'minecraft', target: 'mc.example.test:25565', port: 25570 }))).toMatchObject(
-      { target: 'mc.example.test', port: '25570' }
-    );
+  it.each([
+    // The check goes to the port in the target, whatever the column has.
+    ['minecraft', 'mc.example.test:25565', null, 'mc.example.test', '25565', ''],
+    ['minecraft', 'mc.example.test:25565', 25570, 'mc.example.test', '25565', ''],
+    ['minecraft', '2001:db8::5', 25570, '2001:db8::5', '25570', ''],
+    ['port', '[2001:db8::5]:8080', null, '[2001:db8::5]', '8080', ''],
+    ['port', '2001:db8::5', null, '2001:db8::5', '', ''],
+    ['port', '::1', 22, '::1', '22', ''],
+    ['teamspeak', '[2001:db8::5]:9988', 10011, '[2001:db8::5]', '10011', '9988'],
+    ['teamspeak', '2001:db8::5', 10011, '2001:db8::5', '10011', ''],
+    // No field for a port, so what stands in the target stays there.
+    ['openwrt', '2001:db8::1', null, '2001:db8::1', '', ''],
+    ['vps', 'server.example.test:22', null, 'server.example.test:22', '', ''],
+    ['agent_service', 'nginx:80', null, 'nginx:80', '', ''],
+  ])('%s %s (port %s)', (type, stored, column, target, port, ts3VoicePort) => {
+    const mon = monitor({ type, target: stored, port: column });
+    expect(formFromMonitor(mon)).toMatchObject({ target, port, ts3VoicePort });
+    expect(saveBack(mon)).toMatchObject({ target, port: port === '' ? null : Number(port) });
+  });
+
+  it('a port goes out only with a type that has one of its own', () => {
+    const sent = (type: string) => formToPayload({ ...emptyMonitorForm(), type, port: '8443' }, null, null).port;
+    const types = ['web', 'port', 'vps', 'openwrt', 'minecraft', 'teamspeak', 'discord', 'heartbeat', 'agent_service'];
+    const own = ['port', 'minecraft', 'teamspeak', 'agent_service'];
+    expect(types.filter((type) => sent(type) === 8443)).toEqual(own);
+    expect(types.filter((type) => sent(type) === null)).toHaveLength(types.length - own.length);
+    expect(types.filter(usesPort)).toEqual(own);
   });
 
   it('keeps the colon of a URL', () => {
@@ -307,8 +331,51 @@ describe('the server it runs on', () => {
     expect(sent({ onServer: '' })).toEqual([null, 'Hlas']);
   });
 
+  it('an edited one whose device is not known says nothing about it, a new one asks for its own', () => {
+    const form = { ...emptyMonitorForm(), name: 'Hlas' };
+    expect('asset_id' in formToPayload(form, 6, null)).toBe(false);
+    expect([formToPayload(form, null, null), formToPayload({ ...form, onServer: '5' }, 6, null)]).toMatchObject([
+      { asset_id: null },
+      { asset_id: 5 },
+    ]);
+  });
+
   it('a type that runs on no server keeps its device, whatever was chosen before', () => {
     for (const type of ['vps', 'openwrt', 'discord']) expect(sent({ type, onServer: '5' })).toEqual([42, undefined]);
+  });
+});
+
+describe('the category', () => {
+  const [web, games, network] = [
+    'Webové Portály & API',
+    'Komunikační & Herní Servery',
+    'Síťová Infrastruktura & Routery',
+  ];
+
+  it('a new monitor goes into the one of its type until somebody chooses', () => {
+    const of = (type: string) => categoryOf(withMonitorType(emptyMonitorForm(), type));
+    expect(['web', 'teamspeak', 'minecraft', 'discord', 'vps', 'openwrt', 'port', 'heartbeat'].map(of)).toEqual([
+      web,
+      games,
+      games,
+      games,
+      network,
+      network,
+      network,
+      network,
+    ]);
+    const chosen = { ...emptyMonitorForm(), category: 'Doma' };
+    expect(formToPayload(withMonitorType(chosen, 'minecraft'), null, null).category).toBe('Doma');
+    expect(formToPayload(withMonitorType(emptyMonitorForm(), 'minecraft'), null, null).category).toBe(games);
+  });
+
+  it('a monitor without one keeps none, also after a change of its type', () => {
+    for (const category of [null, '', 'Ostatní']) {
+      const mon = monitor({ type: 'vps', category });
+      expect(saveBack(mon).category).toBe('');
+      expect(formToPayload(withMonitorType(formFromMonitor(mon), 'web'), 6, 42).category).toBe('');
+    }
+    expect(saveBack(monitor({ type: 'vps', category: 'Doma' })).category).toBe('Doma');
   });
 });
 
@@ -362,6 +429,60 @@ describe('formToPayload: numbers', () => {
   it('a new password is sent, an empty one is not', () => {
     const form = { ...emptyMonitorForm(), sqPassword: 'tajne', rconPassword: '' };
     expect(formToPayload(form, null, null)).toMatchObject({ sq_password: 'tajne', rcon_password: null });
+  });
+
+  it('a stored password goes when it is asked for, and not when a new one was typed', () => {
+    const sent = (over: Partial<MonitorForm>) => {
+      const body = formToPayload({ ...formFromMonitor(monitor(CONFIGURED)), ...over }, 6, 42);
+      return [body.remove_sq_password, body.remove_rcon_password];
+    };
+    expect(sent({})).toEqual([undefined, undefined]);
+    expect(sent({ removeSqPassword: true })).toEqual([true, undefined]);
+    expect(sent({ removeRconPassword: true })).toEqual([undefined, true]);
+    expect(sent({ removeSqPassword: true, sqPassword: 'n', removeRconPassword: true, rconPassword: 'n' })).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+});
+
+describe('withRemoteActions', () => {
+  it('switched on with nothing allowed it starts like a new router, a choice made before stays', () => {
+    const router = (allowedActions: string[]) => formFromMonitor(monitor({ type: 'openwrt', allowedActions }));
+    const first = withRemoteActions(router([]), true);
+    expect([first.remoteActionsEnabled, first.allowedActions]).toEqual([true, emptyMonitorForm().allowedActions]);
+    expect(withRemoteActions(router(['reboot_router']), true).allowedActions).toEqual(['reboot_router']);
+    const off = withRemoteActions(router(['reboot_router']), false);
+    expect([off.remoteActionsEnabled, off.allowedActions]).toEqual([false, ['reboot_router']]);
+    expect(withRemoteActions(router([]), false).allowedActions).toEqual([]);
+  });
+});
+
+describe('withoutEndedWindow', () => {
+  const end = '2026-12-29T02:00:00+01:00';
+  const window = { maintenance: true, maintenanceStart: '2026-12-29T01:00:00+01:00', maintenanceDescription: 'jádro' };
+  const saved = (mon: ApiMonitor | null, over: Partial<MonitorForm>, minutes: number) => {
+    const form = { ...formFromMonitor(mon ?? monitor({})), ...over };
+    const out = withoutEndedWindow(form, mon, Date.parse(end) + minutes * 60_000);
+    return [out.maintenance, out.maintenanceDescription, out.maintenanceStart, out.maintenanceEnd];
+  };
+  const open = [true, 'jádro', '2026-12-29T01:00', '2026-12-29T02:00'];
+
+  it('a window that ended while the form was open is not started again', () => {
+    const mon = monitor({ ...window, maintenanceEnd: end });
+    expect(saved(mon, {}, -1)).toEqual(open);
+    expect(saved(mon, {}, 0)).toEqual([false, '', '', '']);
+  });
+
+  it('an end somebody typed stays, the server says what is wrong with it', () => {
+    const mon = monitor({ ...window, maintenanceEnd: end });
+    expect(saved(mon, { maintenanceEnd: '2026-12-29T01:30' }, 60)).toEqual([...open.slice(0, 3), '2026-12-29T01:30']);
+    const typed = { ...window, maintenanceStart: '2026-12-29T01:00', maintenanceEnd: '2026-12-29T02:00' };
+    expect(saved(null, typed, 60)).toEqual(open);
+  });
+
+  it('one without an end holds', () => {
+    expect(saved(monitor({ ...window, maintenanceEnd: null }), {}, 60)).toEqual([...open.slice(0, 3), '']);
   });
 });
 
@@ -433,6 +554,16 @@ describe('switches the server may not have sent', () => {
     );
   });
 
+  it('the text a page must not hold goes out only for a website, and only when it is known', () => {
+    expect('body_forbidden' in formToPayload(formFromMonitor(monitor({ type: 'web' })), 6, 42)).toBe(false);
+    const saved = (text: string | null, type = 'web') => saveBack(monitor({ type, bodyForbidden: text }));
+    expect([saved('Account Suspended').body_forbidden, saved(null).body_forbidden]).toEqual([
+      'Account Suspended',
+      null,
+    ]);
+    expect('body_forbidden' in saved('Account Suspended', 'port')).toBe(false);
+  });
+
   it('the public switch goes out only after a click', () => {
     const form = formFromMonitor(monitor({ type: 'web', isPublic: true }));
     expect(form.readPublic).toBe(true);
@@ -447,6 +578,24 @@ describe('switches the server may not have sent', () => {
       formToPayload(form, mon.id, mon.assetId),
       configuredPayload({ type: 'openwrt' }, { log_lines_enabled: 0, restart_wan: 1, is_public: 0 })
     );
+  });
+});
+
+describe('pageTextsClash', () => {
+  const clash = (bodyKeyword: string, bodyForbidden: string | null, type = 'web') =>
+    pageTextsClash({ type, bodyKeyword, bodyForbidden });
+
+  it('the text a page must not hold is in the one it must', () => {
+    expect([clash('Blood Kings', 'Kings'), clash('Kings', 'Kings'), clash('Blood Kings', ' Kings ')]).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it('the other way round, one text or another type is fine', () => {
+    const fine = [clash('Kings', 'Blood Kings'), clash('Kings', ''), clash('Kings', '  '), clash('Kings', null)];
+    expect([...fine, clash('', 'Kings'), clash('Kings', 'Kings', 'port')]).toEqual(Array(6).fill(false));
   });
 });
 
@@ -487,6 +636,7 @@ describe('emptyMonitorForm (R173)', () => {
         ram_threshold: 95,
         hdd_threshold: 90,
         remote_actions_enabled: 0,
+        body_forbidden: null,
         allowed_actions: [
           'restart_wan',
           'restart_wireguard',

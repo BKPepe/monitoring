@@ -3,7 +3,8 @@ import { Activity, Check, TriangleAlert, X, ChevronDown } from 'lucide-react';
 import { useLanguage } from '@/context/language-context';
 import { certificateProblem } from '@/lib/certificate';
 import { localStamp } from '@/lib/local-stamp';
-import { cn } from '@/lib/utils';
+import { formatNumber } from '@/lib/metric-format';
+import { cn, formatMs } from '@/lib/utils';
 import { LoadingState } from '@/components/ui/states';
 
 interface Stage {
@@ -28,7 +29,7 @@ interface StagesResponse {
  * but no API served it, so the app could not show it.
  */
 export function CheckPipeline({ monitorId }: { monitorId: number }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const [data, setData] = React.useState<StagesResponse | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [openStage, setOpenStage] = React.useState<string | null>(null);
@@ -86,6 +87,12 @@ export function CheckPipeline({ monitorId }: { monitorId: number }) {
     tls: t('pipeline.tls', 'TLS handshake'),
     http: t('pipeline.http', 'HTTP odpověď'),
     body: t('pipeline.body', 'Obsah stránky'),
+  };
+
+  // The keys of a stage are the server's own, these two say nothing to a reader.
+  const texts: Record<string, string> = {
+    keyword_found: t('pipeline.expected_text', 'Text, který tam musí být'),
+    forbidden_found: t('pipeline.unwanted_text', 'Text, který tam být nesmí'),
   };
 
   const present = order.filter((k) => data.stages && k in data.stages);
@@ -149,7 +156,7 @@ export function CheckPipeline({ monitorId }: { monitorId: number }) {
                   )}
                 </span>
                 <span className="text-sm font-medium">{labels[key] ?? key}</span>
-                <span className="ml-auto font-mono text-sm font-semibold">{ms == null ? '—' : `${ms} ms`}</span>
+                <span className="ml-auto font-mono text-sm font-semibold">{formatMs(ms, lang)}</span>
                 {(extras.length > 0 || headerEntries.length > 0 || stage.error) && (
                   <ChevronDown className={cn('size-3.5 transition-transform', expanded && 'rotate-180')} />
                 )}
@@ -177,8 +184,14 @@ export function CheckPipeline({ monitorId }: { monitorId: number }) {
                     <dl className="text-muted-foreground mt-2 grid gap-x-4 gap-y-0.5 text-2xs sm:grid-cols-2">
                       {extras.map(([k, v]) => (
                         <div key={k} className="flex justify-between gap-2">
-                          <dt>{k}</dt>
-                          <dd className="font-mono">{String(v)}</dd>
+                          <dt>{texts[k] ?? k}</dt>
+                          <dd className={cn(!texts[k] && 'font-mono')}>
+                            {!texts[k]
+                              ? String(v)
+                              : v
+                                ? t('pipeline.text_found', 'je tam')
+                                : t('pipeline.text_missing', 'není tam')}
+                          </dd>
                         </div>
                       ))}
                     </dl>
@@ -211,9 +224,9 @@ export function CheckPipeline({ monitorId }: { monitorId: number }) {
 
       {total > 0 && (
         <p className="text-muted-foreground text-2xs">
-          {t('pipeline.total', { ms: total }, `Součet fází: ${total} ms`)}
+          {t('pipeline.total', { ms: formatNumber(total, lang, 0) }, `Součet fází: ${total} ms`)}
           {data.responseMs != null &&
-            ` · ${t('pipeline.measured', { ms: data.responseMs }, `naměřená odezva ${data.responseMs} ms`)}`}
+            ` · ${t('pipeline.measured', { ms: formatNumber(data.responseMs, lang, 0) }, `naměřená odezva ${data.responseMs} ms`)}`}
         </p>
       )}
     </div>

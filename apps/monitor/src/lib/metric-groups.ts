@@ -128,6 +128,6 @@ export function subsystemTitle(subsystem: MetricSubsystem, t: TranslateFn): stri
     case 'agent':
       return t('metric_group.agent', 'Agent');
     case 'other':
-      return t('metric_group.other', 'Ostatní');
+      return t('common.other', 'Ostatní');
   }
 }

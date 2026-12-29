@@ -9,6 +9,7 @@ import {
   type AgentInstallTarget,
   type AgentPlatform,
 } from '@/lib/agent-install';
+import { useCopy } from '@/lib/use-copy';
 import { cn } from '@/lib/utils';
 import { ErrorState, LoadingState } from '@/components/ui/states';
 
@@ -24,7 +25,7 @@ export function AgentInstallSteps({ monitorId, platforms }: { monitorId?: number
   const [platform, setPlatform] = React.useState<AgentPlatform>(platforms[0]);
   const [info, setInfo] = React.useState<AgentInstallInfo | null>(null);
   const [error, setError] = React.useState<string | null>(null);
-  const [copied, setCopied] = React.useState<string | null>(null);
+  const { copy, copied, copyLabel } = useCopy();
 
   React.useEffect(() => {
     if (!monitorId) return;
@@ -73,16 +74,6 @@ export function AgentInstallSteps({ monitorId, platforms }: { monitorId?: number
     docker: 'Docker',
   };
 
-  const copy = async (id: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(id);
-      window.setTimeout(() => setCopied((current) => (current === id ? null : current)), 2000);
-    } catch {
-      setCopied(null);
-    }
-  };
-
   const steps = agentInstallSteps(active, target, t);
 
   return (
@@ -122,7 +113,6 @@ export function AgentInstallSteps({ monitorId, platforms }: { monitorId?: number
       <ol className="space-y-3">
         {steps.map((step, index) => {
           const id = `${active}-${step.id}`;
-          const isCopied = copied === id;
           return (
             <li key={id} className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -131,15 +121,15 @@ export function AgentInstallSteps({ monitorId, platforms }: { monitorId?: number
                 </p>
                 <button
                   type="button"
-                  onClick={() => void copy(id, step.command)}
+                  onClick={() => void copy(step.command, id)}
                   className="inline-flex shrink-0 items-center gap-1 rounded border border-primary/30 bg-primary/10 px-2 py-0.5 text-2xs font-semibold text-link hover:bg-primary/20"
                 >
-                  {isCopied ? (
+                  {copied(id) ? (
                     <Check className="size-3" aria-hidden="true" />
                   ) : (
                     <Copy className="size-3" aria-hidden="true" />
                   )}
-                  {isCopied ? t('common.copied', 'Zkopírováno!') : t('agent_install.copy', 'Kopírovat')}
+                  {copyLabel(t('common.copy', 'Kopírovat'), id)}
                 </button>
               </div>
               <pre className="overflow-x-auto whitespace-pre rounded-lg border border-border bg-muted p-2.5 font-mono text-2xs text-foreground">

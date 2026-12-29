@@ -71,6 +71,40 @@ describe('Weby: zdroj hodnot z cPanelu', () => {
     expect(screen.queryByText('UAPI OK')).toBeNull();
   });
 
+  it('velikosti píše podle jazyka čtenáře, ne slovy exportéru', async () => {
+    const GB = 1024 ** 3;
+    const figures = {
+      disk: { used: 1.45 * GB, limit: 50 * GB, formatted: '1.45 GB / 50 GB' },
+      memory: { used: 2.5 * GB, limit: 8 * GB, source: 'meminfo', formatted: '2.5 GB / 8 GB (celý server)' },
+      database: { used: 0.25 * GB, limit: -1, formatted: '0.25 GB / Bez limitu' },
+      bandwidth: { used: 12.5 * GB, limit: 100 * GB, formatted: '12.5 GB / 100 GB' },
+    };
+    const shown = async (heading: string) => {
+      await screen.findByText(heading);
+      return Array.from(document.querySelectorAll('.figure.font-semibold'), (el) => el.textContent);
+    };
+    show(figures);
+    expect(await shown('Část hodnot za celý server')).toEqual(
+      expect.arrayContaining([
+        '1,45 GB / 50 GB',
+        '2,5 GB / 8 GB (celý server)',
+        '256 MB / bez limitu',
+        '12,5 GB / 100 GB',
+      ])
+    );
+    cleanup();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => (k === 'bk_lang' ? 'en' : null), setItem: () => {} });
+    show(figures);
+    expect(await shown('Some figures are server-wide')).toEqual(
+      expect.arrayContaining([
+        '1.45 GB / 50 GB',
+        '2.5 GB / 8 GB (whole server)',
+        '256 MB / no limit',
+        '12.5 GB / 100 GB',
+      ])
+    );
+  });
+
   it('hodnoty, po kterých už žádná odpověď nepřišla, jsou jen poslední známé', async () => {
     show(
       { disk: { percent: 40, formatted: '4 GB / 10 GB' } },

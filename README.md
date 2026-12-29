@@ -51,7 +51,7 @@ minute. The step-by-step guide is at
 (one component, `apps/site/src/components/InstallServer.astro`, with its words
 in `apps/site/src/i18n`). Each release attaches
 `bloodkings-monitoring.zip` (`status/` with the agents + the built `app/`, no
-`config.php`) and `SHA256SUMS`; the newest one is always at
+`config.php`) and `SHA256SUMS`. The newest one is always at
 `https://github.com/BKPepe/monitoring/releases/latest/download/bloodkings-monitoring.zip`.
 
 **Language:** the public landing page (`apps/site`) ships in English and Czech
@@ -108,7 +108,7 @@ permissions is enough:
 *   `GET /api/versions` — Latest release of the monitoring server (`monitoring: null` before the first release).
 *   `GET /api/agents` — Agent versions read from the published scripts (null + 503 when unreadable), cached 1 hour.
 *   `GET /api/changelog` — Version history formatted for a timeline, cached 30 minutes.
-*   `GET /api/watchdog` — The external watchdog's verdict on the status API now, and whether its alert channel is set; `POST /api/watchdog/test` sends a test alert (needs `WATCHDOG_TEST_TOKEN`).
+*   `GET /api/watchdog` — The external watchdog's verdict on the status API now, and whether its alert channel is set. `POST /api/watchdog/test` sends a test alert (needs `WATCHDOG_TEST_TOKEN`).
 
 Every 5 minutes (a cron trigger in `wrangler.jsonc`) the watchdog checks the
 status API at `WATCHDOG_TARGET_URL` and alerts `WATCHDOG_DISCORD_WEBHOOK` when
@@ -122,13 +122,15 @@ Deployment runs automatically on every push to `main` via GitHub Actions
 (`.github/workflows/deploy.yml`). The hosting parts (`status`, `app`, `root`)
 go over FTPS through `.github/workflows/deploy-hosting.yml`: one run per push
 deploys every part changed since the last successful run, one part after
-another, so FTP logins never overlap and no part is dropped from the queue.
+another, so FTP logins never overlap and no part is dropped from the queue. The
+app goes only after the server: when the `status` part fails, the next run
+sends both.
 
 The `status` part is also the one publisher of the agents: every
 self-updating agent fetches them from `public_html/status/`. It uploads
 nothing unless the agents repo's tests (its `test / ...` check runs) passed
 for exactly the commit the `agents` gitlink pins, and every agent's last line
-is `# bk-agent-end <its AGENT_VERSION>`; otherwise the status deploy fails
+is `# bk-agent-end <its AGENT_VERSION>`. Otherwise the status deploy fails
 before any upload. So the gitlink moves only to a green commit of agents `main`.
 
 ### GitHub secrets required:
@@ -136,9 +138,12 @@ before any upload. So the gitlink moves only to a green commit of agents `main`.
 2.  `CLOUDFLARE_ACCOUNT_ID` — Your Cloudflare account ID.
 3.  `FTP_SERVER`, `FTP_USERNAME`, `FTP_PASSWORD` — the hosting's FTPS account
     for the `status`, `app` and `root` deploys.
-4.  `STATUS_CONFIG_PHP` — the whole `config.php` of the hosted dashboard; the
+4.  `STATUS_CONFIG_PHP` — the whole `config.php` of the hosted dashboard. The
     status deploy writes it (it is not in the repository) and refuses to
     deploy when it is not valid PHP.
+5.  `WATCHDOG_KV_ID` (optional) — the id of a Workers KV namespace where the
+    watchdog remembers what it told. Without it a long outage is told every
+    hour. More in [apps/worker/README.md](apps/worker/README.md).
 
 ### GitHub variables (optional):
 *   `SITE_OPERATOR`, `SITE_CONTACT` — who runs the website and where to write to
@@ -166,7 +171,7 @@ After the history squash (2026-08) both the app and the agents restarted at
 - **Releases** (`.github/workflows/release.yml`): pushing a `v*` tag builds the
   app, copies the agents into `status/` with the deploy's copy checks
   (`scripts/assemble-agents.sh`: no file empty, each agent ending in
-  `# bk-agent-end <its AGENT_VERSION>`; the gate on the agents repo's tests
+  `# bk-agent-end <its AGENT_VERSION>`, the gate on the agents repo's tests
   runs only in the status deploy), and publishes
   `bloodkings-monitoring.zip` + `SHA256SUMS` (plus the agent scripts) as the
   latest release - never as a pre-release, because `releases/latest` (and so
@@ -193,12 +198,12 @@ seeing. The `phpstatic` job in the Quality Gate covers that blind spot:
   `psalm-taint-baseline.xml` holds the findings review judged false — chiefly
   `echo json_encode()` on JSON endpoints, plus allowlist and `isset()` guards
   Psalm cannot read. **The baseline is a list of reviewed non-issues, not a list
-  of accepted bugs**; anything new is unbaselined and fails the build.
+  of accepted bugs**. Anything new is unbaselined and fails the build.
 
 Run them locally (the tools are not in the repository, PHPMailer has to be in `apps/status/lib/`):
 
 ```bash
-phpstan analyse --memory-limit=2G     # 1G runs out, as in CI; or: php phpstan.phar analyse …
+phpstan analyse --memory-limit=4G     # as in CI, 2G runs out, or: php phpstan.phar analyse …
 psalm --taint-analysis --no-cache
 ```
 

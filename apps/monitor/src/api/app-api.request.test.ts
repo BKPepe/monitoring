@@ -30,6 +30,13 @@ describe('request(): odpověď, která není JSON', () => {
     await expect(appApi.getSession()).rejects.toThrow('HTTP 502');
   });
 
+  it('zápis bez přihlášení je odmítnutý slib, který volající zachytí', async () => {
+    const said = vi.fn();
+    // No token was received here. Thrown at once, it would pass this catch().
+    await appApi.deleteAnnotation(1).catch((e: ApiError) => said(e.status));
+    expect(said).toHaveBeenCalledOnce();
+  });
+
   it('čitelná odpověď projde', async () => {
     vi.stubGlobal(
       'fetch',

@@ -27,6 +27,8 @@ export function SetPasswordPage() {
   const [password, setPassword] = React.useState('');
   const [confirm, setConfirm] = React.useState('');
   const [error, setError] = React.useState<string | null>(null);
+  // The link itself was refused, so no password can pass here any more.
+  const [refused, setRefused] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [done, setDone] = React.useState(false);
 
@@ -49,7 +51,8 @@ export function SetPasswordPage() {
         body: JSON.stringify({ token, password }),
       });
       const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      setRefused(data.code === 'link_refused');
+      if (!res.ok || data.error) throw new Error(data.message || data.error || `HTTP ${res.status}`);
       setDone(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('setpw.failed', 'Heslo se nepodařilo nastavit.'));
@@ -76,16 +79,29 @@ export function SetPasswordPage() {
               <Link to="/setup">{t('setpw.go_login', 'Přihlásit se')}</Link>
             </Button>
           </div>
+        ) : refused ? (
+          <div className="space-y-4">
+            <ErrorState message={error} />
+            <p className="text-muted-foreground text-sm">
+              {t(
+                'setpw.new_link_hint',
+                'Pozvánka platí 48 hodin, odkaz pro nové heslo 2 hodiny. Nový odkaz přijde na e-mail, který je u účtu.'
+              )}
+            </p>
+            <Button asChild variant="primary" className="w-full">
+              <Link to="/setup?forgot=1">{t('setpw.new_link', 'Poslat nový odkaz')}</Link>
+            </Button>
+          </div>
         ) : !token ? (
           <p className="text-muted-foreground text-sm">
-            {t('setpw.no_token', 'Odkazu chybí token. Použijte celý odkaz z e-mailu.')}
+            {t('pubsub.no_token', 'Odkazu chybí token. Použijte celý odkaz z e-mailu.')}
           </p>
         ) : (
           <form onSubmit={submit} className="space-y-3">
             {error && <ErrorState size="inline" message={error} />}
             <label className="block">
               <span className="text-muted-foreground mb-1 block text-xs font-medium">
-                {t('setpw.password', 'Nové heslo')}
+                {t('profile.new_password', 'Nové heslo')}
               </span>
               <Input
                 type="password"

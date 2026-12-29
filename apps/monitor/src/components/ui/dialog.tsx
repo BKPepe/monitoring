@@ -11,8 +11,19 @@ export function DialogContent({
   children,
   showClose = true,
   sheet = true,
+  holdsInput,
   ...props
-}: React.ComponentProps<typeof DialogPrimitive.Content> & { showClose?: boolean; sheet?: boolean }) {
+}: React.ComponentProps<typeof DialogPrimitive.Content> & {
+  showClose?: boolean;
+  sheet?: boolean;
+  /**
+   * Something is typed or chosen in the window, so a click beside it does not
+   * close it and throw that away. On a phone the strip above the panel is
+   * beside it too. Escape, the cross and Cancel are deliberate and still do.
+   * Required, so that every new window decides.
+   */
+  holdsInput: boolean;
+}) {
   const { t } = useLanguage();
   return (
     <DialogPrimitive.Portal>
@@ -33,6 +44,7 @@ export function DialogContent({
             'max-sm:inset-x-0 max-sm:top-auto max-sm:bottom-0 max-sm:w-full max-sm:max-w-none max-sm:translate-x-0 max-sm:translate-y-0 max-sm:max-h-[92dvh] max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:border-x-0 max-sm:border-b-0 max-sm:pb-[env(safe-area-inset-bottom)]',
           className
         )}
+        onInteractOutside={holdsInput ? (e) => e.preventDefault() : undefined}
         {...props}
       >
         {/* The content scrolls, the panel does not: the close button stays
@@ -45,7 +57,7 @@ export function DialogContent({
             <X className="size-4" />
             {/* The icon alone tells a screen reader nothing - and Czech would
                 not tell an English user much more. */}
-            <span className="sr-only">{t('dialog.close', 'Zavřít')}</span>
+            <span className="sr-only">{t('common.close', 'Zavřít')}</span>
           </DialogPrimitive.Close>
         )}
       </DialogPrimitive.Content>

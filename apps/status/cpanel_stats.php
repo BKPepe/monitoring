@@ -18,14 +18,15 @@ if (file_exists(__DIR__ . '/cpanel_config.php')) {
     include_once __DIR__ . '/cpanel_config.php';
 }
 
-// Resolve the key (environment variable -> defined constant -> default placeholder)
-$configured_key = getenv('STATS_KEY') ?: (defined('STATS_KEY') ? STATS_KEY : 'YOUR_SECURE_TOKEN_HERE');
+// Resolve the key (environment variable -> defined constant). An empty one, and
+// the placeholder of an older guide, is no key: `?key=` would match the first.
+$configured_key = (string)(getenv('STATS_KEY') ?: (defined('STATS_KEY') ? STATS_KEY : ''));
 
 // Deny unauthorised access without the right key in the URL (?key=...)
 // hash_equals: a plain !== stops at the first differing byte, and the time of
 // the answer tells how much of the key matched.
 $given_key = $_GET['key'] ?? null;
-if (!is_string($given_key) || $configured_key === 'YOUR_SECURE_TOKEN_HERE' || !hash_equals((string)$configured_key, $given_key)) {
+if (!is_string($given_key) || in_array($configured_key, ['', 'YOUR_SECURE_TOKEN_HERE'], true) || !hash_equals($configured_key, $given_key)) {
     http_response_code(403);
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode([
@@ -131,7 +132,10 @@ if ($output) {
             $used_val = parse_cpanel_value($count, $default_unit);
             $limit_val = parse_cpanel_value($max, $default_unit);
             
-            if ($percent === null && $limit_val > 0) {
+            if ($limit_val <= 0) {
+                // cPanel says 0 % of what has no limit.
+                $percent = null;
+            } elseif ($percent === null) {
                 $percent = round(($used_val / $limit_val) * 100, 2);
             }
             

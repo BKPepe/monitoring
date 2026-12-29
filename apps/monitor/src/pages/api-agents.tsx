@@ -18,15 +18,17 @@ import {
   RefreshCw,
   Lightbulb,
 } from 'lucide-react';
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { appApi } from '@/api/app-api';
 import { Link, useSearchParams } from 'react-router';
+import { useCopy } from '@/lib/use-copy';
 import { cn } from '@/lib/utils';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/states';
 import { AgentInstallSteps } from '@/components/agent-install-steps';
-import type { AgentPlatform } from '@/lib/agent-install';
+import { CPANEL_STATS_COMMAND, type AgentPlatform } from '@/lib/agent-install';
+import { hasAgent, monitorAddress } from '@/lib/monitor-type';
 
 type PlatformId = 'linux' | 'openwrt' | 'windows' | 'cpanel' | 'docker';
 const PLATFORM_IDS: readonly PlatformId[] = ['linux', 'openwrt', 'windows', 'cpanel', 'docker'];
@@ -37,7 +39,7 @@ interface PlatformInstaller {
   badge: string;
   icon: any;
   desc: string;
-  /** One command - only for what is not an agent (cPanel stats). */
+  /** One block to paste - only for what is not an agent (cPanel stats). */
   command?: string;
   extraNote?: string;
   /** Agent platforms get the full install steps instead of one command. */
@@ -54,40 +56,31 @@ export function ApiAgentsPage() {
     const asked = searchParams.get('platform');
     return (PLATFORM_IDS as readonly string[]).includes(asked ?? '') ? (asked as PlatformId) : 'linux';
   });
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const { copy, copied, copyLabel } = useCopy();
   const [agents, setAgents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
-  useEffect(() => {
+  const load = useCallback(() => {
+    setLoading(true);
     appApi
       .getMonitors()
       .then((rows) => {
         const list = Array.isArray(rows) ? rows : ((rows as any)?.monitors ?? []);
-        const agentMonitors = list.filter((m: any) => {
-          const type = (m.type || '').toLowerCase();
-          return (
-            type === 'openwrt' ||
-            type === 'vps' ||
-            type === 'agent' ||
-            type === 'router' ||
-            m.agentLastSeen != null ||
-            Boolean(m.details?.agent_version) ||
-            Boolean(m.details?.cpanel_stats)
-          );
-        });
-        setAgents(agentMonitors);
+        setAgents(list.filter(hasAgent));
+        setLoadFailed(false);
       })
       // Not an empty list: "no registered agents" would be a claim about the
       // fleet, made because one request failed.
       .catch(() => setLoadFailed(true))
       .finally(() => setLoading(false));
   }, []);
+  useEffect(load, [load]);
 
   if (!session?.authenticated) {
     return (
       <Panel bodyClassName="grid place-items-center gap-4 py-12 text-center">
         <div className="space-y-1">
-          <p className="font-semibold text-lg">{t('api_agents.login_required_title', 'Přihlášení vyžadováno')}</p>
+          <p className="font-semibold text-lg">{t('common.login_required', 'Přihlášení vyžadováno')}</p>
           <p className="text-muted-foreground text-sm max-w-md">
             {t(
               'api_agents.login_required_desc',
@@ -146,15 +139,12 @@ export function ApiAgentsPage() {
       icon: Globe,
       desc: t(
         'api_agents.desc_cpanel',
-        'Stáhněte cpanel_stats.php do kořenového adresáře hostingu pro veřejný sběr diskového prostoru, RAM a MySQL zátěže.'
+        'Není to agent, ale skript v kořenové složce webu. Monitoring z něj při kontrole webu čte disk, paměť, procesy a databázi hostingu. Bez klíče neodpoví nikomu.'
       ),
-      // The source, not this server's copy: here the script runs, and asked
-      // without its key it answers 403 instead of handing out its code.
-      command:
-        'wget -O cpanel_stats.php https://raw.githubusercontent.com/BKPepe/monitoring/main/apps/status/cpanel_stats.php',
+      command: CPANEL_STATS_COMMAND,
       extraNote: t(
         'api_agents.note_cpanel',
-        'URL k souboru s vaším tajným klíčem pak zadejte v nastavení monitoru, v části Nastavení webu a cPanelu.'
+        'Příkazy spusťte v kořenové složce webu, třeba v Terminálu cPanelu. Poslední vypíše klíč. Do nastavení monitoru toho webu, v části Nastavení webu a cPanelu, pak zadejte adresu skriptu a za ni ?key= a ten klíč.'
       ),
     },
     {
@@ -171,12 +161,6 @@ export function ApiAgentsPage() {
   ];
 
   const currentPlatform = platforms.find((p) => p.id === selectedPlatform) ?? platforms[0];
-
-  const handleCopy = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(id);
-    setTimeout(() => setCopiedKey(null), 2000);
-  };
 
   // The server is the source of truth: it compares the reported version with the
   // agent FILE's version (agentUpdateAvailable/agentLatestVersion). This used to
@@ -243,12 +227,10 @@ export function ApiAgentsPage() {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => handleCopy(currentPlatform.id, currentPlatform.command ?? '')}
+                onClick={() => void copy(currentPlatform.command ?? '', currentPlatform.id)}
               >
-                {copiedKey === currentPlatform.id ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-                {copiedKey === currentPlatform.id
-                  ? t('common.copied', 'Zkopírováno!')
-                  : t('api_agents.copy_cmd', 'Kopírovat příkaz')}
+                {copied(currentPlatform.id) ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                {copyLabel(t('api_agents.copy_cmd', 'Kopírovat příkaz'), currentPlatform.id)}
               </Button>
             )}
           </div>
@@ -256,18 +238,18 @@ export function ApiAgentsPage() {
           <p className="text-xs text-muted-foreground leading-relaxed">{currentPlatform.desc}</p>
 
           {currentPlatform.command && (
-            <div className="bg-card flex items-center justify-between overflow-x-auto rounded-lg border border-border p-3 font-mono text-xs break-all select-all">
+            <pre className="bg-card rounded-lg border border-border p-3 font-mono text-xs break-all whitespace-pre-wrap select-all">
               <code>{currentPlatform.command}</code>
-            </div>
+            </pre>
           )}
           {currentPlatform.steps && <AgentInstallSteps key={currentPlatform.id} platforms={currentPlatform.steps} />}
 
           {currentPlatform.extraNote && (
-            <p className="text-warning bg-warning/10 border-warning/30 flex items-start gap-2 rounded-md border p-2.5 text-2xs">
-              <Lightbulb aria-hidden="true" className="mt-px size-3.5 shrink-0" />
+            <p className="text-muted-foreground flex items-start gap-2 text-xs leading-relaxed">
+              <Lightbulb aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
               <span>
-                <strong>{t('api_agents.setup_note_label', 'Poznámka k nastavení:')}</strong>{' '}
-                <span className="font-mono">{currentPlatform.extraNote}</span>
+                <strong className="text-foreground">{t('api_agents.setup_note_label', 'Poznámka k nastavení:')}</strong>{' '}
+                {currentPlatform.extraNote}
               </span>
             </p>
           )}
@@ -320,7 +302,7 @@ export function ApiAgentsPage() {
           {loading ? (
             <LoadingState size="inline" label={t('api_agents.loading', 'Načítám agenty…')} />
           ) : loadFailed ? (
-            <ErrorState message={t('api_agents.load_failed', 'Seznam agentů se nepodařilo načíst.')} />
+            <ErrorState message={t('api_agents.load_failed', 'Seznam agentů se nepodařilo načíst.')} onRetry={load} />
           ) : agents.length === 0 ? (
             <EmptyState
               boxed
@@ -336,6 +318,7 @@ export function ApiAgentsPage() {
               const autoUpdateRaw = a.details?.auto_update;
               const autoUpdateKnown = autoUpdateRaw !== undefined && autoUpdateRaw !== null;
               const autoUpdateEnabled = autoUpdateRaw === 1 || autoUpdateRaw === '1' || autoUpdateRaw === true;
+              const address = monitorAddress(a);
 
               return (
                 <div
@@ -410,8 +393,13 @@ export function ApiAgentsPage() {
                   </div>
 
                   <p className="text-muted-foreground figure text-2xs">
-                    OS: <span className="text-foreground font-semibold">{a.os || '—'}</span> ·{' '}
-                    {t('common.target', 'Cíl')}: <span className="text-foreground">{a.target}</span>
+                    OS: <span className="text-foreground font-semibold">{a.os || '—'}</span>
+                    {address && (
+                      <>
+                        {' '}
+                        · {t('common.target', 'Cíl')}: <span className="text-foreground">{address}</span>
+                      </>
+                    )}
                   </p>
 
                   {isOutdated && (

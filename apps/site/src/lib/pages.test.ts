@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { experimental_AstroContainer as AstroContainer } from 'astro/container';
 import { JSDOM } from 'jsdom';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { dicts } from '../i18n';
 
 /**
  * Every page of the site as a visitor gets it, in both languages. The words
@@ -54,6 +55,16 @@ function broken(href: string, from: string): string | null {
 }
 
 describe('každá stránka v obou jazycích', () => {
+  // The list of releases comes by a script. Without one the page said "loading" for ever.
+  it('stránka změn bez JavaScriptu neslibuje, že se něco načítá', () => {
+    for (const lang of ['en', 'cs'] as const) {
+      const list = pages.get(lang === 'cs' ? '/cs/changelog/' : '/changelog/')?.getElementById('release-list') ?? null;
+      const { noScript, waiting } = dicts[lang].changelog.releases;
+      expect(text(list)).toBe(noScript.replace(/\s+/g, ' '));
+      expect(list?.dataset.waiting).toBe(waiting);
+    }
+  });
+
   it('je tu všech čtrnáct a mluví svým jazykem', () => {
     expect(pages.size).toBe(14);
     for (const [path, doc] of pages) {

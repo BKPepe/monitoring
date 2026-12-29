@@ -263,7 +263,13 @@ export interface MetricDetail {
    * A counter's latest is its latest increment, null when that is unknown.
    */
   related: { key: string; label: string; unit: string; latest: number | null }[];
+  /** As far back as asked. `label` is what was recorded with the event, and its type when nothing was. */
   events: { t: number; type: string; label: string }[];
+  /**
+   * When a router's primary line was down, in ms, sent with `net` and
+   * `net_lte`. `to: null` = it lasts. Absent on an older server.
+   */
+  wanDown?: { from: number; to: number | null }[];
 }
 
 /**
@@ -1067,6 +1073,8 @@ export interface OutgoingMessage {
   status: string | null;
   channel: string;
   recipient: string | null;
+  /** Whose chat in Telegram the recipient is, `null` when it is nobody's own. Missing from an older server. */
+  account?: string | null;
   subject: string | null;
   /** E-mail only: `smtp` = a server acknowledged it, `fallback` = handed to the local mailer. */
   method: string | null;
@@ -1081,6 +1089,36 @@ export interface OutgoingMessage {
   /** Why it failed, or why it is unconfirmed. */
   error: string | null;
   atIso: string;
+}
+
+/** The account's own chat in Telegram, as `my_profile` and the telegram_* actions describe it. */
+export interface OwnTelegram {
+  /** An administrator saved the token of a bot. */
+  bot: boolean;
+  /** Who the chat is with. `null` = none is linked. */
+  name: string | null;
+  linkedAt: string | null;
+  /** The account's own switch. */
+  notifications: boolean;
+  /** Until when a code waits for Start. `null` = none does. */
+  waitsUntil: string | null;
+  /** The shared chat of the settings is the same one, so nothing comes twice. */
+  shared: boolean;
+  /** How the last message to it ended, `reason` in Telegram's own words. `null` = none was sent yet. */
+  last: { result: 'sent' | 'unknown' | 'failed'; at: string; reason: string | null } | null;
+}
+
+/**
+ * Why the bot cannot be used: there is none, Telegram does not know its token,
+ * somebody else reads its messages, or Telegram gave no usable answer.
+ */
+export type TelegramProblem = 'no_bot' | 'token' | 'taken' | 'no_answer';
+
+/** What each telegram_* action answers. `url` opens the bot with a new code. */
+export interface TelegramAnswer {
+  telegram: OwnTelegram;
+  url: string | null;
+  problem: TelegramProblem | null;
 }
 
 /** Counts over one time window, as the log's `summary` returns them. */
@@ -1161,6 +1199,8 @@ export interface SiteHealth {
   configOutput: ConfigOutput | null;
   /** `null` before the cron's first check (or from an older server). */
   selfCheck?: SelfCheck | null;
+  /** The hidden files of the package that are not on the server. An older one does not say. */
+  missingFiles?: string[];
 }
 
 /** What `action=update_status` returns. */

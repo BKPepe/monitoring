@@ -55,6 +55,53 @@ it('chybu hlídač řekne i z mezipaměti, stále jako 503', async () => {
   expect(upstream).toHaveBeenCalledTimes(1);
 });
 
+it('ohlášený výpadek jde do připojené KV a stav hlídače řekne, že ji má', async () => {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const kept = new Map<string, string>();
+  const kv = {
+    get: async (key: string) => kept.get(key) ?? null,
+    put: async (key: string, value: string) => void kept.set(key, value),
+  };
+  const env = {
+    WATCHDOG_DISCORD_WEBHOOK: 'https://discord.example.test/hook',
+    WATCHDOG_STATE: kv as unknown as KVNamespace,
+  };
+  upstream.mockImplementation(async (url: string) =>
+    url === env.WATCHDOG_DISCORD_WEBHOOK
+      ? new Response(null, { status: 204 })
+      : Response.json({ stale: true, lastRunAt: '2026-12-26T09:00:00Z', ageSecs: 3600 })
+  );
+  await worker.scheduled({} as ScheduledController, env);
+  expect([...kept.values()].map((entry) => JSON.parse(entry))).toEqual([
+    expect.objectContaining({ healthy: false, lastRunAt: '2026-12-26T09:00:00Z' }),
+  ]);
+
+  const state = async (bindings: object) => {
+    const res = await worker.fetch(new Request('https://api.example.test/api/watchdog'), bindings, undefined);
+    return ((await res.json()) as { stateStoreConfigured: boolean }).stateStoreConfigured;
+  };
+  expect([await state(env), await state({})]).toEqual([true, false]);
+});
+
+it('zkušební zpráva odejde jen s tokenem a v jazyce hlídače', async () => {
+  const env = {
+    WATCHDOG_TEST_TOKEN: 'token',
+    WATCHDOG_DISCORD_WEBHOOK: 'https://discord.example.test/hook',
+    WATCHDOG_LANG: 'en',
+  };
+  const send = (token: string) => {
+    const headers = { Authorization: `Bearer ${token}` };
+    const url = 'https://api.example.test/api/watchdog/test';
+    return worker.fetch(new Request(url, { method: 'POST', headers }), env, undefined);
+  };
+  expect((await send('other')).status).toBe(404);
+  expect(upstream).not.toHaveBeenCalled();
+  expect((await send('token')).status).toBe(200);
+  expect(upstream.mock.calls.map(([url, init]) => [url, JSON.parse(init.body).content.split(' - ')[0]])).toEqual([
+    [env.WATCHDOG_DISCORD_WEBHOOK, '🧪 **A test of the watchdog**'],
+  ]);
+});
+
 it('každý dotaz na GitHub má časový limit', async () => {
   for (const path of ['/api/versions', '/api/changelog', '/api/agents']) {
     upstream.mockClear();

@@ -68,7 +68,7 @@ describe('NotificationHealthBanner', () => {
           recipient: 'p…@example.com',
           state: 'unknown',
           count: 5,
-          lastReason: "Handed to the hosting's mail(); nothing confirmed delivery.",
+          lastReason: "Handed to the hosting's mail(), nothing confirmed delivery.",
           lastSentAtIso: null,
         }),
       ],
@@ -80,7 +80,7 @@ describe('NotificationHealthBanner', () => {
     const banner = await screen.findByRole('alert');
     expect(banner.className).toContain('border-down');
     expect(banner.textContent).toContain('Upozornění někomu nedoráží');
-    expect(banner.textContent).toContain('whatsapp: Neodesláno');
+    expect(banner.textContent).toContain('WhatsApp: Neodesláno');
     expect(banner.textContent).toContain('admin (•••456)');
     expect(banner.textContent).toContain('2× za sebou');
     expect(banner.textContent).toContain('CallMeBot 209: Quota exceeded or banned');

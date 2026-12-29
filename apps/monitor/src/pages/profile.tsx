@@ -3,17 +3,20 @@ import { KeyRound, Link2, LockKeyhole, Save, UserRound } from 'lucide-react';
 import { Panel } from '@/components/ui/panel';
 import { Pill } from '@/components/ui/pill';
 import { PageHeader } from '@/components/layout/page-header';
+import { useUnsaved } from '@/components/layout/shell-context';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { GithubIcon, GoogleIcon } from '@/components/ui/brand-icons';
 import { TotpSection } from '@/components/totp-section';
 import { SubscriptionsCard } from '@/components/subscriptions-card';
+import { TelegramCard } from '@/components/telegram-card';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { resolveUrl } from '@/api/http-source';
 import { OAUTH_LABELS, oauthLabel, oauthLinkUrl, oauthProblemText, readOauthOutcome } from '@/lib/oauth';
 import { LoadingState, ErrorState } from '@/components/ui/states';
-import { apiBody } from '@/api/app-api';
+import { apiAnswer } from '@/api/app-api';
+import type { OwnTelegram } from '@/api/types';
 
 interface MyProfile {
   username: string;
@@ -26,6 +29,8 @@ interface MyProfile {
   totpEnabled: boolean;
   totpRecoveryRemaining?: number | null;
   oauthProvider: string | null;
+  /** Missing from an older server. */
+  telegram?: OwnTelegram;
 }
 
 /**
@@ -57,8 +62,13 @@ export function ProfilePage() {
     if (session?.authenticated) load();
   }, [session?.authenticated, load]);
 
+  const setTelegram = React.useCallback(
+    (telegram: OwnTelegram) => setProfile((was) => was && { ...was, telegram }),
+    []
+  );
+
   if (sessionLoading) {
-    return <LoadingState label={t('profile.loading', 'Načítám…')} size="page" />;
+    return <LoadingState label={t('common.loading', 'Načítám…')} size="page" />;
   }
 
   if (!session?.authenticated) {
@@ -87,10 +97,10 @@ export function ProfilePage() {
       />
 
       {notice && <div className="border-up/30 bg-up/12 text-up rounded-lg border px-3 py-2 text-sm">{notice}</div>}
-      {error && <ErrorState message={error} />}
+      {error && <ErrorState message={error} onRetry={load} />}
 
       {profile === null && !error ? (
-        <LoadingState label={t('profile.loading', 'Načítám…')} />
+        <LoadingState label={t('common.loading', 'Načítám…')} />
       ) : profile !== null ? (
         <>
           <ProfileForm
@@ -114,9 +124,19 @@ export function ProfilePage() {
             }}
           />
           <OauthCard profile={profile} onChanged={load} />
-          {/* A monitor without a stored choice follows these two switches. */}
+          {profile.telegram && (
+            <TelegramCard telegram={profile.telegram} isAdmin={session.user?.role === 'admin'} onChange={setTelegram} />
+          )}
+          {/* A monitor without a stored choice follows the first two switches.
+              A chat in Telegram adds a column, and its switch a note. */}
           <SubscriptionsCard
-            profileSwitches={`sms:${Number(profile.smsNotifications)} whatsapp:${Number(profile.whatsappNotifications)}`}
+            profileSwitches={[
+              `sms:${Number(profile.smsNotifications)}`,
+              `whatsapp:${Number(profile.whatsappNotifications)}`,
+              ...((profile.telegram?.name ?? null) === null
+                ? []
+                : [`telegram:${Number(profile.telegram?.notifications)}`]),
+            ].join(' ')}
           />
         </>
       ) : null}
@@ -137,6 +157,9 @@ function ProfileForm({ profile, onSaved }: { profile: MyProfile; onSaved: (passw
   const [confirmPassword, setConfirmPassword] = React.useState('');
   const [saving, setSaving] = React.useState(false);
   const [formError, setFormError] = React.useState<string | null>(null);
+  const form = JSON.stringify([email, phone, smsNotifications, whatsappNotifications, emailLang]);
+  const [saved, setSaved] = React.useState(form);
+  useUnsaved(form !== saved || whatsappApikey !== '' || newPassword !== '' || confirmPassword !== '');
   // A password reset goes to this address, so the server wants the current
   // password for it as well as for a new password. The field exists only then.
   const emailChanged = email.trim() !== (profile.email ?? '');
@@ -170,9 +193,9 @@ function ProfileForm({ profile, onSaved }: { profile: MyProfile; onSaved: (passw
           oldPassword,
         }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
       const passwordChanged = newPassword !== '';
+      setSaved(form);
       setWhatsappApikey('');
       setOldPassword('');
       setNewPassword('');
@@ -192,7 +215,7 @@ function ProfileForm({ profile, onSaved }: { profile: MyProfile; onSaved: (passw
         title={t('profile.contact_title', 'Kontaktní údaje a notifikace')}
         hint={
           <>
-            {t('profile.username_label', 'Uživatelské jméno')}: <strong>{profile.username}</strong>
+            {t('users.field_username', 'Uživatelské jméno')}: <strong>{profile.username}</strong>
           </>
         }
         bodyClassName="space-y-4"
@@ -222,7 +245,13 @@ function ProfileForm({ profile, onSaved }: { profile: MyProfile; onSaved: (passw
               }
             />
           </Field>
-          <Field label={t('profile.email_lang', 'Jazyk e-mailů')}>
+          <Field
+            label={
+              (profile.telegram?.name ?? null) === null
+                ? t('profile.email_lang', 'Jazyk e-mailů')
+                : t('profile.email_lang_telegram', 'Jazyk e-mailů a zpráv do Telegramu')
+            }
+          >
             <select
               value={emailLang}
               onChange={(e) => setEmailLang(e.target.value)}
@@ -368,8 +397,7 @@ function OauthCard({ profile, onChanged }: { profile: MyProfile; onChanged: () =
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
       setUnlinking(false);
       setPassword('');
       onChanged();

@@ -51,6 +51,11 @@ describe('filterAssets', () => {
     expect(filterAssets(inventory, { query: 'mc.bloodkings' })?.map((a) => a.name)).toEqual(['Minecraft']);
   });
 
+  it('finds a name typed with some of its accents or none', () => {
+    const accents = [{ name: 'Síť v kanceláři', hostname: null, status: 'up' as const }];
+    expect(filterAssets(accents, { query: ' SÍT v kancelari ' })).toEqual(accents);
+  });
+
   it('combines both instead of letting one override the other', () => {
     expect(filterAssets(inventory, { query: 'bloodkings', status: 'up' })?.map((a) => a.name)).toEqual([
       'BloodKings.eu',

@@ -15,7 +15,7 @@ import { Panel } from '@/components/ui/panel';
 import { Pill, type PillTone } from '@/components/ui/pill';
 import { ErrorState, Skeleton } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
-import { diskVerdict, tempLabel, tempTone } from '@/lib/disk-health';
+import { diskVerdict, fullTone, isImage, tempLabel, tempTone } from '@/lib/disk-health';
 import type { ScoredHealth } from '@/lib/health';
 import { formatDuration, formatNumber } from '@/lib/metric-format';
 import { rateChannelBusy } from '@/lib/signal-quality';
@@ -25,7 +25,7 @@ import { wanLinkState } from '@/lib/wan-link';
 import { bandLabel, radioGenerationLabel } from '@/lib/wifi-profile';
 import { cn } from '@/lib/utils';
 import { tapArea } from '@/components/ui/button';
-import { localStamp } from '@/lib/local-stamp';
+import { serverStamp, stampText } from '@/lib/public-time';
 import type { MaintenanceState } from '@/lib/maintenance';
 
 /**
@@ -77,6 +77,7 @@ export function AssetHeaderPanel({
   statusKey,
   maintenance,
   maintenanceStart,
+  maintenanceEnd,
   archived,
   health,
   actions,
@@ -93,12 +94,17 @@ export function AssetHeaderPanel({
   maintenance: MaintenanceState;
   /** When a scheduled window begins, as the server sent it. */
   maintenanceStart: string | null;
+  /** When the window ends by itself, null when somebody has to end it. */
+  maintenanceEnd: string | null;
   archived: boolean;
   health: AssetHealthState;
   /** The desktop buttons and the phone's overflow menu. */
   actions: React.ReactNode;
 }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
+  const stamp = (at: Date | null) => at && stampText(at, now, lang);
+  const begins = stamp(serverStamp(maintenanceStart));
+  const ends = stamp(serverStamp(maintenanceEnd));
   const meta = statusMeta(statusKey);
   const scored = health.status === 'ok' ? health.health : null;
   const [scoreOpen, setScoreOpen] = React.useState(false);
@@ -163,19 +169,25 @@ export function AssetHeaderPanel({
           <p className="text-muted-foreground mt-0.5 text-sm break-words">{subtitle}</p>
           {server && <ServerLine server={server} now={now} className="mt-1" />}
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {/* One status vocabulary (C-11): "Agent mlčí" and "Čeká na data" are two states. */}
-            <Pill tone={PILL[meta.variant]} dot pulse={statusKey === 'up'}>
-              {statusLabel(statusKey, t)}
-            </Pill>
-            {maintenance === 'active' && <Pill tone="info">{t('common.maintenance', 'Údržba')}</Pill>}
+            {/* One status vocabulary (C-11): "Agent mlčí" and "Čeká na data" are two states.
+                An archived one has none, it only had one when it was put away. */}
+            {!archived && (
+              <Pill tone={PILL[meta.variant]} dot pulse={statusKey === 'up'}>
+                {statusLabel(statusKey, t)}
+              </Pill>
+            )}
+            {/* Without an end it would only say the word of the state again. */}
+            {maintenance === 'active' && (ends || statusKey !== 'maintenance') && (
+              <Pill tone="info">
+                {ends
+                  ? t('asset.maintenance_until', { to: ends }, `Údržba do ${ends}`)
+                  : t('common.maintenance', 'Údržba')}
+              </Pill>
+            )}
             {maintenance === 'scheduled' && (
               <Pill tone="neutral">
-                {maintenanceStart
-                  ? t(
-                      'asset.maintenance_scheduled',
-                      { from: localStamp(maintenanceStart) },
-                      `Údržba od ${localStamp(maintenanceStart)}`
-                    )
+                {begins
+                  ? t('asset.maintenance_scheduled', { from: begins }, `Údržba od ${begins}`)
                   : t('asset.maintenance_scheduled_bare', 'Naplánovaná údržba')}
               </Pill>
             )}
@@ -230,7 +242,7 @@ export function AssetHeaderPanel({
               onClick={() => setScoreOpen((v) => !v)}
               className="text-muted-foreground hover:text-foreground focus-visible:ring-ring ml-auto inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium focus-visible:ring-2 focus-visible:outline-none"
             >
-              {scoreOpen ? t('alert_strip.hide', 'Skrýt') : t('alert_strip.details', 'Podrobnosti')}
+              {scoreOpen ? t('common.hide', 'Skrýt') : t('common.details', 'Podrobnosti')}
               <ChevronDown
                 aria-hidden="true"
                 className={cn('size-4 transition-transform', scoreOpen && 'rotate-180')}
@@ -240,7 +252,8 @@ export function AssetHeaderPanel({
           <div id={scoreId} className={cn('gap-4 lg:grid lg:grid-cols-2 lg:gap-8', scoreOpen ? 'grid' : 'hidden')}>
             <HealthBreakdown components={scored.components} />
             <div className="lg:border-border min-w-0 lg:border-l lg:pl-8">
-              <HealthDeductions deductions={scored.deductions} />
+              {/* All of them: the line above says how many there are. */}
+              <HealthDeductions deductions={deductions} limit={deductions.length} />
             </div>
           </div>
         </div>
@@ -282,7 +295,7 @@ function HeaderRing({ health, name }: { health: AssetHealthState; name: string }
       // The grade beside the small ring: 'sm' leaves it out by default.
       showGrade
       className="flex-row"
-      caption={t('asset.health_caption', { name }, `Zdraví: ${name}`)}
+      caption={t('common.health_of', { name }, `Zdraví: ${name}`)}
     />
   );
 }
@@ -646,7 +659,7 @@ export function WifiSummaryPanel({
             tapArea
           )}
         >
-          {t('asset.wifi_details', 'Podrobnosti')}
+          {t('common.details', 'Podrobnosti')}
           <ChevronRight aria-hidden="true" className="size-3.5" />
         </button>
       }
@@ -771,11 +784,14 @@ const TONE_PILL: Record<'up' | 'warning' | 'down' | 'muted', PillTone> = {
 export function StorageSummaryPanel({
   d,
   old,
+  limit,
   onOpen,
   className,
 }: {
   d: Record<string, any>;
   old: boolean;
+  /** How full a file system may be before the monitor's message, in %. */
+  limit: number;
   onOpen: () => void;
   className?: string;
 }) {
@@ -799,14 +815,16 @@ export function StorageSummaryPanel({
             tapArea
           )}
         >
-          {t('asset.wifi_details', 'Podrobnosti')}
+          {t('common.details', 'Podrobnosti')}
           <ChevronRight aria-hidden="true" className="size-3.5" />
         </button>
       }
     >
       <ul className="flex flex-col gap-2">
         {disks.map((disk) => {
-          const used = (disk.partitions ?? []).map((p) => num(p.used_pct)).filter((v): v is number => v != null);
+          const used = (disk.partitions ?? [])
+            .map((p) => (isImage(p.fstype) ? null : num(p.used_pct)))
+            .filter((v): v is number => v != null);
           const fullest = used.length > 0 ? Math.max(...used) : null;
           const verdict = diskVerdict(disk);
           const temp = tempTone(disk);
@@ -824,7 +842,7 @@ export function StorageSummaryPanel({
                   min={0}
                   max={100}
                   value={fullest}
-                  tone={fullest == null ? null : fullest >= 90 ? 'down' : fullest >= 75 ? 'warning' : null}
+                  tone={fullTone(fullest, limit)}
                   label={t('asset.disk_used', 'Zaplnění')}
                   valueText={fullest == null ? '—' : `${formatNumber(fullest, lang, 0)} %`}
                   className="flex-1"
@@ -853,5 +871,5 @@ function verdictWord(tone: 'up' | 'warning' | 'down' | 'muted', t: T): string {
   if (tone === 'up') return t('asset.smart_ok_word', 'v pořádku');
   if (tone === 'down') return t('asset.smart_failing_word', 'selhává');
   if (tone === 'warning') return t('asset.smart_check_word', 'ke kontrole');
-  return t('asset.smart_unknown_word', 'neměřeno');
+  return t('common.not_measured', 'neměřeno');
 }

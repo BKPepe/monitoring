@@ -34,8 +34,11 @@ jobs:
           node-version: '22'
           check-latest: true
 
+      # Without a file node --test passes, failglob makes that an error.
       - name: Testy kořenových souborů
-        run: node --test root/*.test.mjs
+        run: |
+          shopt -s failglob
+          node --test root/*.test.mjs
 
       - name: Sestavit soubory k nahrání
         run: node root/deploy.mjs build "$RUNNER_TEMP/root"
@@ -71,14 +74,22 @@ jobs:
         run: node root/deploy.mjs statuses "$RUNNER_TEMP/before.json"
 
       # One curl, one FTP login, one file per -T. The error pages go up before
-      # the .htaccess lines that point at them.
+      # the .htaccess lines that point at them. When those lines change, a copy
+      # of the portal's file as it was goes next to public_html. No visitor can
+      # open it there, and it outlives this runner.
       - name: Nahrát pojmenované soubory
+        env:
+          ACTION: ${{ steps.htaccess.outputs.action }}
         run: |
           set -eu
           B="$RUNNER_TEMP/root"
           U="ftp://$FTP_SERVER/public_html"
+          copy=()
+          if [ "$ACTION" = inserted ] || [ "$ACTION" = updated ]; then
+            copy=(-T "$RUNNER_TEMP/htaccess.live" "ftp://$FTP_SERVER/htaccess.before-deploy")
+          fi
           curl --silent --show-error --ssl-reqd --ftp-pasv --ftp-create-dirs --connect-timeout 20 --max-time 300 \
-            --user "$FTP_USERNAME:$FTP_PASSWORD" \
+            --user "$FTP_USERNAME:$FTP_PASSWORD" "${copy[@]}" \
             -T "$B/errors/403.html" "$U/errors/403.html" \
             -T "$B/errors/404.html" "$U/errors/404.html" \
             -T "$B/errors/410.html" "$U/errors/410.html" \
@@ -91,26 +102,11 @@ jobs:
 
       # A line the server rejects turns the whole host into 500 - the portal,
       # /app/ and /status/. So the pages probed above must answer the same
-      # afterwards; if they do not, the downloaded original goes straight back.
+      # afterwards, and if they do not, the script puts the original back.
       - name: Nahrát .htaccess (jen při změně bloku) a ověřit, že web běží dál
         if: steps.htaccess.outputs.action == 'inserted' || steps.htaccess.outputs.action == 'updated'
-        env:
-          ACTION: ${{ steps.htaccess.outputs.action }}
         run: |
-          set -u
-          put() {
-            curl --silent --show-error --ssl-reqd --ftp-pasv --connect-timeout 20 --max-time 120 \
-              --user "$FTP_USERNAME:$FTP_PASSWORD" -T "$1" "ftp://$FTP_SERVER/public_html/.htaccess"
-          }
-          restore() {
-            echo "::error::$1 - restoring the original public_html/.htaccess"
-            put "$RUNNER_TEMP/htaccess.live" || echo "::error::RESTORE FAILED - put the portal's .htaccess back by hand now"
-            exit 1
-          }
-          put "$RUNNER_TEMP/htaccess.new" || restore "uploading .htaccess failed"
-          sleep 5
-          node root/deploy.mjs same-statuses "$RUNNER_TEMP/before.json" || restore "the site answers differently after the .htaccess change"
-          echo "root .htaccess: $ACTION, pages answer as before"
+          bash root/put-htaccess.sh "$RUNNER_TEMP/htaccess.live" "$RUNNER_TEMP/htaccess.new" "$RUNNER_TEMP/before.json"
 
       - name: Ověřit živé soubory (robots, sitemap, chybové stránky, security.txt)
         env:

@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useState } from 'react';
 import { withCountedWords } from '@/lib/plural';
+import { reloadIsComing } from '@/lib/stale-build';
+import { addEnglish } from './english-half';
 import { readInitialLanguage } from './initial-language';
 
 export type Language = 'cs' | 'en';
@@ -25,6 +27,28 @@ const translations: Record<string, { cs: string; en: string }> = {
   'nav.settings': { cs: 'Nastavení', en: 'Settings' },
 
   // Common UI
+  'common.loading': { cs: 'Načítám…', en: 'Loading…' },
+  'common.not_measured': { cs: 'neměřeno', en: 'not measured' },
+  'common.days_30': { cs: '30 dní', en: '30 days' },
+  'common.days_7': { cs: '7 dní', en: '7 days' },
+  'common.days_90': { cs: '90 dní', en: '90 days' },
+  'common.critical': { cs: 'Kritické', en: 'Critical' },
+  'common.login_required': { cs: 'Přihlášení vyžadováno', en: 'Login Required' },
+  'common.outage': { cs: 'Výpadek', en: 'Outage' },
+  'common.disk': { cs: 'Disk', en: 'Disk' },
+  'common.health_of': { cs: 'Zdraví: {name}', en: 'Health: {name}' },
+  'common.copy': { cs: 'Kopírovat', en: 'Copy' },
+  'common.other': { cs: 'Ostatní', en: 'Other' },
+  'common.monitor': { cs: 'Monitor', en: 'Monitor' },
+  'common.yes': { cs: 'ano', en: 'yes' },
+  'common.no_permission': { cs: 'Nedostatečná oprávnění', en: 'Insufficient Permissions' },
+  'common.failed': { cs: 'Operace se nepodařila.', en: 'The operation failed.' },
+  'common.version': { cs: 'Verze {version}', en: 'Version {version}' },
+  'common.details': { cs: 'Podrobnosti', en: 'Details' },
+  'common.off': { cs: 'Vypnuto', en: 'Off' },
+  'common.description': { cs: 'Popis', en: 'Description' },
+  'common.hide': { cs: 'Skrýt', en: 'Hide' },
+  'common.state': { cs: 'Stav', en: 'State' },
   'common.saving': { cs: 'Ukládám…', en: 'Saving…' },
   'common.save': { cs: 'Uložit změny', en: 'Save Changes' },
   'common.cancel': { cs: 'Zrušit', en: 'Cancel' },
@@ -69,7 +93,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Kdo se přihlásil, kdo co změnil. Včetně neúspěšných pokusů.',
     en: 'Who signed in, who changed what. Failed attempts included.',
   },
-  'uaudit.loading': { cs: 'Načítám…', en: 'Loading…' },
   'uaudit.empty': {
     cs: 'Zatím žádné záznamy. Přibudou při prvním přihlášení nebo změně nastavení.',
     en: 'No entries yet. They appear on the first sign-in or settings change.',
@@ -79,7 +102,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'uaudit.col_time': { cs: 'Čas', en: 'Time' },
   'uaudit.col_action': { cs: 'Akce', en: 'Action' },
   'uaudit.col_actor': { cs: 'Kdo', en: 'Who' },
-  'uaudit.col_detail': { cs: 'Detail', en: 'Detail' },
   'uaudit.col_ip': { cs: 'IP', en: 'IP' },
   'uaudit.col_agent': { cs: 'Klient', en: 'Client' },
   'uaudit.login_success': { cs: 'Přihlášení', en: 'Sign-in' },
@@ -100,6 +122,11 @@ const translations: Record<string, { cs: string; en: string }> = {
   'help.how': { cs: 'Jak:', en: 'How:' },
   'help.source': { cs: 'Odkud:', en: 'Source:' },
   'help.caveat': { cs: 'Pozor:', en: 'Note:' },
+  'storage.smart': { cs: 'Zdraví disků (SMART)', en: 'Disk health (SMART)' },
+  'storage.smart_install': {
+    cs: 'Jakmile na stroji bude balíček smartmontools, začne agent zdraví disků hlásit sám.',
+    en: 'Once the machine has the smartmontools package, the agent starts reporting disk health by itself.',
+  },
   'storage.filesystems': { cs: 'Připojené oddíly', en: 'Mounted filesystems' },
   'storage.devices': { cs: 'Provoz po discích', en: 'Per-disk traffic' },
   'storage.device': { cs: 'Zařízení', en: 'Device' },
@@ -138,7 +165,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'storage.smart_pending': {
     cs: 'SMART se čte poprvé, hodnoty přibudou během několika minut.',
-    en: 'Reading SMART for the first time; values arrive within minutes.',
+    en: 'Reading SMART for the first time. Values arrive within minutes.',
   },
   'storage.smart_not_installed': {
     cs: 'Zdraví disku router nezjistí – chybí smartctl. Nainstalujte: {cmd}',
@@ -149,8 +176,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The disk or its USB enclosure does not pass SMART through.',
   },
   'storage.smart_error': {
-    cs: 'Čtení SMART selhalo; hodnoty jsou z posledního úspěšného čtení ({ago}).',
-    en: 'Reading SMART failed; values are from the last successful reading ({ago}).',
+    cs: 'Čtení SMART selhalo, hodnoty jsou z posledního úspěšného čtení ({ago}).',
+    en: 'Reading SMART failed, the values are from the last successful reading ({ago}).',
   },
   'storage.smart_error_never': {
     cs: 'Čtení SMART selhalo a žádné hodnoty zatím nejsou.',
@@ -161,7 +188,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'smartctl has not answered for over 15 minutes.',
   },
   'storage.smart_not_applicable': { cs: 'Tento typ úložiště SMART nemá.', en: 'This kind of storage has no SMART.' },
-  'storage.not_measured': { cs: 'neměřeno', en: 'not measured' },
   'storage.wear_estimate': { cs: 'odhad z atributu výrobce', en: 'estimate from a vendor attribute' },
   'storage.wear_unknown': { cs: 'neznámé', en: 'unknown' },
   'storage.wear_unknown_nodb': {
@@ -183,7 +209,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'storage.smart_age': { cs: 'SMART změřen {ago}', en: 'SMART read {ago}' },
   'storage.reading_ago': { cs: 'před {span}', en: '{span} ago' },
   'storage.written_daily': { cs: 'Zapsáno za den', en: 'Written per day' },
-  'storage.temperature': { cs: 'Teplota', en: 'Temperature' },
   'storage.temp_limit': { cs: 'limit {limit} °C', en: 'limit {limit} °C' },
   'storage.power_on': { cs: 'Doba provozu', en: 'Power-on time' },
   'storage.power_on_value': { cs: '{days} {days:den|dny|dní} ({hours} h)', en: '{days} {days:day|days} ({hours} h)' },
@@ -225,6 +250,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'storage.selftest_count': { cs: 'Vlastní testy v protokolu: {n}', en: 'Self-tests in the log: {n}' },
   'storage.partition_unmounted': { cs: 'nepřipojený', en: 'not mounted' },
+  'storage.read_only': { cs: 'jen pro čtení', en: 'read-only' },
   'storage.history': { cs: 'Historie disku', en: 'Disk history' },
   'storage.history_error': {
     cs: 'Historii disku se nepodařilo načíst.',
@@ -245,13 +271,9 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Z měření za posledních 7 dní ({from}–{to}) a z aktuálního nastavení. Stejný seznam chodí v pondělním e-mailu.',
     en: 'From the last 7 days of measurements ({from}–{to}) and the current configuration. The same list goes out in the Monday e-mail.',
   },
-  'rec.severity_critical': { cs: 'Kritické', en: 'Critical' },
-  'rec.severity_warning': { cs: 'Varování', en: 'Warning' },
   'rec.severity_info': { cs: 'Pro informaci', en: 'For information' },
   'rec.measured': { cs: 'Zjištěno', en: 'Found' },
   'rec.action': { cs: 'Co udělat', en: 'What to do' },
-  'rec.copy': { cs: 'Kopírovat', en: 'Copy' },
-  'rec.copied': { cs: 'Zkopírováno', en: 'Copied' },
   'rec.open_since': { cs: 'trvá od {date}', en: 'open since {date}' },
   'rec.info_group': { cs: 'Pro informaci ({n})', en: 'For information ({n})' },
   'rec.muted_group': { cs: 'Ztlumená ({n})', en: 'Muted ({n})' },
@@ -269,8 +291,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   'rec.muted_by': { cs: 'Ztlumil(a) {who} dne {date}', en: 'Muted by {who} on {date}' },
   'rec.muted_reason': { cs: 'Důvod: {reason}', en: 'Reason: {reason}' },
   'rec.muted_inactive': {
-    cs: 'Toto doporučení teď neplatí; ztlumení zůstává uložené.',
-    en: 'This recommendation does not apply right now; the mute is kept.',
+    cs: 'Toto doporučení teď neplatí, ztlumení zůstává uložené.',
+    en: 'This recommendation does not apply right now, the mute is kept.',
   },
   'rec.was_muted': { cs: 'Bylo ztlumené, ale závažnost vzrostla.', en: 'It was muted, but its severity rose.' },
   'rec.mute_failed': { cs: 'Ztlumení se nepodařilo uložit.', en: 'The mute could not be saved.' },
@@ -286,7 +308,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'rec.silent': {
     cs: 'Router se delší dobu neozval, doporučení nejde spočítat.',
-    en: 'The router has not reported for a while; recommendations cannot be computed.',
+    en: 'The router has not reported for a while, so recommendations cannot be computed.',
   },
   'rec.error': { cs: 'Doporučení se nepodařilo načíst.', en: 'Could not load recommendations.' },
   // WAN: kde končí rychlost linky (klasifikuje server, appka jen vykresluje).
@@ -308,8 +330,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The speed matches the ceiling of the router WAN port.',
   },
   'wan.verdict.packet_path': {
-    cs: 'Jedno jádro vyčerpalo zpracování paketů v jádře systému. Platí pro provoz, který na routeru končí; přeposílání pro zařízení za routerem se tímhle testem neměří.',
-    en: 'One core ran out of headroom in the kernel network path. This is about traffic terminating on the router; forwarding for the devices behind it is not measured by this test.',
+    cs: 'Jedno jádro vyčerpalo zpracování paketů v jádře systému. Platí pro provoz, který na routeru končí. Přeposílání pro zařízení za routerem se tímhle testem neměří.',
+    en: 'One core ran out of headroom in the kernel network path. This is about traffic terminating on the router. Forwarding for the devices behind it is not measured by this test.',
   },
   'wan.verdict.test_client': {
     cs: 'Jedno jádro vyčerpal samotný měřicí klient – výsledek je dolní mez linky.',
@@ -361,7 +383,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'wan.verdict.tests_disagree': {
     cs: 'Poslední měření se neshodují, společný verdikt z nich nevyjde.',
-    en: 'The last measurements disagree; they give no common verdict.',
+    en: 'The last measurements disagree, they give no common verdict.',
   },
   'wan.verdict.single_server': {
     cs: 'Měřilo se jen proti jednomu serveru – na obvinění linky to nestačí.',
@@ -393,20 +415,12 @@ const translations: Record<string, { cs: string; en: string }> = {
   'wan.loading': { cs: 'Načítám vyhodnocení linky…', en: 'Loading the line verdict…' },
   'wan.error': { cs: 'Vyhodnocení linky se nepodařilo načíst.', en: 'Could not load the line verdict.' },
   'wan.generated_at': { cs: 'Vyhodnoceno: {at}', en: 'Evaluated: {at}' },
-  'wan.download': { cs: 'Stahování', en: 'Download' },
-  'wan.upload': { cs: 'Odesílání', en: 'Upload' },
   'wan.no_tests': { cs: 'Zatím žádné měření.', en: 'No measurement yet.' },
   'wan.based_on': { cs: 'Z {count} měření, poslední {at}.', en: 'From {count} measurement(s), last {at}.' },
   'wan.flag_no_cpu_headroom': {
     cs: 'Tarif sice vyšel, ale router při tom neměl volné jádro – rezervu nemá.',
     en: 'The plan was reached, but no core had headroom left – there is nothing to spare.',
   },
-  'wan.flag_negotiated_below_port_max': {
-    cs: 'Port se domluvil na nižší rychlosti, než umí.',
-    en: 'The port negotiated a lower rate than it supports.',
-  },
-  'wan.not_measured': { cs: 'neměřeno', en: 'not measured' },
-  'wan.yes': { cs: 'ano', en: 'yes' },
   'wan.no': { cs: 'ne', en: 'no' },
   'wan.on': { cs: 'zapnuto', en: 'on' },
   'wan.off': { cs: 'vypnuto', en: 'off' },
@@ -479,10 +493,9 @@ const translations: Record<string, { cs: string; en: string }> = {
   'speed.title': { cs: 'Rychlost linky', en: 'Line speed' },
   'speed.subtitle': {
     cs: 'Měří router pomocí librespeed-cli. Historii drží monitoring, router jen dočasně.',
-    en: 'Measured by the router via librespeed-cli. History lives here; the router keeps it only temporarily.',
+    en: 'Measured by the router via librespeed-cli. History lives here, the router keeps it only temporarily.',
   },
   'speed.line': { cs: 'Linka', en: 'Line' },
-  'speed.line_backup': { cs: 'LTE záloha', en: 'LTE backup' },
   'speed.line_guess': {
     cs: 'Proběhl během výpadku WAN, takže nejspíš přes LTE – odhad, ne měření.',
     en: 'It ran during a WAN outage, so most likely over LTE – a guess, not a measurement.',
@@ -499,7 +512,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'speed.period': { cs: 'Období', en: 'Period' },
   'speed.week': { cs: 'Týden', en: 'Week' },
   'speed.month': { cs: 'Měsíc', en: 'Month' },
-  'speed.year': { cs: 'Rok', en: 'Year' },
   'speed.avg_down': { cs: 'Průměr ↓', en: 'Avg ↓' },
   'speed.avg_up': { cs: 'Průměr ↑', en: 'Avg ↑' },
   'speed.range': { cs: 'Rozsah ↓', en: 'Range ↓' },
@@ -549,10 +561,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'culprits.loading': { cs: 'Hledám, co běželo…', en: 'Looking up what was running…' },
   'culprits.failed': { cs: 'Nepodařilo se načíst.', en: 'Could not load.' },
-  'culprits.disabled': {
-    cs: 'Historie procesů je vypnutá (Nastavení → Obecné → Historie procesů), takže tuhle otázku zatím zodpovědět nejde.',
-    en: 'Process history is switched off (Settings → General → Process history), so this question cannot be answered yet.',
-  },
   'culprits.empty': {
     cs: 'Pro tuhle chvíli nemáme uložené procesy - agent tehdy nehlásil nebo je záznam starší než retence.',
     en: 'No process samples stored for this moment - the agent was not reporting then, or the record is older than the retention.',
@@ -561,8 +569,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'V tomhle okně už zbyly jen záznamy ze špiček a žádná tu nebyla.',
     en: 'Only peak samples remain in this window, and there was no peak here.',
   },
-  'culprits.process': { cs: 'Proces', en: 'Process' },
-  'culprits.memory': { cs: 'Paměť', en: 'Memory' },
   'culprits.window': {
     cs: 'Okno {from} – {to}, nejvyšší naměřená hodnota za tu dobu.',
     en: 'Window {from} - {to}, highest reading in that time.',
@@ -574,8 +580,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'This chart measures traffic on the WAN interface, while the per-protocol counters cover every interface including the LAN. The IPv4 + IPv6 sum is therefore usually higher, and that is not a measurement error.',
   },
   'metric.related': { cs: 'Další metriky tohoto zařízení', en: 'Other metrics of this device' },
-  'metric.band_warning': { cs: 'Varování', en: 'Warning' },
-  'metric.band_critical': { cs: 'Kritické', en: 'Critical' },
   'metric.counter_note': {
     cs: 'Jde o počítadlo - graf ukazuje přírůstek mezi měřeními, ne celkovou hodnotu. Po restartu zařízení se bod přeskočí, aby nevznikla špička, která se nestala.',
     en: 'This is a counter - the chart shows the increment between measurements, not the total. After a device restart the point is skipped so no spike appears that never happened.',
@@ -609,12 +613,11 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Error lines from the latest report',
   },
   'metric.log_lines_failed': { cs: 'Řádky z logu se nepodařilo načíst.', en: 'The log lines could not be loaded.' },
-  'metric.heatmap_failed': { cs: 'Heatmapu se nepodařilo načíst', en: 'Could not load the heatmap' },
+  'metric.heatmap_failed': { cs: 'Denní rytmus se nepodařilo načíst.', en: 'Could not load the daily rhythm.' },
   'metric.heatmap_empty': {
     cs: 'Za posledních 30 dní nejsou žádná měření po hodinách',
     en: 'No hourly measurements in the last 30 days',
   },
-  'metric.heatmap_unmeasured': { cs: 'neměřeno', en: 'not measured' },
   'metric.heatmap_samples': { cs: '{count} {count:vzorek|vzorky|vzorků}', en: '{count} {count:sample|samples}' },
   'metric.heatmap_empty_legend': {
     cs: 'prázdné pole = hodina bez měření',
@@ -688,17 +691,15 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'What happened at that moment (deploy, disk swap, config change…)',
   },
   'ann.save': { cs: 'Uložit poznámku', en: 'Save note' },
-  'ann.saving': { cs: 'Ukládám…', en: 'Saving…' },
   'ann.save_failed': { cs: 'Poznámku se nepodařilo uložit.', en: 'Could not save the note.' },
   'ann.list_title': { cs: 'Poznámky v grafu', en: 'Chart notes' },
   'ann.delete': { cs: 'Smazat poznámku', en: 'Delete note' },
   'ann.legend_note': {
-    cs: 'Poznámky se v grafu kreslí jako plné svislé čáry vlastní barvou; tečkované čáry jsou naměřené události (výpadky, restarty).',
-    en: 'Notes draw as solid vertical lines in their own colour; dotted lines are measured events (outages, restarts).',
+    cs: 'Poznámka má v grafu vlastní barvu. Výpadky a varování jsou plné červené čáry, ostatní události tečkované.',
+    en: 'A note has a colour of its own in the chart. Outages and warnings are solid red lines, other events are dotted.',
   },
   // Screen-reader-only labels. They are invisible, so their missing translation
   // was invisible too - an English user with a screen reader heard Czech.
-  'dialog.close': { cs: 'Zavřít', en: 'Close' },
   'search.dialog_title': { cs: 'Vyhledávání', en: 'Search' },
   // Verejna status stranka (nahrazuje legacy index.php).
   'public.title': { cs: 'Stav služeb', en: 'Service status' },
@@ -746,6 +747,11 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Aktuální stav teď nelze ověřit. Níže je poslední známý stav.',
     en: 'The current status cannot be verified right now. Below is the last known status.',
   },
+  // Nothing on the page was measured yet, so there is no last known state either.
+  'public.unverified_desc_waiting': {
+    cs: 'Služby na této stránce zatím čekají na data.',
+    en: 'The services on this page are still waiting for data.',
+  },
   // A ?page= whose selection did not arrive: what failed, never why.
   'public.unverified_desc_page': {
     cs: 'Výběr služeb této stránky se nepodařilo načíst. Další pokus proběhne za minutu.',
@@ -763,8 +769,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'public.regions': { cs: 'Místa měření', en: 'Measurement locations' },
   'public.loading_services': { cs: 'Načítám služby…', en: 'Loading services…' },
-  'public.uncategorised': { cs: 'Ostatní', en: 'Other' },
-  'public.maintenance': { cs: 'Údržba', en: 'Maintenance' },
   'public.rss': { cs: 'RSS kanál výpadků', en: 'Outage RSS feed' },
   'public.no_history': { cs: 'Historie zatím není k dispozici', en: 'No history available yet' },
   'public.history_failed': {
@@ -780,8 +784,15 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Incidenty se nepodařilo načíst. Ohlášený incident tu teď nemusí být vidět.',
     en: 'Failed to load the incidents. An announced incident may not be visible here right now.',
   },
+  'public.incidents_stale': {
+    cs: 'Incidenty se nepodařilo obnovit, platí poslední známý stav.',
+    en: 'The incidents could not be refreshed, the last known state applies.',
+  },
+  'public.windows_failed': {
+    cs: 'Dostupnost v procentech se nepodařilo načíst.',
+    en: 'Could not load the availability percentages.',
+  },
   'public.events_failed': { cs: 'Poslední události se nepodařilo načíst.', en: 'Failed to load the recent events.' },
-  'public.incident_open': { cs: 'Probíhá', en: 'Ongoing' },
   'public.in_maintenance': { cs: '{services} v plánované údržbě', en: '{services} in planned maintenance' },
   'public.maintenance_until': { cs: '(do {until})', en: '(until {until})' },
   'public.auto_refresh': { cs: 'obnovuje se každou minutu', en: 'refreshes every minute' },
@@ -789,13 +800,10 @@ const translations: Record<string, { cs: string; en: string }> = {
   'public.powered_by': { cs: 'Poháněno', en: 'Powered by' },
   'public.ts_clients': { cs: 'Připojení klienti', en: 'Connected clients' },
   'public.win_24h': { cs: '24 h', en: '24 h' },
-  'public.win_7d': { cs: '7 dní', en: '7 days' },
-  'public.win_30d': { cs: '30 dní', en: '30 days' },
   'public.win_since': {
     cs: 'Data od {date}, delší okna pokrývají jen tuto dobu.',
     en: 'Data from {date}, the longer windows cover only this time.',
   },
-  'public.win_90d': { cs: '90 dní', en: '90 days' },
   'public.latency_30d': { cs: 'Odezva 30 dní', en: 'Latency 30 days' },
   'public.latency_hint': {
     cs: 'Každý bod je denní průměr odezvy, čísla vpravo nahoře jsou nejlepší a nejhorší den. Mezera je den bez měření.',
@@ -806,7 +814,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'public.upd_investigating': { cs: 'Vyšetřuje se', en: 'Investigating' },
   'public.upd_identified': { cs: 'Příčina nalezena', en: 'Identified' },
   'public.upd_monitoring': { cs: 'Sledujeme', en: 'Monitoring' },
-  'public.upd_resolved': { cs: 'Vyřešeno', en: 'Resolved' },
   'public.postmortem': { cs: 'Co se stalo (postmortem)', en: 'What happened (postmortem)' },
   'public.announce_info': { cs: 'Oznámení', en: 'Announcement' },
   'public.announce_warning': { cs: 'Upozornění', en: 'Notice' },
@@ -816,9 +823,9 @@ const translations: Record<string, { cs: string; en: string }> = {
   'public.taken_over': { cs: 'Řešíme to od {at}.', en: 'We have been on it since {at}.' },
   'public.updates_earlier': { cs: 'Předchozí zprávy ({n})', en: 'Earlier updates ({n})' },
   'public.online_of': { cs: '{online} z {total} online', en: '{online} of {total} online' },
+  'public.waiting': { cs: 'čeká na data: {n}', en: 'waiting for data: {n}' },
   'public.days_ago': { cs: 'před {days} dny', en: '{days} days ago' },
   'public.today': { cs: 'dnes', en: 'today' },
-  'public.col_uptime': { cs: 'Dostupnost', en: 'Availability' },
   'public.strip_legend': {
     cs: 'Sloupek je jeden den, vpravo je dnešek. Čím je vyšší, tím delší výpadek ten den byl. Barvu má jen to, co ještě trvá.',
     en: 'A bar is one day, today is on the right. The taller it is, the longer the outage that day. Only what is still going on has a colour.',
@@ -833,7 +840,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'pubsub.box_title': { cs: 'Upozornění na výpadky e-mailem', en: 'Outage notifications by e-mail' },
   'pubsub.box_placeholder': { cs: 'vas@email.cz', en: 'you@example.com' },
   'pubsub.box_subscribe': { cs: 'Odebírat', en: 'Subscribe' },
-  'pubsub.box_sending': { cs: 'Odesílám…', en: 'Sending…' },
   // One neutral wording for every outcome: the server must not reveal whether
   // the address was new, already subscribed, or in the resend cooldown.
   'pubsub.box_check_inbox': {
@@ -844,7 +850,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Upozorníme vás na výpadky a obnovení služeb. Odkaz pro odhlášení najdete v\u00a0každém upozornění.',
     en: 'We only send outage and recovery alerts. Each alert contains an unsubscribe link.',
   },
-  'pubsub.failed': { cs: 'Operace se nepodařila.', en: 'The operation failed.' },
   'pubsub.no_token': {
     cs: 'Odkazu chybí token. Použijte celý odkaz z e-mailu.',
     en: 'The link is missing its token. Use the complete link from the e-mail.',
@@ -893,14 +898,13 @@ const translations: Record<string, { cs: string; en: string }> = {
   'sp.badge_alt': { cs: 'Odznak stavu', en: 'Status badge' },
   'sp.badge_monitor_hint': {
     cs: 'Odznak jedné služby: přidejte &monitor_id=ID, anglická verze: &lang=en.',
-    en: 'Single-service badge: append &monitor_id=ID; English wording: &lang=en.',
+    en: 'Single-service badge: append &monitor_id=ID. English wording: &lang=en.',
   },
   'profile.title': { cs: 'Můj účet', en: 'My account' },
   'profile.subtitle': {
     cs: 'Kontaktní údaje, heslo, dvoufázové ověření a odběry notifikací.',
     en: 'Contact details, password, two-factor auth and notification subscriptions.',
   },
-  'profile.loading': { cs: 'Načítám…', en: 'Loading…' },
   'profile.load_error': { cs: 'Profil se nepodařilo načíst.', en: 'Failed to load the profile.' },
   'profile.login_required': { cs: 'Přihlášení vyžadováno', en: 'Login required' },
   'profile.login_required_desc': {
@@ -914,13 +918,16 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'profile.save_failed': { cs: 'Uložení se nezdařilo.', en: 'Saving failed.' },
   'profile.contact_title': { cs: 'Kontaktní údaje a notifikace', en: 'Contact details and notifications' },
-  'profile.username_label': { cs: 'Uživatelské jméno', en: 'Username' },
   'profile.email': { cs: 'E-mail', en: 'E-mail' },
   'profile.phone': { cs: 'Telefon (SMS)', en: 'Phone (SMS)' },
   'profile.whatsapp_key': { cs: 'WhatsApp API klíč (CallMeBot)', en: 'WhatsApp API key (CallMeBot)' },
   'profile.whatsapp_key_set': { cs: 'Uložen - prázdné pole = beze změny', en: 'Stored - leave empty to keep it' },
   'profile.whatsapp_key_unset': { cs: 'Nenastaven', en: 'Not set' },
   'profile.email_lang': { cs: 'Jazyk e-mailů', en: 'E-mail language' },
+  'profile.email_lang_telegram': {
+    cs: 'Jazyk e-mailů a zpráv do Telegramu',
+    en: 'Language of e-mails and Telegram messages',
+  },
   'profile.email_lang_default': { cs: 'Podle globálního nastavení', en: 'Follow the global setting' },
   'profile.sms_enabled': { cs: 'Posílat SMS notifikace', en: 'Send SMS notifications' },
   'profile.whatsapp_enabled': { cs: 'Posílat WhatsApp notifikace', en: 'Send WhatsApp notifications' },
@@ -964,6 +971,102 @@ const translations: Record<string, { cs: string; en: string }> = {
   'uaudit.password_changed': { cs: 'Heslo změněno', en: 'Password changed' },
   'uaudit.profile_updated': { cs: 'Profil upraven', en: 'Profile updated' },
   'uaudit.oauth_unlinked': { cs: 'OAuth odpojen', en: 'OAuth unlinked' },
+  'uaudit.telegram_linked': { cs: 'Telegram propojen', en: 'Telegram linked' },
+  'uaudit.telegram_unlinked': { cs: 'Telegram odpojen', en: 'Telegram unlinked' },
+  // The account's own chat in Telegram (components/telegram-card.tsx).
+  'telegram.chip_none': { cs: 'Nepropojeno', en: 'Not linked' },
+  'telegram.chip_waits': { cs: 'Čeká na Start', en: 'Waiting for Start' },
+  'telegram.chip_linked': { cs: 'Propojeno', en: 'Linked' },
+  'telegram.chip_failing': { cs: 'Nedochází', en: 'Not arriving' },
+  'telegram.intro': {
+    cs: 'Upozornění vám mohou chodit rovnou do chatu v Telegramu. Aplikace otevře bota a vy v něm stisknete Start.',
+    en: 'Alerts can come straight to your chat in Telegram. The app opens the bot and you press Start in it.',
+  },
+  'telegram.link': { cs: 'Propojit Telegram', en: 'Link Telegram' },
+  'telegram.no_bot': {
+    cs: 'Správce tu zatím nenastavil bota, od kterého by zprávy chodily.',
+    en: 'An administrator has not set up a bot to send the messages yet.',
+  },
+  'telegram.no_bot_admin': {
+    cs: 'Nejdřív uložte v Nastavení token bota. Vlastní chat si pak tady propojí každý sám.',
+    en: 'First save the token of a bot in Settings. Everybody then links their own chat here.',
+  },
+  'telegram.bot_gone': {
+    cs: 'Bot v Nastavení není, takže sem teď nic nechodí.',
+    en: 'There is no bot in Settings, so nothing comes here now.',
+  },
+  'telegram.to_settings': { cs: 'Otevřít Nastavení', en: 'Open Settings' },
+  'telegram.problem_token': {
+    cs: 'Telegram token bota nezná. Správce ho musí v Nastavení opravit.',
+    en: 'Telegram does not know the token of the bot. An administrator has to correct it in Settings.',
+  },
+  'telegram.problem_taken': {
+    cs: 'Zprávy tohoto bota čte někdo jiný, takže by se tu o Startu nikdo nedozvěděl. Každá instalace monitoringu potřebuje vlastního bota.',
+    en: 'Somebody else reads the messages of this bot, so nobody here would learn about Start. Each installation of the monitoring needs a bot of its own.',
+  },
+  'telegram.problem_no_answer': {
+    cs: 'Telegram teď neodpovídá. Zkuste to za chvíli.',
+    en: 'Telegram does not answer right now. Try again in a while.',
+  },
+  'telegram.open': { cs: 'Otevřít Telegram', en: 'Open Telegram' },
+  'telegram.scan': {
+    cs: 'Telegram máte jen v telefonu? Naskenujte jím kód a stiskněte Start.',
+    en: 'Telegram only on your phone? Scan the code with it and press Start.',
+  },
+  'telegram.qr_alt': { cs: 'QR kód, který otevře bota v Telegramu', en: 'QR code that opens the bot in Telegram' },
+  'telegram.waits': {
+    cs: 'Čeká se na Start v Telegramu. Odkaz platí do {at}.',
+    en: 'Waiting for Start in Telegram. The link works until {at}.',
+  },
+  'telegram.new_link': { cs: 'Vytvořit nový odkaz', en: 'Make a new link' },
+  'telegram.linked_now': {
+    cs: 'Telegram je propojený. Monitory pro něj vyberete níž v odběrech.',
+    en: 'Telegram is linked. Choose its monitors in the subscriptions below.',
+  },
+  'telegram.expired': {
+    cs: 'Start nikdo nestiskl včas. Zkuste to znovu.',
+    en: 'Nobody pressed Start in time. Try again.',
+  },
+  'telegram.tested': {
+    cs: 'Telegram zprávu převzal. Podívejte se do chatu.',
+    en: 'Telegram took the message. Have a look at the chat.',
+  },
+  'telegram.who': {
+    cs: 'Chat patří: {name}. Propojený od {at}.',
+    en: 'The chat belongs to {name}. Linked since {at}.',
+  },
+  'telegram.last_sent': {
+    cs: 'Poslední zprávu z {at} Telegram převzal.',
+    en: 'Telegram took the last message of {at}.',
+  },
+  'telegram.last_unknown': {
+    cs: 'Na poslední zprávu z {at} Telegram nestihl odpovědět, takže není jisté, jestli přišla.',
+    en: 'Telegram did not answer in time about the last message of {at}, so it may or may not have arrived.',
+  },
+  'telegram.last_failed': {
+    cs: 'Poslední zpráva z {at} neprošla.',
+    en: 'The last message of {at} did not get through.',
+  },
+  'telegram.fix_blocked': {
+    cs: 'Bota máte v Telegramu zablokovaného. Odblokujte ho a pošlete si zkušební zprávu.',
+    en: 'You have blocked the bot in Telegram. Unblock it and send yourself a test message.',
+  },
+  'telegram.fix_relink': {
+    cs: 'Bot tenhle chat nezná, nejspíš ho správce vyměnil za jiného. Propojte chat znovu.',
+    en: 'The bot does not know this chat, an administrator has probably replaced it. Link the chat again.',
+  },
+  'telegram.fix_test': {
+    cs: 'Jestli to trvá, ukáže zkušební zpráva.',
+    en: 'A test message shows whether it still happens.',
+  },
+  'telegram.shared': {
+    cs: 'Je to zároveň společný chat z Nastavení, takže sem chodí upozornění na všechny monitory. Nic nepřijde dvakrát. Vypínač a výběr monitorů začnou platit, až bude společný chat jiný.',
+    en: 'This is also the shared chat from Settings, so alerts about every monitor come here. Nothing comes twice. The switch and the choice of monitors start to matter once the shared chat is another one.',
+  },
+  'telegram.switch': { cs: 'Posílat mi zprávy do Telegramu', en: 'Send me messages to Telegram' },
+  'telegram.test': { cs: 'Poslat zkušební zprávu', en: 'Send a test message' },
+  'telegram.relink': { cs: 'Propojit znovu', en: 'Link again' },
+  'telegram.unlink': { cs: 'Odpojit', en: 'Unlink' },
   'reauth.title': { cs: 'Potvrďte heslo', en: 'Confirm your password' },
   'reauth.body': {
     cs: 'Tahle změna se týká přístupu k účtu nebo k datům. Heslo pak platí 10 minut i pro další takové změny.',
@@ -978,26 +1081,23 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'You can leave this empty. If the password is needed, the app will ask for it.',
   },
   'uaudit.filter_aria': { cs: 'Filtr záznamů', en: 'Filter entries' },
-  'uaudit.filter_all': { cs: 'Vše', en: 'All' },
   'uaudit.filter_security': { cs: 'Přihlášení a zabezpečení', en: 'Sign-ins & security' },
   'uaudit.filter_changes': { cs: 'Změny konfigurace', en: 'Configuration changes' },
   'uaudit.filter_destructive': { cs: 'Mazání a selhání', en: 'Deletions & failures' },
-  'uaudit.sort_newest': { cs: 'Nejnovější první', en: 'Newest first' },
-  'uaudit.sort_oldest': { cs: 'Nejstarší první', en: 'Oldest first' },
   'uaudit.count': { cs: '{n} {n:záznam|záznamy|záznamů}', en: '{n} {n:entry|entries}' },
+  'uaudit.newest_only': {
+    cs: 'Jen nejnovějších {n} záznamů, starší tu nejsou.',
+    en: 'Only the newest {n} entries, older ones are not here.',
+  },
   'uaudit.empty_filter': { cs: 'Filtru neodpovídá žádný záznam.', en: 'No entries match the filter.' },
   'uaudit.page': { cs: 'Strana {page} / {pages}', en: 'Page {page} / {pages}' },
-  'uaudit.prev': { cs: 'Předchozí', en: 'Previous' },
-  'uaudit.next': { cs: 'Další', en: 'Next' },
-  'public.disk': { cs: 'Disk', en: 'Disk' },
   'public.hosting_limits': { cs: 'Čerpání limitů hostingu', en: 'Hosting limit usage' },
-  'public.cp_disk': { cs: 'Disk', en: 'Disk' },
-  'public.cp_memory': { cs: 'RAM', en: 'RAM' },
-  'public.cp_database': { cs: 'DB', en: 'DB' },
+  'hosting.no_limit': { cs: 'bez limitu', en: 'no limit' },
+  'hosting.whole_server': { cs: 'celý server', en: 'whole server' },
+  'hosting.load': { cs: 'load {load}, jádra: {cores}', en: 'load {load}, cores: {cores}' },
   'public.cp_bandwidth': { cs: 'Přenos', en: 'Bandwidth' },
   'public.cp_inodes': { cs: 'Inody', en: 'Inodes' },
   'public.cp_processes': { cs: 'Procesy', en: 'Processes' },
-  'public.cp_cpu': { cs: 'CPU', en: 'CPU' },
   'public.show_more_events': { cs: 'Zobrazit další ({n})', en: 'Show more ({n})' },
   'sp.field_display': { cs: 'Zobrazené sekce', en: 'Visible sections' },
   'sp.main_page': { cs: 'Hlavní veřejná stránka', en: 'Main public page' },
@@ -1005,8 +1105,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Služby, které mají v nastavení monitoru zapnuté „Zobrazit na veřejné stavové stránce“ - to, co uvidí návštěvník.',
     en: 'The services whose monitor has "Show on the public status page" on - what a visitor sees.',
   },
-  'sp.opt_regions': { cs: 'Místa měření', en: 'Measurement locations' },
-  'sp.opt_events': { cs: 'Poslední události', en: 'Recent events' },
   'sp.opt_incidents': { cs: 'Incidenty a oznámení', en: 'Incidents and announcements' },
   'sp.opt_uptime': { cs: 'Pásy dostupnosti (30 dní)', en: 'Availability strips (30 days)' },
   'sp.opt_detail_level': { cs: 'Detail služeb', en: 'Service detail' },
@@ -1022,11 +1120,11 @@ const translations: Record<string, { cs: string; en: string }> = {
   'setpw.failed': { cs: 'Heslo se nepodařilo nastavit.', en: 'Could not set the password.' },
   'setpw.done': { cs: 'Heslo bylo nastaveno.', en: 'Your password has been set.' },
   'setpw.go_login': { cs: 'Přihlásit se', en: 'Sign in' },
-  'setpw.no_token': {
-    cs: 'Odkazu chybí token. Použijte celý odkaz z e-mailu.',
-    en: 'The link is missing its token. Use the complete link from the e-mail.',
+  'setpw.new_link': { cs: 'Poslat nový odkaz', en: 'Send a new link' },
+  'setpw.new_link_hint': {
+    cs: 'Pozvánka platí 48 hodin, odkaz pro nové heslo 2 hodiny. Nový odkaz přijde na e-mail, který je u účtu.',
+    en: 'An invitation is valid for 48 hours, a link for a new password for 2 hours. The new link goes to the e-mail address of the account.',
   },
-  'setpw.password': { cs: 'Nové heslo', en: 'New password' },
   'setpw.confirm': { cs: 'Heslo znovu', en: 'Repeat password' },
   'setpw.saving': { cs: 'Nastavuji…', en: 'Setting…' },
   'setpw.submit': { cs: 'Nastavit heslo', en: 'Set password' },
@@ -1040,8 +1138,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'totp.enable': { cs: 'Zapnout 2FA', en: 'Enable 2FA' },
   'totp.disable': { cs: 'Vypnout 2FA', en: 'Disable 2FA' },
-  'totp.working': { cs: 'Pracuji…', en: 'Working…' },
-  'totp.failed': { cs: 'Operace se nepodařila.', en: 'The operation failed.' },
   'totp.scan': {
     cs: 'Naskenujte kód v aplikaci (Google/Microsoft Authenticator, Aegis…) a potvrďte kódem.',
     en: 'Scan the code in your app (Google/Microsoft Authenticator, Aegis…) and confirm with a code.',
@@ -1055,7 +1151,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Save your recovery codes - they are shown only now. Each works once and stands in for the app code when you lose your phone.',
   },
   'totp.codes_copy': { cs: 'Zkopírovat kódy', en: 'Copy codes' },
-  'totp.codes_copied': { cs: 'Zkopírováno', en: 'Copied' },
   'totp.codes_done': { cs: 'Mám je uložené', en: 'I saved them' },
   'totp.regen': { cs: 'Vygenerovat nové kódy', en: 'Generate new codes' },
   'totp.regen_hint': {
@@ -1081,7 +1176,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'public.f_last_check': { cs: 'Poslední kontrola', en: 'Last check' },
   'public.f_last_change': { cs: 'Poslední změna stavu', en: 'Last status change' },
   'public.recent_events': { cs: 'Poslední události', en: 'Recent events' },
-  'public.event_down': { cs: 'Výpadek', en: 'Outage' },
   'public.event_warn': { cs: 'Zhoršení', en: 'Degraded' },
   'public.event_duration': { cs: ' (trvání {min} min)', en: ' (lasted {min} min)' },
   'public.view_charts': { cs: 'Zobrazit grafy metrik', en: 'View metric charts' },
@@ -1115,9 +1209,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The score could not be refreshed, this is the last known one.',
   },
   'public.health_scored': { cs: 'Hodnoceno služeb: {scored} z {total}', en: 'Services scored: {scored} of {total}' },
-  'public.health_deductions': { cs: 'Co ubírá body', en: 'What costs points' },
-  'public.location_unknown': { cs: 'Místo neuvedeno', en: 'Location not reported' },
   'public.region_rate': { cs: 'Úspěšné kontroly za 30 dní', en: 'Successful checks, 30 days' },
+  'public.region_last': { cs: 'naposledy {ago}', en: 'last check {ago}' },
   'dashboard.title': { cs: 'Přehled služeb', en: 'Service overview' },
   'dashboard.total_monitors': { cs: 'Monitorů celkem', en: 'Total Monitors' },
   'dashboard.monitors_hint': { cs: '{healthy} běží · mimo provoz {down}', en: '{healthy} running · {down} down' },
@@ -1183,7 +1276,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'dashboard.no_monitors': { cs: 'Žádný monitor neodpovídá filtru.', en: 'No monitors match the filter.' },
 
   // Infrastructure
-  'infra.title': { cs: 'Infrastruktura', en: 'Infrastructure' },
   'infra.subtitle': {
     cs: 'Servery, routery, weby, herní a hlasové služby - každé sledované zařízení.',
     en: 'Servers, routers, websites, game and voice services - every monitored device.',
@@ -1290,15 +1382,18 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Nový token se nepodařilo vytvořit. Platí dál adresa výše.',
     en: 'Could not create a new token. The address above still works.',
   },
-  'hb.unavailable_title': { cs: 'Nastavení heartbeatu se nepodařilo načíst', en: 'Could not load heartbeat setup' },
+  'hb.unavailable_title': {
+    cs: 'Nastavení heartbeatu se nepodařilo načíst.',
+    en: 'The heartbeat setup could not be loaded.',
+  },
   'hb.unavailable_desc': {
     cs: 'Adresu vidí jen přihlášený administrátor.',
     en: 'Only a signed-in administrator can see the URL.',
   },
   'infra.display_name': { cs: 'Zobrazovaný název', en: 'Display Name' },
   'infra.display_name_placeholder': {
-    cs: 'Např. Blood Kings Wowko nebo Schlehofer.eu',
-    en: 'E.g. Blood Kings Wowko or Schlehofer.eu',
+    cs: 'Např. Domácí router nebo Firemní web',
+    en: 'E.g. Home router or Company website',
   },
   'infra.new_category': { cs: 'Vytvořit novou kategorii...', en: 'Create new category...' },
   'infra.new_category_placeholder': { cs: 'Zadejte název nové kategorie...', en: 'Enter the new category name...' },
@@ -1346,12 +1441,25 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Tracks real hosting resource usage (Disk, RAM, CPU, MySQL) via the uploaded cpanel_stats.php file with your key.',
   },
   'infra.body_keyword': {
-    cs: 'Ověření obsahu odpovědi (klíčové slovo, volitelné)',
-    en: 'Response body verification (Body Keyword - optional)',
+    cs: 'Text, který na stránce musí být (nepovinné)',
+    en: 'Text the page must contain (optional)',
   },
   'infra.body_keyword_hint': {
-    cs: 'Kontrola ověří, že tělo HTTP odpovědi obsahuje tento řetězec. Pokud chybí, vyhodnotí výpadek.',
-    en: 'The check verifies the HTTP response body contains this string. If missing, it is evaluated as an outage.',
+    cs: 'Když tam chybí, je to výpadek, i když stránka odpoví v pořádku. Záleží na velikosti písmen.',
+    en: 'If it is missing, it is an outage even when the page answers fine. Upper and lower case matter.',
+  },
+  'infra.body_forbidden': {
+    cs: 'Text, který na stránce být nesmí (nepovinné)',
+    en: 'Text the page must not contain (optional)',
+  },
+  'infra.body_forbidden_placeholder': { cs: 'Např. Account Suspended', en: 'e.g. Account Suspended' },
+  'infra.body_forbidden_hint': {
+    cs: 'Když se tam objeví, je to výpadek, i když stránka odpoví v pořádku. Hodí se na oznámení o pozastaveném hostingu nebo na chybu databáze. Hledá se v prvních 2 MB stránky a záleží na velikosti písmen.',
+    en: 'If it shows up, it is an outage even when the page answers fine. Good for a notice about a suspended hosting or for a database error. The first 2 MB of the page are searched, and upper and lower case matter.',
+  },
+  'infra.body_texts_clash': {
+    cs: 'Text, který na stránce být nesmí, je částí toho, který na ní být musí. Stránka by byla pořád ve výpadku.',
+    en: 'The text the page must not contain is a part of the one it must. The page would always be down.',
   },
   'infra.ts3_settings': { cs: 'TeamSpeak 3: ServerQuery a porty', en: 'TeamSpeak 3 ServerQuery & Ports' },
   'infra.sq_user': { cs: 'Uživatel ServerQuery', en: 'ServerQuery User' },
@@ -1403,6 +1511,10 @@ const translations: Record<string, { cs: string; en: string }> = {
   'infra.allowed_actions_title': {
     cs: 'Povolené vzdálené akce (OBĚ strany musí souhlasit):',
     en: 'Allowed remote actions (BOTH sides must agree):',
+  },
+  'infra.allowed_actions_router': {
+    cs: 'Router je přijme, až bude mít v souboru agent_openwrt.cfg řádek REMOTE_ACTIONS_ENABLED="1". Bez něj pokyn zahodí a neodpoví.',
+    en: 'The router takes them once its file agent_openwrt.cfg has the line REMOTE_ACTIONS_ENABLED="1". Without it the router drops an order and does not answer.',
   },
   'infra.restart_wan_auto': {
     cs: 'Když WAN spadne a router jede po záloze, restartovat ji automaticky',
@@ -1721,9 +1833,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Agent hlásí 5 nejnáročnějších procesů podle CPU a 5 podle RAM z posledního reportu — není to kompletní výpis všeho, co na stroji běží.',
     en: 'The agent reports the 5 most CPU-hungry and 5 most RAM-hungry processes from its last report — this is not a complete list of everything running on the machine.',
   },
-  'asset.tab_services': { cs: 'Služby a certifikáty', en: 'Services & Certificates' },
+  'asset.tab_web': { cs: 'Web a certifikát', en: 'Website & Certificate' },
   'asset.tab_events': { cs: 'Události', en: 'Events' },
-  'asset.smart_status': { cs: 'Stav SMART / S.M.A.R.T. Disku', en: 'SMART / Disk Health Status' },
   'asset.edit_monitor': { cs: 'Upravit monitor', en: 'Edit Monitor' },
   'asset.proc_name': { cs: 'Název procesu / příkaz', en: 'Process Name / Command' },
   'asset.mem_usage': { cs: 'Spotřeba RAM', en: 'RAM Consumption' },
@@ -1745,26 +1856,7 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Zkontrolujte STATS_KEY v cpanel_config.php vedle exporteru a klíč v cpanel_stats_url monitoru.',
     en: "Check STATS_KEY in cpanel_config.php next to the exporter and the key in the monitor's cpanel_stats_url.",
   },
-  'asset.services_title': { cs: 'Stav služeb a šifrovací certifikáty', en: 'Service Status & Encryption Certificates' },
-  'asset.services_desc': {
-    cs: 'Stav protokolů a šifrovacích certifikátů.',
-    en: 'Status of protocols and encryption certificates.',
-  },
   'asset.ssl_cert': { cs: 'TLS/SSL certifikát', en: 'TLS/SSL Certificate' },
-  'asset.proto_router': {
-    cs: 'Telemetrie routeru OpenWrt (ubus / Linux agent bez TLS)',
-    en: 'OpenWrt Router telemetry (ubus / Linux agent without TLS)',
-  },
-  'asset.proto_minecraft': {
-    cs: 'Minecraft Java socket (port 25565 bez TLS vrstvy)',
-    en: 'Minecraft Java socket (port 25565, no TLS layer)',
-  },
-  'asset.proto_teamspeak': {
-    cs: 'TeamSpeak 3 UDP Voice socket bez TLS vrstvy',
-    en: 'TeamSpeak 3 UDP Voice socket without TLS layer',
-  },
-  'asset.proto_none': { cs: 'Protokol nepoužívá SSL/TLS vrstvu', en: 'Protocol does not use an SSL/TLS layer' },
-  'asset.service_status': { cs: 'Stav služby', en: 'Service Status' },
   'asset.agent_found_services': { cs: 'Agent objevil běžící služby', en: 'Services discovered by the agent' },
   'asset.agent_found_hint': {
     cs: 'Sledovat je můžete jedním kliknutím v přehledu Infrastruktura.',
@@ -1772,7 +1864,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'asset.listening_ports': { cs: 'Naslouchající porty', en: 'Listening ports' },
   'asset.ports_unread': { cs: 'Seznam portů agent nepřečetl.', en: 'The agent could not read the list of ports.' },
-  'timeline.sev_down': { cs: 'Výpadky', en: 'Outages' },
   'timeline.sev_warning': { cs: 'Varování', en: 'Warnings' },
   'timeline.sev_up': { cs: 'Obnovení', en: 'Recoveries' },
   'timeline.sev_info': { cs: 'Informace', en: 'Info' },
@@ -1784,21 +1875,13 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The recommended version comes from the agent script deployed on the server.',
   },
   'asset.ssl_unknown': { cs: 'Certifikát zatím nebyl načten', en: 'Certificate not read yet' },
+  'asset.ssl_plain': {
+    cs: 'Web odpovídá po nešifrovaném HTTP, certifikát proto nemá.',
+    en: 'The website answers over plain HTTP, so it has no certificate.',
+  },
   'asset.ssl_unknown_desc': {
     cs: 'Kontrola certifikátu proběhne při příštím HTTPS testu tohoto cíle.',
     en: 'The certificate will be checked on the next HTTPS test of this target.',
-  },
-  'asset.smart_install_hint': {
-    cs: 'Pro sledování zdraví disku nainstalujte na cílovém stroji smartmontools (Debian/Ubuntu: apt install smartmontools, OpenWrt: opkg install smartmontools) a agent hodnoty začne hlásit sám.',
-    en: 'To monitor disk health install smartmontools on the target machine (Debian/Ubuntu: apt install smartmontools, OpenWrt: opkg install smartmontools) and the agent will start reporting values on its own.',
-  },
-  'asset.smart_no_data': {
-    cs: 'Nejsou dostupná data (agent SMART nehlásí).',
-    en: 'No data available (SMART agent not reporting).',
-  },
-  'asset.smart_desc': {
-    cs: 'Souhrnný verdikt SMART, jak ho agent poslal.',
-    en: 'The summary SMART verdict as the agent sent it.',
   },
   'asset.edit_monitor_title': { cs: 'Upravit nastavení monitoru', en: 'Edit Monitor Settings' },
   'asset.system_timeline': { cs: 'Systémové události (30 dní)', en: 'System Events (30 days)' },
@@ -1806,9 +1889,7 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Změny stavu, vzdálené akce, SSL varování a překročené limity.',
     en: 'Status changes, remote actions, SSL warnings and threshold breaches.',
   },
-  'asset.tl_down': { cs: 'Výpadek služby', en: 'Service Outage' },
   'asset.tl_up': { cs: 'Obnovení provozu', en: 'Service Restored' },
-  'asset.tl_warning': { cs: 'Zhoršená odezva', en: 'Degraded Response' },
   'asset.tl_maintenance': { cs: 'Plánovaná údržba', en: 'Scheduled Maintenance' },
   'asset.tl_unknown': { cs: 'Stav neznámý', en: 'State unknown' },
   'last_known.at': {
@@ -1821,6 +1902,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'discord.subtitle_stale': { cs: 'Stav ze serverového widgetu.', en: 'State from the server widget.' },
   'ts3.load_failed': { cs: 'Detail serveru se nepodařilo načíst.', en: 'The server detail could not be loaded.' },
   'metric.no_fresh_value': { cs: 'bez čerstvého měření', en: 'no recent measurement' },
+  'metric.not_in_days': { cs: 'v denním souhrnu není', en: 'not in a daily summary' },
   'asset.tl_config_changed': { cs: 'Nastavení monitoru upraveno', en: 'Monitor settings changed' },
   'asset.tl_remote_action': { cs: 'Vzdálená akce', en: 'Remote Action' },
   'asset.tl_ssl_warning': { cs: 'SSL varování', en: 'SSL Warning' },
@@ -1867,7 +1949,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Nebyla nalezena žádná naměřená historie časových řad pro zadaný rozsah {range}.',
     en: 'No measured time-series history was found for the selected range {range}.',
   },
-  'common.protocol': { cs: 'Protokol', en: 'Protocol' },
   'asset.ts3_clients': { cs: 'Připojení klienti TS3', en: 'Connected TS3 Clients' },
   'asset.ts3_clients_value': { cs: '{online} / {max} uživatelů', en: '{online} / {max} users' },
   // No port numbers: "9987/8200" was TeamSpeak's default plus one specific
@@ -2004,24 +2085,15 @@ const translations: Record<string, { cs: string; en: string }> = {
   'websites.sla_goal': { cs: 'cíl {goal} %', en: 'target {goal} %' },
   'websites.sla_since': { cs: '{days} dní', en: '{days} days' },
   'websites.sla_since_few': { cs: '{days} dny', en: '{days} days' },
-  'websites.sla_today': { cs: 'dnes', en: 'today' },
-  'websites.sla_7d': { cs: '7 dní', en: '7 days' },
-  'websites.sla_30d': { cs: '30 dní', en: '30 days' },
   'websites.sla_365d': { cs: 'rok', en: 'year' },
   'websites.cpanel_shared_hint': {
     cs: 'cPanel exportér vrací hodnoty celého hostingového účtu, ne jednotlivé domény — proto jsou u všech webů na stejném účtu stejné.',
     en: 'The cPanel exporter reports whole-account values, not per-domain ones — that is why all sites on the same account show the same numbers.',
   },
-  'websites.disk_label': { cs: 'Disk:', en: 'Disk:' },
-  'websites.ram_label': { cs: 'RAM:', en: 'RAM:' },
-  'websites.mysql_label': { cs: 'MySQL:', en: 'MySQL:' },
-  'websites.bandwidth_label': { cs: 'Bandwidth:', en: 'Bandwidth:' },
   'websites.view_detail': { cs: 'Detail webu', en: 'View Website Detail' },
-  'websites.cpanel_error': { cs: 'Sběr cPanel statistik selhává', en: 'cPanel statistics collection is failing' },
 
   // Incidents
   'incidents.loading': { cs: 'Načítám stav incidentů...', en: 'Loading incident status...' },
-  'incidents.title': { cs: 'Incidenty', en: 'Incidents' },
   'incidents.subtitle': {
     cs: 'Co je rozbité teď, co bylo a odkud se měří.',
     en: 'What is broken now, what was, and where the checks come from.',
@@ -2038,25 +2110,18 @@ const translations: Record<string, { cs: string; en: string }> = {
   'incidents.outage_end': { cs: 'Konec výpadku', en: 'Outage End' },
   'incidents.duration': { cs: 'Doba trvání', en: 'Duration' },
   // W1-A3: the places checks run from (action=regions), not monitors of type node.
-  'incidents.locations_title': { cs: 'Místa měření', en: 'Measurement locations' },
   'incidents.locations_hint': {
     cs: 'Odkud kontroly běží, za posledních {days} dní. Místo bez výsledku déle než {min} min (dva intervaly kontrol) je označené jako odmlčené.',
     en: 'Where the checks run from, over the last {days} days. A place with no result for more than {min} min (two check intervals) is marked as gone quiet.',
   },
   'incidents.locations_loading': { cs: 'Načítám místa měření…', en: 'Loading measurement locations…' },
-  'incidents.locations_failed': {
-    cs: 'Místa měření se nepodařilo načíst.',
-    en: 'Could not load the measurement locations.',
-  },
   'incidents.locations_empty': {
     cs: 'Za posledních {days} dní nepřišel výsledek z žádného místa měření.',
     en: 'No measurement location has reported a result in the last {days} days.',
   },
-  'incidents.location_unnamed': { cs: 'Místo neuvedeno', en: 'Location not reported' },
   'incidents.location_stale': { cs: 'Odmlčelo se', en: 'Gone quiet' },
   'incidents.location_active': { cs: 'Měří', en: 'Measuring' },
   'incidents.location_last': { cs: 'Poslední výsledek', en: 'Last result' },
-  'incidents.location_success': { cs: 'Úspěšnost', en: 'Success rate' },
   'incidents.location_avg': { cs: 'Průměrná odezva', en: 'Average response' },
   'incidents.ago_min': { cs: 'před {n} min', en: '{n} min ago' },
   'incidents.ago_h': { cs: 'před {n} h', en: '{n} h ago' },
@@ -2147,7 +2212,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'incidents.resolved_label': { cs: 'Vyřešeno', en: 'Resolved' },
 
   // Insights (W1-B6: only what the server measured or computed)
-  'insights.title': { cs: 'Upozornění', en: 'Alerts' },
   'insights.subtitle': {
     cs: 'Co vyplývá z naměřených dat: weby mimo provoz, končící certifikáty, trendy a odchylky a doporučení pro routery.',
     en: 'What the measured data says: websites that are down, expiring certificates, trends and deviations, and router recommendations.',
@@ -2159,7 +2223,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: '{period} (data od {date}): starší dny v databázi nejsou, čísla níže pokrývají jen změřenou dobu.',
     en: '{period} (data from {date}): older days are not in the database, the numbers below cover only the measured time.',
   },
-  'reports.title': { cs: 'Výkazy SLA', en: 'Reports & SLA' },
   'reports.subtitle': {
     cs: 'Reálná data z monitorovací databáze — uptime, výpadky, doba obnovení (MTTR) a důvody výpadků.',
     en: 'Real data from the monitoring database — uptime, outages, recovery time (MTTR), and outage causes.',
@@ -2173,33 +2236,50 @@ const translations: Record<string, { cs: string; en: string }> = {
   'reports.export_csv': { cs: 'Exportovat CSV', en: 'Export CSV' },
   'reports.overall_sla': { cs: 'Celkové plnění SLA', en: 'Overall SLA Compliance' },
   'reports.sla_target_value': { cs: 'SLA cíl: {goal}', en: 'SLA target: {goal}' },
-  'reports.total_outage_30d': { cs: 'Celkový výpadek ({days} d)', en: 'Total outage ({days} d)' },
+  'reports.total_outage_30d': { cs: 'Celkový výpadek ({period})', en: 'Total outage ({period})' },
   'reports.outage_sum_hint': { cs: 'Suma výpadků všech cílů', en: 'Sum of outages across all targets' },
-  'reports.mttr_hint': { cs: 'Automatické obnovení (down→up)', en: 'Automatic recovery (down→up)' },
+  'reports.mttr_hint': {
+    cs: 'Průměr z výpadků, které v tomto období skončily',
+    en: 'The mean of the outages that ended in this period',
+  },
   'reports.sla_per_monitor_title': {
     cs: 'Plnění SLA garancí po jednotlivých serverech a webech',
     en: 'SLA Compliance by Individual Server and Website',
   },
   'reports.sla_per_monitor_desc': {
-    cs: 'Za posledních {days} dní, nejhorší nahoře. Výpadek se měří proti rozpočtu, který cíl SLA dovoluje za změřenou dobu. Název otevře podrobnosti.',
-    en: 'Over the last {days} days, worst first. Downtime is measured against the allowance the SLA goal gives over the measured time. The name opens the details.',
+    cs: 'Za {period}, nejhorší nahoře. Výpadek se měří proti rozpočtu, který cíl SLA dovoluje za změřenou dobu. Název otevře podrobnosti.',
+    en: 'For {period}, worst first. Downtime is measured against the allowance the SLA goal gives over the measured time. The name opens the details.',
   },
-  'reports.period_30': { cs: '30 dní', en: '30 days' },
   'reports.period_90': { cs: 'Kvartál', en: 'Quarter' },
   'reports.period_365': { cs: 'Rok', en: 'Year' },
+  'reports.month_label': { cs: 'Kalendářní měsíc', en: 'Calendar month' },
+  'reports.month_pick': { cs: 'Měsíc…', en: 'Month…' },
+  // The words for a period, put into the sentences below after "za" and "in".
+  'reports.period_last': { cs: 'posledních {days} dní', en: 'the last {days} days' },
+  'reports.period_so_far': { cs: '{month} do dneška', en: '{month} so far' },
+  'reports.month_closed': {
+    cs: 'Měsíc už skončil, proto tu není aktuální stav ani percentily odezvy: jednotlivé kontroly se drží jen 30 dní. Poslední výpadek je podle incidentu, tedy od potvrzení výpadku do potvrzeného návratu.',
+    en: 'The month is over, so there is no current status and there are no latency percentiles: single checks are kept for 30 days only. The last outage is taken from its incident, from the confirmed failure to the confirmed return.',
+  },
+  'reports.approx_days': {
+    cs: 'Část těchto dnů zná databáze jen podle počtu kontrol, bez časů. Výpadek za ně je odhad podle podílu neúspěšných.',
+    en: 'The database knows some of these days only by their number of checks, without times. Their downtime is an estimate from the share of failed ones.',
+  },
+  'reports.row_since': { cs: 'měří se od {date}', en: 'measured since {date}' },
   'reports.no_monitors': { cs: 'Žádné monitory k zobrazení.', en: 'No monitors to display.' },
-  'reports.total_checks_30d': { cs: 'Celkem kontrol ({days} d)', en: 'Total checks ({days} d)' },
-  'reports.mttr_label': { cs: 'MTTR (doba obnovení)', en: 'MTTR (recovery time)' },
+  'reports.total_checks_30d': { cs: 'Celkem kontrol ({period})', en: 'Total checks ({period})' },
   'reports.no_outage': { cs: 'Bez výpadku', en: 'No outage' },
   'reports.mttr_ongoing': { cs: 'Výpadek probíhá', en: 'Outage ongoing' },
   'websites.cpanel_empty': { cs: 'Bez hodnot', en: 'No figures' },
   'websites.cpanel_last_known': { cs: 'Poslední známé hodnoty', en: 'Last known figures' },
   'websites.cpanel_server_wide': { cs: 'Část hodnot za celý server', en: 'Some figures are server-wide' },
   'reports.not_measured_period': {
-    cs: 'Za posledních {days} dní nic neměřilo.',
-    en: 'Nothing measured in the last {days} days.',
+    cs: 'Za {period} nic neměřilo.',
+    en: 'Nothing measured in {period}.',
   },
   'reports.current_status': { cs: 'Aktuální stav', en: 'Current Status' },
+  'reports.measured_time': { cs: 'Změřený čas', en: 'Measured time' },
+  'reports.measured_of': { cs: '{measured} z {days} d', en: '{measured} of {days} d' },
   'reports.percentile_title': {
     cs: 'Percentilové rozložení latence (p50 / p95 / p99)',
     en: 'Latency Percentile Distribution (p50 / p95 / p99)',
@@ -2213,8 +2293,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'reports.p95_label': { cs: 'p95:', en: 'p95:' },
   'reports.p95_desc': {
-    cs: '95 % kontrol bylo rychlejších; zbylých 5 % jsou špičky (dočasné zpomalení, zátěž).',
-    en: '95% of checks were faster; the remaining 5% are spikes (temporary slowdowns, load).',
+    cs: '95 % kontrol bylo rychlejších, zbylých 5 % jsou špičky (dočasné zpomalení, zátěž).',
+    en: '95% of checks were faster, the remaining 5% are spikes (temporary slowdowns, load).',
   },
   'reports.p99_label': { cs: 'p99:', en: 'p99:' },
   'reports.p99_desc': {
@@ -2229,26 +2309,23 @@ const translations: Record<string, { cs: string; en: string }> = {
   'reports.p95_value_label': { cs: 'p95 (Špičky):', en: 'p95 (Spikes):' },
   'reports.p99_value_label': { cs: 'p99 (Kritické špičky):', en: 'p99 (Critical Spikes):' },
   'reports.last_outage_title': { cs: 'Poslední výpadek', en: 'Last Outage' },
+  'reports.last_outage_incident': { cs: 'Poslední výpadek podle incidentu', en: 'Last outage from its incident' },
   'reports.outage_ongoing': { cs: 'dosud', en: 'ongoing' },
   'reports.outage_end_unmeasured': { cs: 'konec nezměřen', en: 'end not measured' },
   'reports.mttr_unmeasured': { cs: 'Nezměřeno', en: 'Not measured' },
-  'reports.resolved_badge': { cs: 'Vyřešeno', en: 'Resolved' },
-  'reports.ongoing_badge': { cs: 'Probíhá', en: 'Ongoing' },
+  'reports.mttr_after': { cs: 'Skončil až po tomto měsíci', en: 'Ended after this month' },
   'reports.reason_label': { cs: 'Důvod:', en: 'Reason:' },
-  'reports.no_outage_30d': { cs: 'Žádný výpadek za posledních {days} dní.', en: 'No outage in the last {days} days.' },
+  'reports.no_outage_30d': { cs: 'Žádný výpadek za {period}.', en: 'No outage in {period}.' },
   'reports.no_confirmed_outage_short': { cs: 'Bez potvrzeného výpadku', en: 'No confirmed outage' },
-  'reports.no_confirmed_outage_kept': {
-    cs: 'Žádný potvrzený výpadek v uchovaných logech (30 dní). Minuty výpadku jsou ze starších dnů, z neúspěšných kontrol vzdálené sondy nebo z mlčení agenta.',
-    en: 'No confirmed outage in the kept logs (30 days). The outage minutes come from older days, failed remote probe checks or a silent agent.',
-  },
-  'reports.no_confirmed_outage': {
-    cs: 'Žádný potvrzený výpadek za posledních {days} dní. Minuty výpadku v dostupnosti jsou z neúspěšných kontrol vzdálené sondy nebo z mlčení agenta.',
-    en: 'No confirmed outage in the last {days} days. The outage minutes in availability come from failed remote probe checks or a silent agent.',
+  'reports.no_incident_outage': {
+    cs: 'Za {period} není zapsaný žádný potvrzený výpadek. Minuty výpadku bývají z krátkých selhání, z kontrol vzdálené sondy nebo z krátkého mlčení agenta.',
+    en: 'No confirmed outage is on record in {period}. Such outage minutes usually come from short failures, remote probe checks or a short silence of an agent.',
   },
   'reports.view_detail': { cs: 'Otevřít detail', en: 'View Detail' },
   'reports.prometheus_btn': { cs: 'Otevřít Prometheus výstup', en: 'Open Prometheus Output' },
   'reports.copy_url': { cs: 'Kopírovat URL metrik', en: 'Copy Metrics URL' },
-  'common.copied': { cs: 'Zkopírováno!', en: 'Copied!' },
+  'common.copied': { cs: 'Zkopírováno', en: 'Copied' },
+  'common.copy_failed': { cs: 'Zkopírujte ručně', en: 'Copy it by hand' },
   'reports.generate_token_btn': {
     cs: 'Aktivovat Prometheus token (1-klik)',
     en: 'Activate Prometheus Token (1-Click)',
@@ -2259,21 +2336,18 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Official Uptime Guarantee, Outages & SLA Audit Report',
   },
   'reports.pdf_audit_report': { cs: 'Auditní výkaz SLA', en: 'SLA Audit Report' },
+  'reports.pdf_period': { cs: 'Období: {period}', en: 'Period: {period}' },
   'reports.pdf_generated_at': { cs: 'Vygenerováno: {date} {time}', en: 'Generated: {date} {time}' },
-  'reports.pdf_source': { cs: 'Zdroj: bloodkings.eu / status API', en: 'Source: bloodkings.eu / status API' },
+  'reports.pdf_source': { cs: 'Zdroj: {host}', en: 'Source: {host}' },
 
   // Users
-  'users.title': { cs: 'Uživatelé', en: 'Users' },
   'users.subtitle': { cs: 'Účty, role a přístup do administrace.', en: 'Accounts, roles, and admin access.' },
   'users.add_user': { cs: 'Nový uživatel', en: 'New User' },
   'users.load_error': { cs: 'Načtení uživatelů selhalo', en: 'Failed to load users' },
-  'users.loading': { cs: 'Načítám…', en: 'Loading…' },
   'users.account_list': { cs: 'Seznam účtů', en: 'Account List' },
   'users.none': { cs: 'Žádní uživatelé.', en: 'No users.' },
   'users.col_user': { cs: 'Uživatel', en: 'User' },
-  'users.col_role': { cs: 'Role', en: 'Role' },
   'users.col_security': { cs: 'Zabezpečení', en: 'Security' },
-  'users.col_actions': { cs: 'Akce', en: 'Actions' },
   'users.you_suffix': { cs: '(vy)', en: '(you)' },
   'users.role_admin': { cs: 'Administrátor', en: 'Administrator' },
   'users.role_user': { cs: 'Uživatel', en: 'User' },
@@ -2281,8 +2355,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'users.edit_aria': { cs: 'Upravit {name}', en: 'Edit {name}' },
   'users.delete_aria': { cs: 'Smazat {name}', en: 'Delete {name}' },
   'users.deleted_notice': { cs: 'Uživatel {name} byl smazán.', en: 'User {name} was deleted.' },
-  'users.edit_title': { cs: 'Upravit {name}', en: 'Edit {name}' },
-  'users.new_user_title': { cs: 'Nový uživatel', en: 'New User' },
   'users.edit_desc': {
     cs: 'Heslo nechte prázdné, pokud ho nechcete měnit.',
     en: "Leave the password blank if you don't want to change it.",
@@ -2306,7 +2378,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Seznam monitorů se nepodařilo načíst.',
     en: 'The monitor list could not be loaded.',
   },
-  'users.monitors_loading': { cs: 'Načítám monitory…', en: 'Loading monitors…' },
   'users.monitors_none': { cs: 'Zatím tu nejsou žádné monitory.', en: 'There are no monitors yet.' },
   'users.field_new_password': { cs: 'Nové heslo', en: 'New Password' },
   'users.field_password': { cs: 'Heslo', en: 'Password' },
@@ -2329,12 +2400,10 @@ const translations: Record<string, { cs: string; en: string }> = {
   'users.delete_confirm_prefix': { cs: 'Účet', en: 'The account' },
   'users.delete_confirm_suffix': { cs: 'bude nenávratně odstraněn.', en: 'will be permanently removed.' },
   'users.deleting': { cs: 'Mažu…', en: 'Deleting…' },
-  'users.login_required_title': { cs: 'Přihlášení vyžadováno', en: 'Login Required' },
   'users.login_required_desc': {
     cs: 'Správa uživatelů je dostupná jen přihlášeným administrátorům.',
     en: 'User management is only available to logged-in administrators.',
   },
-  'users.insufficient_perms_title': { cs: 'Nedostatečná oprávnění', en: 'Insufficient Permissions' },
   'users.insufficient_perms_desc': {
     cs: 'Správu uživatelů může otevřít jen administrátor.',
     en: 'Only an administrator can open user management.',
@@ -2347,7 +2416,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Agent versions, their keys and how to install them.',
   },
   'api_agents.copy_cmd': { cs: 'Kopírovat příkaz', en: 'Copy Command' },
-  'api_agents.login_required_title': { cs: 'Přihlášení vyžadováno', en: 'Login Required' },
   'api_agents.desc_linux': {
     cs: 'Automatický sběr CPU, RAM, zátěže disku, běžících procesů a služeb pro Debian, Ubuntu, CentOS a RHEL.',
     en: 'Automatic collection of CPU, RAM, disk load, running processes, and services for Debian, Ubuntu, CentOS, and RHEL.',
@@ -2358,15 +2426,15 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'api_agents.desc_windows': {
     cs: 'PowerShell agent pro Windows Server 2016 / 2019 / 2022. Do Plánovače úloh ho zaregistruje příkaz z postupu níže, agent sám to nedělá.',
-    en: 'PowerShell agent for Windows Server 2016 / 2019 / 2022. The command in the steps below registers it in Task Scheduler; the agent does not do it itself.',
+    en: 'PowerShell agent for Windows Server 2016 / 2019 / 2022. The command in the steps below registers it in Task Scheduler, the agent does not do it itself.',
   },
   'api_agents.desc_cpanel': {
-    cs: 'Stáhněte cpanel_stats.php do kořenového adresáře hostingu pro veřejný sběr diskového prostoru, RAM a MySQL zátěže.',
-    en: 'Download cpanel_stats.php into the hosting root directory to publicly collect disk space, RAM, and MySQL load.',
+    cs: 'Není to agent, ale skript v kořenové složce webu. Monitoring z něj při kontrole webu čte disk, paměť, procesy a databázi hostingu. Bez klíče neodpoví nikomu.',
+    en: "Not an agent but a script in the website's root folder. The monitoring reads the hosting's disk, memory, processes and database from it along with the check of the website. Without the key it answers nobody.",
   },
   'api_agents.note_cpanel': {
-    cs: 'URL k souboru s vaším tajným klíčem pak zadejte v nastavení monitoru, v části Nastavení webu a cPanelu.',
-    en: "Then enter the file's URL with your secret key in the monitor detail's Website Settings tab.",
+    cs: 'Příkazy spusťte v kořenové složce webu, třeba v Terminálu cPanelu. Poslední vypíše klíč. Do nastavení monitoru toho webu, v části Nastavení webu a cPanelu, pak zadejte adresu skriptu a za ni ?key= a ten klíč.',
+    en: "Run the commands in the website's root folder, for example in cPanel's Terminal. The last one prints the key. Then enter the script's address in the settings of that website's monitor, under Website & cPanel Settings, followed by ?key= and that key.",
   },
   'api_agents.desc_docker': {
     cs: 'Izolovaný Docker kontejner pro provoz v prostředí Docker / Kubernetes bez zásahu do hostitelského OS.',
@@ -2443,6 +2511,11 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Přihlášení úspěšné! Přesměrovávám na dashboard...',
     en: 'Login successful! Redirecting to dashboard...',
   },
+  'setup.recovery_used': {
+    cs: 'Přihlásili jste se záložním kódem, podruhé už platit nebude.',
+    en: 'You signed in with a recovery code, it will not work again.',
+  },
+  'setup.go_on': { cs: 'Pokračovat', en: 'Continue' },
   'setup.totp_required_error': {
     cs: 'Účet má aktivní 2FA. Zadejte šestimístný kód z autentikační aplikace (Google/Microsoft Authenticator) a klikněte na Přihlásit znovu.',
     en: 'This account has 2FA enabled. Enter the 6-digit code from your authenticator app (Google/Microsoft Authenticator) and click Log In again.',
@@ -2483,6 +2556,10 @@ const translations: Record<string, { cs: string; en: string }> = {
   'setup.forgot_failed_network': {
     cs: 'Žádost o obnovu hesla se nepodařilo odeslat - server je nedostupný. Zkuste to prosím znovu.',
     en: 'The password reset request could not be sent - the server is unreachable. Please try again.',
+  },
+  'setup.ended': {
+    cs: 'Přihlášení mezitím skončilo. Přihlaste se prosím znovu.',
+    en: 'Your sign-in has ended in the meantime. Please sign in again.',
   },
   'setup.login_subtitle': {
     cs: 'Přihlášení správce do monitorovacího systému',
@@ -2531,13 +2608,17 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Tenhle účet {provider} není propojený s žádným uživatelem. Přihlaste se heslem a propojte ho v Profilu.',
     en: 'This {provider} account is not linked to any user. Sign in with your password and link it in your Profile.',
   },
+  'oauth.error_taken': {
+    cs: 'Tenhle účet {provider} už má propojený jiný uživatel. Nic se nepropojilo.',
+    en: 'Another user already has this {provider} account linked. Nothing was linked.',
+  },
   'oauth.error_provider': {
     cs: 'Poskytovatel {provider} účet nepotvrdil: výměna kódu za token nebo načtení identity selhala. Zkuste to znovu.',
     en: '{provider} did not confirm the account: exchanging the code for a token or reading the identity failed. Try again.',
   },
   'oauth.error_link_session': {
-    cs: 'Propojení začal účet, který tu už není přihlášený. Nic se nepropojilo; přihlaste se a začněte znovu v Profilu.',
-    en: 'The link was started by an account that is no longer signed in here. Nothing was linked; sign in and start again in your Profile.',
+    cs: 'Propojení začal účet, který tu už není přihlášený. Nic se nepropojilo. Přihlaste se a začněte znovu v Profilu.',
+    en: 'The link was started by an account that is no longer signed in here. Nothing was linked. Sign in and start again in your Profile.',
   },
   'oauth.linked': { cs: 'Účet {provider} je propojený.', en: 'Your {provider} account is linked.' },
   'install.title': { cs: 'Instalace', en: 'Installation' },
@@ -2546,14 +2627,17 @@ const translations: Record<string, { cs: string; en: string }> = {
   'install.step_account': { cs: 'Účet správce', en: 'Admin account' },
   'install.step_cron': { cs: 'Cron', en: 'Cron' },
   'install.loading': { cs: 'Zjišťuji stav instalace…', en: 'Checking the installation…' },
-  'install.status_failed': { cs: 'Server neodpověděl ({error}).', en: 'The server did not answer ({error}).' },
+  'install.status_failed': {
+    cs: 'Stav serveru se nepodařilo zjistit ({error}).',
+    en: 'Could not read the state of the server ({error}).',
+  },
   'install.unreachable_title': {
-    cs: 'config.php chybí, nebo databáze neodpovídá.',
-    en: 'config.php is missing, or the database does not answer.',
+    cs: 'Databáze neodpovídá, nebo chybí config.php.',
+    en: 'The database does not answer, or config.php is missing.',
   },
   'install.unreachable_desc': {
-    cs: 'Instalátor skutečný config.php nikdy nepřepíše a ve složce nasazované přes CI nezapíše žádný. Opravte nebo nahrajte config.php přes FTP; mimo CI ho také můžete smazat a instalaci projít znovu.',
-    en: 'The installer never replaces a real config.php, and in a folder deployed by CI it writes none. Fix or upload config.php over FTP; outside CI you can also delete it and run the installation again.',
+    cs: 'Pokud monitoring už běžel, bývá to jen krátký výpadek databáze. Zkuste to za chvíli znovu. Když to trvá, opravte přes FTP údaje k databázi v config.php. Soubor nemažte, je v něm nastavení a bez něj by instalaci mohl dokončit kdokoli.',
+    en: 'If the monitoring already ran here, this is usually a short outage of the database. Try again in a moment. If it lasts, correct the database settings in config.php over FTP. Do not delete the file, it holds your settings and without it anybody could finish the installation.',
   },
   'install.working': { cs: 'Pracuji…', en: 'Working…' },
   'install.db_intro': {
@@ -2565,7 +2649,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'PHP {php} does not meet the requirements. Missing extensions: {missing}',
   },
   'install.db_host': { cs: 'Server databáze', en: 'Database host' },
-  'install.db_port': { cs: 'Port', en: 'Port' },
   'install.db_name': { cs: 'Název databáze', en: 'Database name' },
   'install.db_user': { cs: 'Uživatel databáze', en: 'Database user' },
   'install.db_password': { cs: 'Heslo databáze', en: 'Database password' },
@@ -2586,7 +2669,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The clipboard is not available. Copy the text by hand and fill in the password yourself.',
   },
   'install.copy': { cs: 'Kopírovat s heslem', en: 'Copy with the password' },
-  'install.copied': { cs: 'Zkopírováno', en: 'Copied' },
   'install.saved_it': { cs: 'config.php je nahraný, pokračovat', en: 'config.php is uploaded, continue' },
   'install.schema_intro': {
     cs: 'Teď se v databázi vytvoří tabulky monitoringu.',
@@ -2608,20 +2690,30 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Monitoring measures only while cron runs it every minute. Give your hosting panel a command or an address for that, whichever it takes.',
   },
   'install.cron_loading': { cs: 'Připravuji řádek pro cron…', en: 'Preparing the cron line…' },
-  'install.cron_tab_command': { cs: 'Příkaz', en: 'Command' },
-  'install.cron_tab_url': { cs: 'Adresa', en: 'Address' },
   'install.cron_tab_cli': { cs: 'crontab -e', en: 'crontab -e' },
-  'install.cron_schedule': { cs: 'Nastavení', en: 'Common setting' },
+  'install.cron_schedule': { cs: 'Jak často', en: 'How often' },
   'install.cron_every_minute': { cs: 'Jednou za minutu', en: 'Once a minute' },
   'install.cron_command': { cs: 'Příkaz', en: 'Command' },
   'install.cron_url': { cs: 'Adresa', en: 'Address' },
   'install.cron_url_key': {
-    cs: 'Je v ní klíč, který kontroly spouští, takže ji nikde nezveřejňujte. Najdete ji i v nastavení aplikace.',
-    en: 'It holds the key that starts the checks, so do not publish it. You find it in the settings of the app as well.',
+    cs: 'Je v ní klíč, který kontroly spouští, takže ji nikde nezveřejňujte.',
+    en: 'It holds the key that starts the checks, so do not publish it.',
+  },
+  'install.cron_later': {
+    cs: 'Příkaz i adresu najdete potom v Nastavení.',
+    en: 'You will find the command and the address in Settings.',
   },
   'install.cron_php_path': {
     cs: 'Pokud cron hlásí „php: command not found“, nahraďte php plnou cestou k PHP 8.2 nebo novějšímu. Říká ji nápověda hostingu.',
     en: 'If cron reports "php: command not found", replace php with the full path to PHP 8.2 or newer. The help of your hosting says what it is.',
+  },
+  'install.cron_user': {
+    cs: 'Patří do crontabu uživatele {user}, pod kterým běží web (sudo crontab -u {user} -e). Jiný uživatel nemusí umět přečíst config.php a kontroly by neběžely.',
+    en: 'It belongs in the crontab of the user {user}, which the website runs as (sudo crontab -u {user} -e). Another user may not be able to read config.php, and the checks would not run.',
+  },
+  'install.cron_user_unknown': {
+    cs: 'Patří do crontabu uživatele, pod kterým běží web. Jiný uživatel nemusí umět přečíst config.php a kontroly by neběžely.',
+    en: 'It belongs in the crontab of the user the website runs as. Another user may not be able to read config.php, and the checks would not run.',
   },
   'install.cron_waiting': { cs: 'Čekám na první běh cronu…', en: 'Waiting for the first cron run…' },
   'install.cron_ok': {
@@ -2634,10 +2726,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'install.open_dashboard': { cs: 'Otevřít přehled', en: 'Open the dashboard' },
   'install.skip_cron': { cs: 'Dokončím později, otevřít přehled', en: 'Finish later, open the dashboard' },
-  'install.copy_line': { cs: 'Kopírovat', en: 'Copy' },
 
   // Settings
-  'settings.title': { cs: 'Nastavení', en: 'Settings' },
   'settings.subtitle': {
     cs: 'Správa parametrů platformy, notifikačních kanálů, OAuth integrací a brandingu.',
     en: 'Manage platform parameters, notification channels, OAuth integrations, and branding.',
@@ -2646,13 +2736,11 @@ const translations: Record<string, { cs: string; en: string }> = {
   'settings.save_error': { cs: 'Chyba při ukládání.', en: 'Error while saving.' },
   'settings.digest_unknown_result': { cs: 'Neznámý výsledek.', en: 'Unknown result.' },
   'settings.digest_comm_error': { cs: 'Chyba při komunikaci se serverem.', en: 'Error communicating with the server.' },
-  'settings.login_required_title': { cs: 'Přihlášení vyžadováno', en: 'Login Required' },
   'settings.login_required_desc': {
     cs: 'Konfigurace nastavení je přístupná pouze přihlášeným administrátorům.',
     en: 'Settings configuration is only accessible to logged-in administrators.',
   },
   'settings.go_to_login': { cs: 'Přejít na přihlášení', en: 'Go to Login' },
-  'settings.insufficient_perms_title': { cs: 'Nedostatečná oprávnění', en: 'Insufficient Permissions' },
   'settings.insufficient_perms_desc_prefix': {
     cs: 'Konfigurace systémových nastavení je přístupná výhradně uživatelům s rolí',
     en: 'System settings configuration is only accessible to users with the role',
@@ -2670,15 +2758,19 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Public Status Page URL (no trailing slash)',
   },
   'settings.site_url_hint': {
-    cs: 'Adresa, na které běží /status i /app (např. https://bloodkings.eu). Vedou sem odkazy z e-mailů, instalace agentů i RSS; cesta za doménou se ignoruje.',
-    en: 'The address that serves /status and /app (e.g. https://bloodkings.eu). Links in emails, agent installs and RSS lead here; any path after the domain is ignored.',
+    cs: 'Adresa, na které běží /status i /app (např. https://bloodkings.eu). Vedou sem odkazy z e-mailů, instalace agentů i RSS. Cesta za doménou se ignoruje.',
+    en: 'The address that serves /status and /app (e.g. https://bloodkings.eu). Links in emails, agent installs and RSS lead here. Any path after the domain is ignored.',
   },
   'settings.cron_key_label': {
     cs: 'Bezpečnostní klíč cronu (parametr ?key=... v adrese)',
     en: 'Cron Security Key (URL parameter ?key=...)',
   },
   'settings.cron_key_placeholder': { cs: 'Např. secure123key', en: 'e.g. secure123key' },
-  'settings.cron_url_label': { cs: 'Cron URL:', en: 'Cron URL:' },
+  'settings.cron_key_hint': {
+    cs: 'Když klíč změníte, opravte adresu i v plánovači hostingu. Příkaz klíč nepotřebuje.',
+    en: 'After changing the key, correct the address in the hosting scheduler too. The command needs no key.',
+  },
+  'settings.cron_title': { cs: 'Spouštění kontrol (cron)', en: 'Running the checks (cron)' },
   'settings.cron_location_label': { cs: 'Lokace hlavního serveru', en: 'Main Server Location' },
   'settings.cron_location_placeholder': {
     cs: 'Necháte prázdné pro AUTO detekci nebo např. 🇩🇪 Frankfurt, DE',
@@ -2732,8 +2824,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Trusted proxies (CIDR, comma separated)',
   },
   'settings.trusted_proxies_hint': {
-    cs: 'Jen pro vlastní reverzní proxy (nginx, HAProxy), která přidává adresu návštěvníka do X-Forwarded-For - rozsahy Cloudflare jsou zabudované. Z těchto adres se věří hlavičce s IP návštěvníka; odkudkoli jinam by si každý mohl do protokolu zapsat cizí adresu a obejít zamykání účtu. Prázdné = důvěřuje se jen Cloudflare.',
-    en: 'Only for your own reverse proxy (nginx, HAProxy) that appends the visitor address to X-Forwarded-For - Cloudflare ranges are built in. The visitor IP header is trusted from these addresses; from anywhere else anyone could write a foreign address into the log and bypass account lockout. Empty = only Cloudflare is trusted.',
+    cs: 'Jen pro vlastní reverzní proxy (nginx, HAProxy), která přidává adresu návštěvníka do X-Forwarded-For - rozsahy Cloudflare jsou zabudované. Z těchto adres se věří hlavičce s IP návštěvníka. Odjinud by si každý mohl do protokolu zapsat cizí adresu a obejít zamykání účtu. Prázdné = důvěřuje se jen Cloudflare.',
+    en: 'Only for your own reverse proxy (nginx, HAProxy) that appends the visitor address to X-Forwarded-For - Cloudflare ranges are built in. The visitor IP header is trusted from these addresses. From anywhere else anyone could write a foreign address into the log and bypass account lockout. Empty = only Cloudflare is trusted.',
   },
   'settings.smtp_desc': {
     cs: 'SMTP připojení pro odesílání notifikací. Prázdný SMTP server = výchozí PHP mail().',
@@ -2843,13 +2935,14 @@ const translations: Record<string, { cs: string; en: string }> = {
   'chart.tooltip_samples': { cs: '{n} měření', en: '{n} measurements' },
   'metric.gaps': { cs: 'Přerušení měření', en: 'Breaks in measurement' },
   'metric.typical': { cs: 'Obvykle (medián)', en: 'Typically (median)' },
+  'metric.of_daily_averages': { cs: 'z denních průměrů', en: 'of daily averages' },
+  'metric.per_day': { cs: 'za den', en: 'per day' },
   'metric.worse_end_high': { cs: 'Horší konec (p95)', en: 'Worse end (p95)' },
   'metric.worse_end_low': { cs: 'Horší konec (p5)', en: 'Worse end (p5)' },
   'metric.worst_high': { cs: 'Nejhorší (špička)', en: 'Worst (peak)' },
   'metric.worst_low': { cs: 'Nejhorší', en: 'Worst' },
   'metric.best_high': { cs: 'Nejlepší', en: 'Best' },
   'metric.samples': { cs: 'Měření v období', en: 'Measurements in the window' },
-  'metric.on_target': { cs: 'Cíl', en: 'Target' },
   'metric.measured_from': { cs: 'Měřeno z: {place}.', en: 'Measured from: {place}.' },
   'metric.is_it_good': { cs: 'Je to v pořádku?', en: 'Is this all right?' },
   'metric.verdict_threshold_ok': { cs: 'pod nastaveným prahem', en: 'below the configured threshold' },
@@ -2881,10 +2974,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Špička zvoleného období: {when}. Kliknutím do grafu se podíváte jinam.',
     en: 'The peak of the chosen window: {when}. Click the chart to look elsewhere.',
   },
-  'culprits.pick_moment': {
-    cs: 'Klikněte do grafu na okamžik, který vás zajímá.',
-    en: 'Click the chart at the moment you are interested in.',
-  },
   'metric.verdict_against_window': {
     cs: 'Porovnáno se zvoleným obdobím, kde obvyklá hodnota je {value}.',
     en: 'Compared against the chosen window, where the usual value is {value}.',
@@ -2896,8 +2985,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'corr.show_all': { cs: 'Zobrazit všechny', en: 'Show all' },
   'asset.more_metrics': { cs: 'Další měřené metriky ({count})', en: 'Other measured metrics ({count})' },
   // The alert strip's toggle and the one-line summaries it shows folded.
-  'alert_strip.details': { cs: 'Podrobnosti', en: 'Details' },
-  'alert_strip.hide': { cs: 'Skrýt', en: 'Hide' },
   'collector.never_short': { cs: 'Cron se nikdy nepřihlásil.', en: 'Cron never reported in.' },
   'collector.stale_short': { cs: 'Poslední běh cronu před {minutes} min.', en: 'Cron last ran {minutes} min ago.' },
   'sitehealth.self_off_short': {
@@ -2929,7 +3016,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'settings.confirm_failures_hint': {
     cs: '1 = hlásit hned při první neúspěšné kontrole. Jedna neúspěšná kontrola bývá zopakované spojení, pomalá odpověď DNS nebo zahozený paket. Každá se zapíše do historie i tak, čeká jen verdikt.',
-    en: '1 = alert on the first failed check. One failed check is often a retried connection, a slow DNS answer or a dropped packet. Every one is recorded either way; only the verdict waits.',
+    en: '1 = alert on the first failed check. One failed check is often a retried connection, a slow DNS answer or a dropped packet. Every one is recorded either way, only the verdict waits.',
   },
   'settings.confirm_recoveries_label': {
     cs: 'Potvrdit obnovení až po N úspěšných kontrolách',
@@ -2940,8 +3027,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: '1 = end an outage on the first passing check. When a server keeps dropping off and coming back, one passing check closes the incident and the next failure opens a new one, with two notices each time. A higher number keeps them one outage. Every check is recorded either way.',
   },
   'proctop.hint': {
-    cs: 'Průměr a špička za období, ne jen poslední hlášení. Průměr je přes všechny minuty období; minuta, kdy proces nebyl mezi deseti největšími, se počítá jako nula, takže krátká špička nepředběhne celodenní zátěž.',
-    en: 'The average and the peak over the window, not just the last report. The average is over every minute of the window; a minute the process was not among the ten largest counts as zero, so a short spike does not outrank a load that lasted all day.',
+    cs: 'Průměr a špička za období, ne jen poslední hlášení. Průměr je přes všechny minuty období. Minuta, kdy proces nebyl mezi deseti největšími, se počítá jako nula, takže krátká špička nepředběhne celodenní zátěž.',
+    en: 'The average and the peak over the window, not just the last report. The average is over every minute of the window. A minute when the process was not among the ten largest counts as zero, so a short spike does not outrank a load that lasted all day.',
   },
   'proctop.cpu': { cs: 'Procesor', en: 'Processor' },
   'infra.own_channels': { cs: 'Vlastní kanály pro tenhle monitor', en: 'Channels for this monitor' },
@@ -2988,10 +3075,40 @@ const translations: Record<string, { cs: string; en: string }> = {
   'infra.clear_history_done': { cs: 'Historie smazána.', en: 'History erased.' },
   'maint.cancel_plan': { cs: 'Zrušit naplánovanou údržbu', en: 'Cancel scheduled maintenance' },
   'maint.end': { cs: 'Ukončit údržbu', en: 'End maintenance' },
-  'maint.prompt': {
-    cs: 'Popis údržby (nepovinné, uvidí ho i veřejná stránka):',
-    en: 'What the maintenance is (optional; the public page shows it too):',
+  'maint.explain': {
+    cs: 'Dokud trvá, výpadky se nehlásí a do dostupnosti se nepočítají.',
+    en: 'While it lasts, outages are not reported and do not count into the availability.',
   },
+  'maint.prompt': { cs: 'Popis údržby (nepovinné)', en: 'What the maintenance is (optional)' },
+  'maint.prompt_example': { cs: 'např. Výměna disku', en: 'e.g. Replacing a disk' },
+  'maint.seen': { cs: 'Uvidí ho i návštěvníci stavové stránky.', en: 'Visitors of the status page see it too.' },
+  'maint.seen_at': {
+    cs: 'Návštěvníci stavové stránky ho uvidí u: {names}',
+    en: 'Visitors of the status page see it at: {names}',
+  },
+  'maint.unseen': { cs: 'Na stavové stránce vidět nebude.', en: 'The status page does not show it.' },
+  'maint.ends': { cs: 'Konec (nepovinné)', en: 'End (optional)' },
+  'maint.hours': { cs: '{n} {n:hodina|hodiny|hodin}', en: '{n} {n:hour|hours}' },
+  'maint.endless': { cs: 'Bez konce', en: 'No end' },
+  'maint.span_endless': { cs: 'od {at}, bez konce', en: 'from {at}, no end' },
+  'maint.until_ended': { cs: 'Trvá, dokud ji neukončíte.', en: 'It lasts until you end it.' },
+  'maint.services_hint': {
+    cs: 'Zaškrtnuté budou v údržbě spolu s ním.',
+    en: 'The ticked ones go into maintenance with it.',
+  },
+  'maint.own_active': {
+    cs: '{name}: údržbu už má ({span}), ta zůstane beze změny.',
+    en: '{name}: already in maintenance ({span}), that stays as it is.',
+  },
+  'maint.own_planned': {
+    cs: '{name}: údržba je naplánovaná ({span}) a zůstane beze změny. Dokud nezačne, výpadky se hlásí.',
+    en: '{name}: maintenance is scheduled ({span}) and stays as it is. Until it begins, outages are reported.',
+  },
+  'maint.end_text': {
+    cs: 'Údržbu mají i jeho služby. U zaškrtnutých skončí spolu s ním.',
+    en: 'Its services are in maintenance too. It ends for the ticked ones as well.',
+  },
+  'maint.kept': { cs: 'Vlastní údržba zůstala: {names}', en: 'Kept their own maintenance: {names}' },
   'infra.own_channels_hint': {
     cs: 'Prázdné pole znamená globální kanál z Nastavení. Vyplněné přebíjí jen pro tenhle monitor.',
     en: 'An empty field means the global channel from Settings. A filled one overrides it for this monitor only.',
@@ -3024,8 +3141,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'notif.failed': { cs: '{n} neodesláno', en: '{n} not delivered' },
   'notif.empty': {
-    cs: 'Za posledních 90 dní o tomhle monitoru nic neodešlo.',
-    en: 'Nothing has gone out about this monitor in the last 90 days.',
+    cs: 'V protokolu o tomhle monitoru nic není.',
+    en: 'The log has nothing about this monitor.',
   },
   'notif.not_delivered': { cs: 'kanál zprávu nepřijal', en: 'the channel did not take the message' },
   'notif.unconfirmed': { cs: '{n} nepotvrzeno', en: '{n} unconfirmed' },
@@ -3034,13 +3151,10 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'one message about {n} {n:monitor|monitors}',
   },
   'avail.d1': { cs: '24 hodin', en: '24 hours' },
-  'avail.d7': { cs: '7 dní', en: '7 days' },
-  'avail.d30': { cs: '30 dní', en: '30 days' },
-  'avail.d90': { cs: '90 dní', en: '90 days' },
   'avail.since': { cs: '(data od {date})', en: '(data from {date})' },
   'avail.note': {
     cs: 'Podíl času, kdy služba běžela, v každém okně. Čas, kdy se neměřilo, se do podílu nepočítá, mlčící agent se počítá jako výpadek. Prázdné okno znamená, že se v něm neměřilo - ne stoprocentní dostupnost.',
-    en: 'The share of time the service was up in each window. Time nobody measured is left out of the share; a silent agent counts as an outage. An empty window means nothing was measured in it, not full availability.',
+    en: 'The share of time the service was up in each window. Time nobody measured is left out of the share, a silent agent counts as an outage. An empty window means nothing was measured in it, not full availability.',
   },
   'collector.never': {
     cs: 'Cron se nikdy nepřihlásil, takže žádná hodnota na téhle stránce není čerstvá.',
@@ -3055,6 +3169,11 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: '{n:zkontrolován|zkontrolovány|zkontrolováno} {n} {n:monitor|monitory|monitorů}',
     en: '{n} {n:monitor|monitors} checked',
   },
+  'collector.hint_never': {
+    cs: 'V plánovači hostingu nejspíš ještě není. Příkaz i adresu pro něj ukazuje Nastavení.',
+    en: 'It is probably not in the hosting scheduler yet. Settings show the command and the address for it.',
+  },
+  'collector.to_cron': { cs: 'Příkaz pro cron', en: 'The cron command' },
   'collector.hint': {
     cs: 'Nejčastější příčina: cron úloha na hostingu se přestala spouštět, nebo běh spadl na chybě. Zkontrolujte plánovač a log cronu.',
     en: 'Most likely: the hosting cron job stopped firing, or a run died on an error. Check the scheduler and the cron log.',
@@ -3156,15 +3275,15 @@ const translations: Record<string, { cs: string; en: string }> = {
   'metric.constant_one': { cs: 'Celé období {value}', en: 'The whole period: {value}' },
   'metric.constant_range': { cs: 'Celé období mezi {min} a {max}', en: 'The whole period between {min} and {max}' },
   'metric.events_in_window': {
-    cs: 'Svislé čáry v grafu jsou události ({count} v zobrazeném období); najetím se zobrazí která.',
-    en: 'Vertical lines are events ({count} in the period shown); hover to see which.',
+    cs: 'Svislé čáry v grafu jsou události ({count} v zobrazeném období), najetím se zobrazí která.',
+    en: 'Vertical lines are events ({count} in the period shown). Hover to see which.',
   },
   'metric.forecast_clipped': { cs: 'plno za {days} {days:den|dny|dní} →', en: 'full in {days} {days:day|days} →' },
   'metric.gaps_one': { cs: '{n} přerušení', en: '{n} break' },
   'metric.gaps_other': { cs: '{n} přerušení', en: '{n} breaks' },
   'metric.heatmap_since': {
-    cs: 'Měří se od {date}; dny před tím v mřížce nejsou.',
-    en: 'Measured since {date}; the days before are left out of the grid.',
+    cs: 'Měří se od {date}, dny před tím v mřížce nejsou.',
+    en: 'Measured since {date}, the days before are left out of the grid.',
   },
   'metric.list_and': { cs: ' a ', en: ' and ' },
   'metric.related_all': { cs: 'Všechny metriky ({n})', en: 'All metrics ({n})' },
@@ -3174,7 +3293,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'speed.history_title': { cs: 'Naměřená rychlost v čase', en: 'Measured speed over time' },
   'reports.not_measured': { cs: 'Bez měření', en: 'Not measured' },
   'reports.csv_budget_min': { cs: 'Rozpočet výpadku (min)', en: 'Downtime allowance (min)' },
-  'reports.csv_incidents': { cs: 'Incidenty', en: 'Incidents' },
   'reports.csv_measured_min': { cs: 'Změřeno (min)', en: 'Measured (min)' },
   'reports.kpi_compliant': { cs: 'Splňuje SLA', en: 'Meeting the SLA' },
   'reports.kpi_compliant_hint': { cs: 'monitorů v cíli', en: 'monitors on target' },
@@ -3187,7 +3305,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Výkaz se naplní, jakmile budou monitory a první kontroly.',
     en: 'The report fills in once there are monitors and their first checks.',
   },
-  'reports.to_infrastructure': { cs: 'Infrastruktura', en: 'Infrastructure' },
   'net.lte_quality': { cs: 'Kvalita LTE signálu', en: 'LTE signal quality' },
   'net.wifi_noise': { cs: 'Šum na kanálu', en: 'Channel noise' },
   'net.busy_label': { cs: 'Vytížení kanálu', en: 'Channel airtime' },
@@ -3242,7 +3359,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'help.cpu_steal_how': { cs: 'Sloupec steal v /proc/stat.', en: 'The steal column in /proc/stat.' },
   'help.cpu_steal_caveat': {
     cs: 'Trvale nenulová hodnota znamená přetížený hostitel u poskytovatele - na vaší straně se s tím nedá nic dělat.',
-    en: 'A persistently non-zero value means an overloaded host at the provider; nothing on your side fixes it.',
+    en: 'A persistently non-zero value means an overloaded host at the provider, nothing on your side fixes it.',
   },
   'help.inode_usage_what': {
     cs: 'Zaplnění tabulky inodů, tedy počtu souborů.',
@@ -3278,7 +3395,7 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Provoz protokolem IPv4 přes všechna rozhraní.',
     en: 'IPv4 traffic across all interfaces.',
   },
-  'help.net_ipv4_how': {
+  'help.netstat_how': {
     cs: 'Z /proc/net/netstat, rozdíl mezi hlášeními.',
     en: 'From /proc/net/netstat, differenced between reports.',
   },
@@ -3289,10 +3406,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'help.net_ipv6_what': {
     cs: 'Provoz protokolem IPv6 přes všechna rozhraní.',
     en: 'IPv6 traffic across all interfaces.',
-  },
-  'help.net_ipv6_how': {
-    cs: 'Z /proc/net/netstat, rozdíl mezi hlášeními.',
-    en: 'From /proc/net/netstat, differenced between reports.',
   },
   'help.net_ipv6_caveat': {
     cs: 'Nula znamená, že IPv6 neteče - buď není nasazené, nebo nefunguje.',
@@ -3330,32 +3443,32 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Number of devices connected to the radios in this band.',
   },
   'help.wifi_band_clients_how': {
-    cs: 'Klienti rádií daného pásma podle iwinfo; server je sčítá z každého hlášení routeru.',
-    en: "Clients of this band's radios according to iwinfo; the server adds them up from every router report.",
+    cs: 'Klienti rádií daného pásma podle iwinfo, server je sčítá z každého hlášení routeru.',
+    en: "Clients of this band's radios according to iwinfo, the server adds them up from every router report.",
   },
   'help.wifi_6e_capable_what': {
     cs: 'Kolik klientů v tomto pásmu uvádí podporu 6 GHz, tedy Wi-Fi 6E.',
     en: 'How many clients in this band list support for 6 GHz, which is Wi-Fi 6E.',
   },
   'help.wifi_6e_capable_how': {
-    cs: 'Seznam provozních tříd, který klient pošle při připojení (hostapd_cli all_sta); třídy 131 až 137 jsou 6 GHz.',
-    en: 'The list of operating classes a client sends when it connects (hostapd_cli all_sta); classes 131 to 137 are 6 GHz.',
+    cs: 'Seznam provozních tříd, který klient pošle při připojení (hostapd_cli all_sta). Třídy 131 až 137 jsou 6 GHz.',
+    en: 'The list of operating classes a client sends when it connects (hostapd_cli all_sta). Classes 131 to 137 are 6 GHz.',
   },
   'help.wifi_6e_capable_caveat': {
-    cs: 'Ne každé zařízení Wi-Fi 6 seznam posílá. U kolika klientů je podpora známá, ukazuje graf se známou podporou pásem; zbytek je neznámý, ne bez podpory. Starší zařízení (Wi-Fi 4 a 5) se od agenta 0.1.7 počítají jako známá bez podpory.',
-    en: 'Not every Wi-Fi 6 device sends the list. The chart of clients with known band support shows for how many it is known; the rest are unknown, not unsupported. From agent 0.1.7 older devices (Wi-Fi 4 and 5) count as known without support.',
+    cs: 'Ne každé zařízení Wi-Fi 6 seznam posílá. U kolika klientů je podpora známá, ukazuje graf se známou podporou pásem. Zbytek je neznámý, ne bez podpory. Starší zařízení (Wi-Fi 4 a 5) se od agenta 0.1.7 počítají jako známá bez podpory.',
+    en: 'Not every Wi-Fi 6 device sends the list. The chart of clients with known band support shows for how many it is known. The rest are unknown, not unsupported. From agent 0.1.7 older devices (Wi-Fi 4 and 5) count as known without support.',
   },
   'help.wifi_6e_known_what': {
     cs: 'U kolika klientů v tomto pásmu je podpora pásem známá.',
     en: 'For how many clients in this band band support is known.',
   },
   'help.wifi_6e_known_how': {
-    cs: 'Klienti, u kterých router ví, zda 6 GHz umí: zařízení Wi-Fi 6 a 7, která při připojení poslala seznam provozních tříd, a na síti Wi-Fi 6 také starší zařízení (Wi-Fi 4 a 5), která 6 GHz umět nemohou. Takto se počítá od agenta 0.1.7; starší agent počítal jen zařízení, která seznam poslala, takže řada může při aktualizaci agenta skokově vzrůst. Úplný údaj potřebuje balíček hostapd-utils.',
-    en: 'Clients for which the router knows whether they can use 6 GHz: Wi-Fi 6 and 7 devices that sent their list of operating classes when connecting, and on a Wi-Fi 6 network also older devices (Wi-Fi 4 and 5), which cannot support 6 GHz. Counted this way from agent 0.1.7; an older agent counted only the devices that sent the list, so the series may jump when the agent is updated. The full figure needs the hostapd-utils package.',
+    cs: 'Klienti, u kterých router ví, zda 6 GHz umí: zařízení Wi-Fi 6 a 7, která při připojení poslala seznam provozních tříd, a na síti Wi-Fi 6 také starší zařízení (Wi-Fi 4 a 5), která 6 GHz umět nemohou. Takto se počítá od agenta 0.1.7. Starší agent počítal jen zařízení, která seznam poslala, takže řada může při aktualizaci agenta skokově vzrůst. Úplný údaj potřebuje balíček hostapd-utils.',
+    en: 'Clients for which the router knows whether they can use 6 GHz: Wi-Fi 6 and 7 devices that sent their list of operating classes when connecting, and on a Wi-Fi 6 network also older devices (Wi-Fi 4 and 5), which cannot support 6 GHz. Counted this way from agent 0.1.7. An older agent counted only the devices that sent the list, so the series may jump when the agent is updated. The full figure needs the hostapd-utils package.',
   },
   'help.wifi_noise_band_what': {
-    cs: 'Šum na kanálu rádií v tomto pásmu; při více rádiích ten nejhorší.',
-    en: "Noise on the channel of this band's radios; with several radios, the worst.",
+    cs: 'Šum na kanálu rádií v tomto pásmu, při více rádiích ten nejhorší.',
+    en: "Noise on the channel of this band's radios, with several radios the worst.",
   },
   'help.wifi_noise_band_how': {
     cs: 'iwinfo <rádio> info (Noise), hodnota z ovladače karty.',
@@ -3370,8 +3483,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'iw dev <radio> survey dump: growth of busy/active time between two reports.',
   },
   'help.wifi_busy_band_caveat': {
-    cs: 'Některé ovladače čas nepočítají; pak zůstane prázdné.',
-    en: 'Some drivers do not count the time; then it stays empty.',
+    cs: 'Některé ovladače čas nepočítají, pak zůstane prázdné.',
+    en: 'Some drivers do not count the time, then it stays empty.',
   },
   'help.wifi_busy_other_what': {
     cs: 'Část vytížení, která nepatří vaší síti: obsazený čas bez vlastního vysílání a příjmu.',
@@ -3394,8 +3507,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'How many clients signed in with WPA2 (PSK).',
   },
   'help.wifi_wpa2_clients_how': {
-    cs: 'hostapd_cli all_sta: klienti, jejichž AKMSuiteSelector je WPA2 (PSK). Potřebuje balíček hostapd-utils; bez něj zůstane prázdné.',
-    en: 'hostapd_cli all_sta: clients whose AKMSuiteSelector is WPA2 (PSK). Needs the hostapd-utils package; without it the value stays empty.',
+    cs: 'hostapd_cli all_sta: klienti, jejichž AKMSuiteSelector je WPA2 (PSK). Potřebuje balíček hostapd-utils, bez něj zůstane prázdné.',
+    en: 'hostapd_cli all_sta: clients whose AKMSuiteSelector is WPA2 (PSK). Needs the hostapd-utils package, without it the value stays empty.',
   },
   'help.wifi_6e_unserved_what': {
     cs: 'Podíl času, kdy byli připojeni aspoň dva klienti s podporou 6 GHz a router na 6 GHz nevysílal.',
@@ -3406,11 +3519,11 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The server computes it from every report: no radio is on 6 GHz and at least two connected clients list a 6 GHz operating class (131–137). When that cannot be decided because some clients did not state their support, the report is not counted.',
   },
   'help.wifi_5g_capable_what': {
-    cs: 'Kolik klientů na 2.4 GHz uvádí podporu 5 GHz.',
+    cs: 'Kolik klientů na 2,4 GHz uvádí podporu 5 GHz.',
     en: 'How many 2.4 GHz clients list 5 GHz support.',
   },
   'help.wifi_5g_capable_how': {
-    cs: 'hostapd_cli all_sta: klienti na 2.4 GHz, kteří v seznamu provozních tříd (supp_op_classes) uvádějí třídu pásma 5 GHz (115–130). Potřebuje balíček hostapd-utils.',
+    cs: 'hostapd_cli all_sta: klienti na 2,4 GHz, kteří v seznamu provozních tříd (supp_op_classes) uvádějí třídu pásma 5 GHz (115–130). Potřebuje balíček hostapd-utils.',
     en: 'hostapd_cli all_sta: 2.4 GHz clients whose list of operating classes (supp_op_classes) contains a 5 GHz class (115–130). Needs the hostapd-utils package.',
   },
   'help.step_caveat': {
@@ -3422,8 +3535,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Load of the busiest CPU core over the last minute.',
   },
   'help.cpu_core_max_how': {
-    cs: 'Z /proc/stat, řádky cpu0, cpu1, …: rozdíl čítačů mezi dvěma hlášeními pro každé jádro zvlášť; ukazuje se to nejvytíženější.',
-    en: 'From /proc/stat, the cpu0, cpu1, … lines: the counter difference between two reports for each core separately; the busiest one is shown.',
+    cs: 'Z /proc/stat, řádky cpu0, cpu1, …: rozdíl čítačů mezi dvěma hlášeními pro každé jádro zvlášť, ukazuje se to nejvytíženější.',
+    en: 'From /proc/stat, the cpu0, cpu1, … lines: the counter difference between two reports for each core separately, the busiest one is shown.',
   },
   'help.cpu_core_max_caveat': {
     cs: 'Průměr přes všechna jádra může být poloviční, protože přeposílání paketů často zatíží jediné jádro. Po startu routeru zůstane prázdné.',
@@ -3462,20 +3575,20 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'New receive and transmit errors on the physical WAN port since the previous report.',
   },
   'help.wan_errors_how': {
-    cs: 'Počítadla rx_errors a tx_errors portu WAN v /sys/class/net; server ukládá přírůstek mezi dvěma hlášeními.',
-    en: "The WAN port's rx_errors and tx_errors counters in /sys/class/net; the server stores the growth between two reports.",
+    cs: 'Počítadla rx_errors a tx_errors portu WAN v /sys/class/net, server ukládá přírůstek mezi dvěma hlášeními.',
+    en: "The WAN port's rx_errors and tx_errors counters in /sys/class/net, the server stores the growth between two reports.",
   },
   'help.wan_errors_caveat': {
-    cs: 'Na některých ovladačích (mvneta na Turris Omnii) se sem počítají i rámce, které router nestihl převzít, nejen poškozené rámce z linky. Většinu příčin rozliší řady chyb CRC, přetečení přijímací fronty FIFO, nedoplněných bufferů a příliš dlouhých rámců; některé příčiny vlastní počítadlo nemají.',
-    en: 'On some drivers (mvneta on the Turris Omnia) this also counts frames the router could not take in time, not only damaged frames from the line. The CRC error, receive FIFO overrun, failed buffer refill and oversize frame series show most of it; some causes have no counter of their own.',
+    cs: 'Na některých ovladačích (mvneta na Turris Omnii) se sem počítají i rámce, které router nestihl převzít, nejen poškozené rámce z linky. Většinu příčin rozliší řady chyb CRC, přetečení přijímací fronty FIFO, nedoplněných bufferů a příliš dlouhých rámců. Některé příčiny vlastní počítadlo nemají.',
+    en: 'On some drivers (mvneta on the Turris Omnia) this also counts frames the router could not take in time, not only damaged frames from the line. The CRC error, receive FIFO overrun, failed buffer refill and oversize frame series show most of it. Some causes have no counter of their own.',
   },
   'help.wan_drops_what': {
     cs: 'Nově zahozené pakety na portu WAN od předchozího hlášení (včetně neznámých protokolů).',
     en: 'Packets newly dropped on the WAN port since the previous report (includes unhandled protocols).',
   },
   'help.wan_drops_how': {
-    cs: 'Počítadla rx_dropped a tx_dropped portu WAN v /sys/class/net; server ukládá přírůstek mezi dvěma hlášeními.',
-    en: "The WAN port's rx_dropped and tx_dropped counters in /sys/class/net; the server stores the growth between two reports.",
+    cs: 'Počítadla rx_dropped a tx_dropped portu WAN v /sys/class/net, server ukládá přírůstek mezi dvěma hlášeními.',
+    en: "The WAN port's rx_dropped and tx_dropped counters in /sys/class/net, the server stores the growth between two reports.",
   },
   'help.wan_drops_caveat': {
     cs: 'Většinou jde o neškodné rámce, které router nezpracovává (LLDP, cizí VLAN, PPPoE discovery), ne o přetížení. Se zapnutým packet steeringem se sem počítá i přeplněná fronta procesoru. Žádné doporučení z této hodnoty nevychází.',
@@ -3486,16 +3599,16 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Frames the WAN port discarded: address filtering or lack of room (rx_discard) and a full receive FIFO (rx_overrun).',
   },
   'help.wan_ring_drops_how': {
-    cs: 'ethtool -S <port WAN>, čte se jednou za hodinu; server ukládá přírůstek mezi dvěma čteními. Potřebuje balíček ethtool; bez něj zůstane prázdné.',
-    en: 'ethtool -S <WAN port>, read once an hour; the server stores the growth between two readings. Needs the ethtool package; without it the value stays empty.',
+    cs: 'ethtool -S <port WAN>, čte se jednou za hodinu. Server ukládá přírůstek mezi dvěma čteními. Potřebuje balíček ethtool, bez něj zůstane prázdné.',
+    en: 'ethtool -S <WAN port>, read once an hour. The server stores the growth between two readings. Needs the ethtool package, without it the value stays empty.',
   },
   'help.conntrack_drops_what': {
     cs: 'Pakety nově zahozené sledováním spojení od předchozího hlášení.',
     en: 'Packets newly dropped by connection tracking since the previous report.',
   },
   'help.conntrack_drops_how': {
-    cs: 'Sloupec drop v /proc/net/stat/nf_conntrack, součet přes jádra; server ukládá přírůstek mezi dvěma hlášeními.',
-    en: 'The drop column of /proc/net/stat/nf_conntrack, summed over the cores; the server stores the growth between two reports.',
+    cs: 'Sloupec drop v /proc/net/stat/nf_conntrack, součet přes jádra. Server ukládá přírůstek mezi dvěma hlášeními.',
+    en: 'The drop column of /proc/net/stat/nf_conntrack, summed over the cores. The server stores the growth between two reports.',
   },
   'help.conntrack_drops_caveat': {
     cs: 'O odmítnutá spojení jde jen tehdy, když je zároveň plná tabulka spojení (Conntrack tabulka na 90 % a výš).',
@@ -3506,12 +3619,12 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'How many times the link on the physical WAN port went down since the previous report.',
   },
   'help.wan_link_flaps_how': {
-    cs: 'Počítadlo carrier_down_count portu WAN v /sys/class/net; server ukládá přírůstek mezi dvěma hlášeními.',
-    en: "The WAN port's carrier_down_count counter in /sys/class/net; the server stores the growth between two reports.",
+    cs: 'Počítadlo carrier_down_count portu WAN v /sys/class/net, server ukládá přírůstek mezi dvěma hlášeními.',
+    en: "The WAN port's carrier_down_count counter in /sys/class/net, the server stores the growth between two reports.",
   },
   'help.wan_port_counter_how': {
-    cs: 'ethtool -S <port WAN>, čte se jednou za hodinu; server ukládá přírůstek mezi dvěma čteními. Starší agent ho neposílá; pak zůstane prázdné.',
-    en: 'ethtool -S <WAN port>, read once an hour; the server stores the growth between two readings. An older agent does not send it; the value then stays empty.',
+    cs: 'ethtool -S <port WAN>, čte se jednou za hodinu. Server ukládá přírůstek mezi dvěma čteními. Starší agent ho neposílá, pak zůstane prázdné.',
+    en: 'ethtool -S <WAN port>, read once an hour. The server stores the growth between two readings. An older agent does not send it, the value then stays empty.',
   },
   'help.wan_line_counter_caveat': {
     cs: 'Rostoucí počet ukazuje na linku: kabel nebo optiku, modul SFP nebo zařízení poskytovatele. S metalickým modulem SFP vidí port spoj s modulem a z kabelu jen to, co modul propustí.',
@@ -3599,8 +3712,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   'help.conntrack_count_what': { cs: 'Počet sledovaných spojení.', en: 'Number of tracked connections.' },
   'help.conntrack_count_how': { cs: 'Z nf_conntrack_count.', en: 'From nf_conntrack_count.' },
   'help.conntrack_count_caveat': {
-    cs: 'Absolutní číslo; jak blízko je stropu, říká metrika Conntrack tabulka.',
-    en: 'An absolute number; how close it is to the ceiling is what the conntrack table metric says.',
+    cs: 'Absolutní číslo. Jak blízko je stropu, říká metrika Conntrack tabulka.',
+    en: 'An absolute number. How close it is to the ceiling is what the conntrack table metric says.',
   },
   'help.dhcp_leases_count_what': {
     cs: 'Kolik zařízení má právě zapůjčenou adresu.',
@@ -3726,7 +3839,7 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Latency towards the internet, measured from the router.',
   },
   'help.wan_latency_ms_how': {
-    cs: 'Ping přes WAN na bránu poskytovatele; když brána na ping neodpovídá, na 1.1.1.1.',
+    cs: 'Ping přes WAN na bránu poskytovatele, a když brána na ping neodpovídá, na 1.1.1.1.',
     en: "A ping over the WAN to the provider's gateway, or to 1.1.1.1 when the gateway does not answer pings.",
   },
   'help.wan_latency_ms_caveat': {
@@ -3742,8 +3855,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The router and agent.sh send a real query with nslookup and time it. The Python and Windows agents ask the system resolver, which may answer from its cache.',
   },
   'help.dns_latency_ms_caveat': {
-    cs: 'Na routeru a v agent.sh je potřeba nslookup; kde chybí, hodnota zůstává prázdná. Čas z mezipaměti systému bývá kratší, takže hodnoty různých agentů nejsou přímo srovnatelné.',
-    en: 'The router and agent.sh need nslookup; where it is missing, the value stays empty. A time from the system cache tends to be shorter, so the figures of different agents are not directly comparable.',
+    cs: 'Na routeru a v agent.sh je potřeba nslookup. Kde chybí, hodnota zůstává prázdná. Čas z mezipaměti systému bývá kratší, takže hodnoty různých agentů nejsou přímo srovnatelné.',
+    en: 'The router and agent.sh need nslookup. Where it is missing, the value stays empty. A time from the system cache tends to be shorter, so the figures of different agents are not directly comparable.',
   },
   'help.tcp_retrans_what': {
     cs: 'Kolik TCP segmentů se muselo poslat znovu.',
@@ -3766,7 +3879,7 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'nf_conntrack_count over nf_conntrack_max.',
   },
   'help.conntrack_caveat': {
-    cs: 'Při 100 % router odmítá nová spojení, i když má volný procesor i pamět.',
+    cs: 'Při 100 % router odmítá nová spojení, i když má volný procesor i paměť.',
     en: 'At 100 % the router refuses new connections even with a free processor and free memory.',
   },
   'help.temperature_c_what': { cs: 'Teplota procesoru nebo desky.', en: 'Processor or board temperature.' },
@@ -3808,9 +3921,9 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Síla signálu z vysílače v místě routeru.',
     en: 'Strength of the tower signal at the router.',
   },
-  'help.lte_rsrp_how': {
+  'help.lte_how': {
     cs: 'Z modemu přes ModemManager nebo uqmi, u HiLink modemů z /api/device/signal.',
-    en: 'From the modem via ModemManager or uqmi; on HiLink modems from /api/device/signal.',
+    en: 'From the modem via ModemManager or uqmi, on HiLink modems from /api/device/signal.',
   },
   'help.lte_rsrp_caveat': {
     cs: 'Stupnice: nad -80 dBm výborný, do -90 dobrý, do -100 slabší, níž špatný. Sama o sobě neřekne všechno: se špatným RSRQ nebo SINR jde o rušení, ne o vzdálenost, a posun antény k oknu nepomůže.',
@@ -3820,10 +3933,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Kolik z přijatého signálu je užitečné a kolik rušení.',
     en: 'How much of the received signal is wanted and how much is interference.',
   },
-  'help.lte_rsrq_how': {
-    cs: 'Z modemu přes ModemManager nebo uqmi, u HiLink modemů z /api/device/signal.',
-    en: 'From the modem via ModemManager or uqmi; on HiLink modems from /api/device/signal.',
-  },
   'help.lte_rsrq_caveat': {
     cs: 'Stupnice: nad -10 dB výborný, do -15 dobrý, do -20 slabší, níž špatný. Nízká hodnota při dobrém RSRP znamená přetíženou nebo zarušenou buňku.',
     en: 'Scale: above -10 dB excellent, to -15 good, to -20 fair, below that poor. A low value next to a good RSRP means a congested or interfered cell.',
@@ -3831,10 +3940,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'help.lte_sinr_what': {
     cs: 'Poměr signálu k šumu, tedy kolik rychlosti linka utáhne.',
     en: 'Signal-to-noise ratio: what throughput the link can carry.',
-  },
-  'help.lte_sinr_how': {
-    cs: 'Z modemu přes ModemManager nebo uqmi, u HiLink modemů z /api/device/signal.',
-    en: 'From the modem via ModemManager or uqmi; on HiLink modems from /api/device/signal.',
   },
   'help.lte_sinr_caveat': {
     cs: 'Stupnice: nad 20 dB výborný, do 13 dobrý, do 0 slabší, záporný špatný. Pomáhá směrová anténa, která odfiltruje okolní rušení.',
@@ -3882,7 +3987,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'signal.advice_interference': {
     cs: 'Síla signálu je v pořádku, ale kvalita ne - to je rušení nebo přetížená buňka, ne vzdálenost. Přesouvání antény k oknu tady nepomůže, zkuste ji nasměrovat, změnit pásmo, nebo ověřit rychlost v jinou denní dobu.',
-    en: 'The strength is fine but the quality is not - that is interference or a congested cell, not distance. Moving the antenna to a window will not help; aim it, change band, or check the speed at a different time of day.',
+    en: 'The strength is fine but the quality is not - that is interference or a congested cell, not distance. Moving the antenna to a window will not help. Aim it, change band, or check the speed at a different time of day.',
   },
   'signal.advice_noise': {
     cs: 'Na kanálu je hluk z okolních sítí nebo jiných zdrojů. Pomůže změnit kanál, upřednostnit pásmo 5 GHz a zúžit šířku kanálu na 40 MHz.',
@@ -3899,41 +4004,58 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'settings.weekly_digest_title': { cs: 'Týdenní souhrn', en: 'Weekly digest' },
   'settings.weekly_digest_desc': {
-    cs: 'Souhrnný e-mail se statistikami SLA, incidenty a průměrnou latencí za posledních 7 dnů, s aktualizacemi, které na zařízeních čekají, a s opravami, které monitoring udělal sám.',
-    en: 'A summary email with SLA statistics, incidents and average latency over the last 7 days, the updates waiting on your devices and the repairs the monitoring made by itself.',
+    cs: 'Dostupnost, výpadky a průměrná odezva za celý minulý týden, od pondělí do neděle. K tomu aktualizace, které na zařízeních čekají, a opravy, které monitoring udělal sám.',
+    en: 'Availability, outages and the average response of the whole last week, from Monday to Sunday. Also the updates that wait on your devices and the repairs the monitoring made by itself.',
   },
   'settings.sending': { cs: 'Odesílám…', en: 'Sending…' },
   'settings.send_weekly_digest': { cs: 'Odeslat týdenní souhrn', en: 'Send Weekly Digest' },
   'settings.preview': { cs: 'Náhled', en: 'Preview' },
   'settings.monthly_digest_title': { cs: 'Měsíční souhrn', en: 'Monthly Summary (Monthly Digest)' },
   'settings.monthly_digest_desc': {
-    cs: 'Kompletní měsíční auditní zpráva pro vedení se všemi výpadky, MTTR a plněním SLA.',
-    en: 'A complete monthly audit report for management covering all outages, MTTR, and SLA compliance.',
+    cs: 'Dostupnost a výpadky za celý minulý měsíc, plnění SLA, nejlepší a nejhorší den a srovnání s měsícem předtím.',
+    en: 'Availability and outages of the whole last month, whether the SLA goal was met, the best and the worst day, and a comparison with the month before.',
   },
   'settings.send_monthly_digest': { cs: 'Odeslat měsíční souhrn', en: 'Send Monthly Digest' },
+  'settings.telegram_desc': {
+    cs: 'Stačí token bota. Založíte ho v Telegramu u @BotFather příkazem /newbot. Každá instalace monitoringu potřebuje vlastního bota.',
+    en: 'The token of a bot is enough. You make one in Telegram with @BotFather and its command /newbot. Each installation of the monitoring needs a bot of its own.',
+  },
+  'settings.telegram_to_profile': { cs: 'Propojit svůj chat v profilu', en: 'Link your chat in the profile' },
+  'settings.telegram_token_label': { cs: 'Token bota', en: 'Bot token' },
+  'settings.telegram_token_hint': {
+    cs: 'Vlastní chat si pak každý propojí sám ve svém profilu a vybere si, co mu tam má chodit.',
+    en: 'Everybody then links their own chat in their profile and chooses what comes there.',
+  },
+  'settings.telegram_chat_label': { cs: 'Společný chat (Chat ID)', en: 'Shared chat (Chat ID)' },
+  'settings.telegram_chat_hint': {
+    cs: 'Nepovinný, třeba skupina. Chodí do něj upozornění na všechny monitory a vidí je každý, kdo v něm je.',
+    en: 'Optional, a group say. Alerts about every monitor go there and everybody in it sees them.',
+  },
   'settings.subs_title': { cs: 'Odběr notifikací pro můj účet', en: 'Notification Subscriptions for My Account' },
   'settings.subs_desc': {
-    cs: 'Zvolte, pro které monitory chcete dostávat e-mailové, SMS nebo WhatsApp notifikace při výpadku.',
-    en: 'Choose which monitors you want to receive email, SMS, or WhatsApp notifications for on outage.',
+    cs: 'Zvolte, o kterých monitorech a kudy vám mají chodit upozornění.',
+    en: 'Choose the monitors you want alerts about and the way they come.',
   },
   'settings.subs_loading': { cs: 'Načítám odběry…', en: 'Loading subscriptions…' },
   'settings.subs_none': { cs: 'Žádné monitory k odběru.', en: 'No monitors to subscribe to.' },
   'settings.subs_load_error': { cs: 'Odběry se nepodařilo načíst.', en: 'The subscriptions could not be loaded.' },
-  'settings.subs_col_monitor': { cs: 'Monitor', en: 'Monitor' },
-  'settings.subs_saved': { cs: 'Uloženo!', en: 'Saved!' },
   'settings.subs_save': { cs: 'Uložit odběry', en: 'Save Subscriptions' },
   'settings.subs_profile_changed': {
-    cs: 'Profil změnil přepínač SMS nebo WhatsApp. Zaškrtnutí mohou ukazovat stav před touto změnou; po uložení odběrů se načtou znovu.',
-    en: 'The profile changed the SMS or WhatsApp switch. The boxes may show the state before that change; they reload after you save the subscriptions.',
+    cs: 'Profil se mezitím změnil. Zaškrtnutí mohou ukazovat stav před touto změnou. Po uložení odběrů se načtou znovu.',
+    en: 'The profile has changed since. The boxes may show the state before that change. They reload after you save the subscriptions.',
   },
   // R100: the profile's SMS switch is the account's master switch.
   'settings.subs_sms_off': {
     cs: 'SMS máte v profilu vypnuté: nepřijde žádná, ať je tu u monitoru zaškrtnutá jakkoli.',
     en: 'SMS is switched off in your profile: none arrives, however a monitor is ticked here.',
   },
+  'settings.subs_telegram_off': {
+    cs: 'Telegram máte v profilu vypnutý: nic do něj nepřijde, ať je tu u monitoru zaškrtnutý jakkoli.',
+    en: 'Telegram is switched off in your profile: nothing arrives there, however a monitor is ticked here.',
+  },
   'settings.subs_reload_error': {
-    cs: 'Odběry se po změně profilu nepodařilo znovu načíst; zaškrtnutí mohou ukazovat stav před ní.',
-    en: 'The subscriptions could not be reloaded after the profile change; the boxes may show the state before it.',
+    cs: 'Odběry se po změně profilu nepodařilo znovu načíst. Zaškrtnutí mohou ukazovat stav před ní.',
+    en: 'The subscriptions could not be reloaded after the profile change. The boxes may show the state before it.',
   },
   'settings.metrics_token_label': {
     cs: 'Přístupový token pro /status/metrics.php',
@@ -4030,6 +4152,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'collection.kind_smart_read': { cs: 'SMART disku', en: 'Disk SMART' },
   'collection.kind_details_dropped': { cs: 'Podrobnosti routeru', en: 'Router details' },
   'collection.kind_ingest_dropped': { cs: 'Ukládání hlášení', en: 'Report ingest' },
+  'collection.kind_metrics_unstored': { cs: 'Ukládání hodnot', en: 'Storing of values' },
   'collection.kind_reports_missing': { cs: 'Minutová hlášení', en: 'Minute reports' },
   'collection.kind_report_unreadable': { cs: 'Formát hlášení', en: 'Report format' },
   'collection.kind_collector_stuck': { cs: 'Zaseknutý příkaz', en: 'Stuck command' },
@@ -4057,18 +4180,12 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'V aplikaci nastala chyba. Obnovení stránky ji často vyřeší.',
     en: 'The app ran into an error. Reloading the page often fixes it.',
   },
-  'routes.update_detected_title': { cs: 'Byla zjištěna aktualizace aplikace', en: 'An app update was detected' },
-  'routes.update_detected_desc': {
-    cs: 'Platforma byla aktualizována na novější verzi. Obnovte stránku pro načtení nejnovějších komponent.',
-    en: 'The platform has been updated to a newer version. Refresh the page to load the latest components.',
-  },
   'routes.reload_app': { cs: 'Obnovit aplikaci', en: 'Reload App' },
-  'routes.load_failed_title': { cs: 'Stránku se nepodařilo načíst', en: 'Failed to Load Page' },
+  'routes.load_failed_title': { cs: 'Stránku se nepodařilo načíst', en: 'The page did not load' },
   'routes.load_failed_desc': {
-    cs: 'Počkat na dokončení aktualizace nebo obnovit relaci.',
-    en: 'Wait for the update to finish or refresh the session.',
+    cs: 'Zkontrolujte připojení a zkuste to znovu.',
+    en: 'Check the connection and try again.',
   },
-  'routes.reload_btn': { cs: 'Obnovit načtení', en: 'Retry Loading' },
 
   // Uptime Heatmap
   'incidents.action_failed': { cs: 'Akce se nezdařila.', en: 'Action failed.' },
@@ -4084,6 +4201,7 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'No incident is open for this outage, and the monitor is still down.',
   },
   'incidents.reopen_btn': { cs: 'Otevřít incident', en: 'Open an incident' },
+  'incidents.with_server': { cs: 'Kvůli tomu nejde', en: 'Down because of it' },
   'incidents.outage_of': { cs: 'Výpadek: {name}', en: 'Outage: {name}' },
   'incidents.still_down_badge': { cs: 'Monitor je stále nedostupný', en: 'The monitor is still down' },
   'incidents.postmortem_placeholder': {
@@ -4123,8 +4241,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   'asset.tl_wan_lost': { cs: 'Výpadek primárního připojení (WAN)', en: 'Primary link (WAN) down' },
   'asset.tl_wan_restored': { cs: 'Primární připojení (WAN) obnoveno', en: 'Primary link (WAN) restored' },
   'net.lte_no_signal_data': {
-    cs: 'Spojení běží, ale sílu signálu router nehlásí — modem ji nevystavuje ani přes ModemManager, ani přes HTTP API na své bráně. U modemu v mPCIe slotu pomůže doinstalovat balíček modemmanager nebo uqmi; modem připojený jako ethernet (HiLink) tudy signál nedá.',
-    en: 'The link is up but the router reports no signal strength — the modem exposes it neither through ModemManager nor through an HTTP API on its gateway. For a modem in an mPCIe slot, installing modemmanager or uqmi helps; an ethernet-attached (HiLink) modem will not deliver signal that way.',
+    cs: 'Spojení běží, ale sílu signálu router nehlásí — modem ji nevystavuje ani přes ModemManager, ani přes HTTP API na své bráně. U modemu v mPCIe slotu pomůže doinstalovat balíček modemmanager nebo uqmi. Modem připojený jako ethernet (HiLink) tudy signál nedá.',
+    en: 'The link is up but the router reports no signal strength — the modem exposes it neither through ModemManager nor through an HTTP API on its gateway. For a modem in an mPCIe slot, installing modemmanager or uqmi helps. An ethernet-attached (HiLink) modem will not deliver signal that way.',
   },
   'rsvc.wan_latency': { cs: 'Odezva WAN', en: 'WAN latency' },
   'rsvc.mwan3': { cs: 'Multi-WAN (mwan3)', en: 'Multi-WAN (mwan3)' },
@@ -4132,7 +4250,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'rsvc.wan_no_internet': { cs: 'Nahoře, ale bez internetu', en: 'Up, but no internet' },
   'settings.test_uses_saved': {
     cs: 'Test používá uložené nastavení, neuložené změny se do něj nepromítnou.',
-    en: 'The test uses the saved settings; unsaved changes are not included.',
+    en: 'The test uses the saved settings, unsaved changes are not included.',
   },
   'dashboard.refresh_failed': {
     cs: 'Obnovení selhalo, data mohou být zastaralá',
@@ -4140,7 +4258,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'asset.event_unknown': { cs: 'Stav neznámý (agent nehlásí)', en: 'State unknown (agent not reporting)' },
   'asset.event_recovered': { cs: 'Služba obnovena', en: 'Service recovered' },
-  'status.unknown': { cs: 'Neznámý', en: 'Unknown' },
   'dashboard.outages': { cs: 'Výpadky', en: 'Outages' },
   'asset.down_for': { cs: 'Výpadek trvá', en: 'Down for' },
   'asset.data_as_of': { cs: 'Data z posledního hlášení', en: 'Data as of the last report' },
@@ -4148,11 +4265,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   'infra.agent_silent': { cs: 'Agent mlčí, naposledy', en: 'Agent silent, last seen' },
   'infra.agent_silent_badge': { cs: 'Agent nehlásí ⚠️', en: 'Agent not reporting ⚠️' },
   'net.link_traffic_title': { cs: 'Provoz podle linky', en: 'Traffic by link' },
-  'net.link_loading': { cs: 'Načítám…', en: 'Loading…' },
   'net.link_failed': { cs: 'Provoz podle linky se nepodařilo načíst.', en: 'Could not load the traffic by link.' },
   'net.link_today': { cs: 'Dnes', en: 'Today' },
-  'net.link_7d': { cs: '7 dní', en: '7 days' },
-  'net.link_30d': { cs: '30 dní', en: '30 days' },
   'net.link_primary': { cs: 'Primární (WAN)', en: 'Primary (WAN)' },
   'net.link_backup': { cs: 'Záloha (LTE)', en: 'Backup (LTE)' },
   'net.link_unknown_primary': {
@@ -4170,7 +4284,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   // The LTE tile's verdict comes from the modem's own SIM/registration report,
   // not from the interface flag (which is up with no SIM in a HiLink modem).
   'rsvc.lte_backup_ok': { cs: 'Záloha funkční', en: 'Backup working' },
-  'rsvc.lte_unverified': { cs: 'Neověřeno', en: 'Unverified' },
   'rsvc.lte_unverified_note': {
     cs: 'Rozhraní k modemu běží, ale modem nehlásí stav SIM ani registraci - zálohu nelze potvrdit. Bez SIM nebo se špatným PINem vypadá rozhraní úplně stejně.',
     en: 'The interface to the modem is up, but the modem reports neither SIM state nor registration - the backup cannot be confirmed. With no SIM, or a wrong PIN, the interface looks exactly the same.',
@@ -4195,7 +4308,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'rsvc.cell': { cs: 'Buňka', en: 'Cell' },
   'incidents.history_title': { cs: 'Historie výpadků', en: 'Outage history' },
-  'incidents.history_badge': { cs: 'Vyřešeno', en: 'Resolved' },
+  'incidents.history_latest': { cs: 'nejnovějších {shown} z {total}', en: 'the latest {shown} of {total}' },
   'incidents.history_more': { cs: 'Zobrazit dalších {count}', en: 'Show {count} more' },
   'rsvc.sqm_off_hint': {
     cs: 'Bez SQM se při plném vytížení linky zhoršuje odezva (bufferbloat).',
@@ -4203,8 +4316,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'settings.export_title': { cs: 'Export konfigurace', en: 'Configuration export' },
   'settings.export_desc': {
-    cs: 'Stáhne monitory, presety, stavové stránky a nastavení jako JSON. Hesla, tokeny, klíče agentů ani naměřená data v souboru nejsou — záloha ke stažení není místo na tajemství.',
-    en: 'Downloads monitors, presets, status pages and settings as JSON. Passwords, tokens, agent keys and measured data are not included — a downloadable backup is no place for secrets.',
+    cs: 'Stáhne zařízení, monitory, presety, stavové stránky, domény a nastavení jako JSON. Účty, hesla, tokeny, adresy webhooků, klíče agentů ani naměřená data v souboru nejsou.',
+    en: 'Downloads devices, monitors, presets, status pages, domains and settings as JSON. Accounts, passwords, tokens, webhook addresses, agent keys and measured data are not included.',
   },
   'settings.export_btn': { cs: 'Stáhnout zálohu', en: 'Download backup' },
   'settings.tab_presets': { cs: 'Presety', en: 'Presets' },
@@ -4214,7 +4327,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'A named set of displayed metrics and thresholds. Assign it to several monitors and change it in one place.',
   },
   'presets.new': { cs: 'Nový preset', en: 'New preset' },
-  'presets.new_title': { cs: 'Nový preset', en: 'New preset' },
   'presets.edit_title': { cs: 'Upravit preset', en: 'Edit preset' },
   'presets.loading': { cs: 'Načítám presety…', en: 'Loading presets…' },
   'presets.load_error': { cs: 'Presety se nepodařilo načíst.', en: 'Failed to load presets.' },
@@ -4235,15 +4347,12 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Smazat preset „{name}“? {count:Používá|Používají|Používá} ho {count} {count:monitor|monitory|monitorů} a vrátí se ke svému vlastnímu nastavení.',
     en: 'Delete preset "{name}"? It is used by {count} {count:monitor|monitors}, which will go back to {count:its own setting|their own settings}.',
   },
-  'presets.field_name': { cs: 'Název', en: 'Name' },
-  'presets.field_description': { cs: 'Popis', en: 'Description' },
   'presets.field_type': { cs: 'Typ služby', en: 'Service type' },
   'presets.field_metrics': { cs: 'Zobrazené metriky', en: 'Displayed metrics' },
   'presets.type_any': { cs: 'Jakýkoli (jen prahy)', en: 'Any (thresholds only)' },
   'presets.name_placeholder': { cs: 'např. Produkční web', en: 'e.g. Production web' },
   'presets.name_required': { cs: 'Zadejte název presetu.', en: 'Enter a preset name.' },
   'presets.recommended': { cs: 'doporučeno', en: 'recommended' },
-  'presets.disk': { cs: 'Disk', en: 'Disk' },
   'presets.threshold_placeholder': { cs: 'neřešit', en: 'ignore' },
   'presets.threshold_hint': {
     cs: 'Prázdné pole znamená, že preset práh neřeší a ponechá hodnotu nastavenou u monitoru.',
@@ -4260,7 +4369,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Maintenance end must be later than its start.',
   },
   'infra.latency_alert': { cs: 'Upozornit na zpomalení', en: 'Alert on slowdown' },
-  'infra.latency_off': { cs: 'vypnuto', en: 'off' },
   'infra.latency_mins': { cs: 'Doba (minuty)', en: 'Duration (minutes)' },
   'infra.latency_alert_hint': {
     cs: 'Odezva v ms a doba v minutách. Upozornění přijde, až budou VŠECHNY kontroly v tom okně nad limitem — jedna pomalá odpověď je šum, ne incident. Prázdné pole = vypnuto.',
@@ -4272,16 +4380,15 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'infra.preset': { cs: 'Preset metrik', en: 'Metric preset' },
   'infra.preset_none': { cs: 'Bez presetu (vlastní nastavení)', en: 'No preset (own settings)' },
+  'infra.preset_num': { cs: 'Preset č. {id}', en: 'Preset no. {id}' },
+  'infra.presets_unknown': {
+    cs: 'Seznam presetů se nenačetl. Uložená volba zůstane.',
+    en: 'The list of presets did not load. The saved choice stays.',
+  },
   'infra.preset_hint': {
     cs: 'Preset přebíjí sadu metrik a vyplněné prahy níže. Spravuje se v Nastavení → Presety.',
     en: 'A preset overrides the metric set and the thresholds below. Manage them in Settings → Presets.',
   },
-  'asset.discord_services_title': { cs: 'Discord server', en: 'Discord server' },
-  'asset.discord_services_desc': {
-    cs: 'Kdo je online, hlasové kanály a členové ze serverového widgetu.',
-    en: 'Who is online, voice channels and members from the server widget.',
-  },
-  'discord.title': { cs: 'Discord server', en: 'Discord server' },
   'discord.subtitle': { cs: 'Živý stav ze serverového widgetu.', en: 'Live state from the server widget.' },
   'discord.invite': { cs: 'Pozvánka', en: 'Invite' },
   'discord.presence': { cs: 'Právě online', en: 'Online now' },
@@ -4296,26 +4403,16 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The widget returns only currently connected members (at most 100), not the full roster — total member count cannot be derived from it.',
   },
   'discord.by_status_of': { cs: 'z {n} vypsaných', en: 'of {n} listed' },
-  'discord.status_online': { cs: 'Online', en: 'Online' },
   'discord.status_idle': { cs: 'Nepřítomen', en: 'Idle' },
   'discord.status_dnd': { cs: 'Nerušit', en: 'Do not disturb' },
-  'discord.status_offline': { cs: 'Offline', en: 'Offline' },
-  'discord.status_unknown': { cs: 'Neznámý', en: 'Unknown' },
-  'asset.mc_services_title': { cs: 'Minecraft server', en: 'Minecraft server' },
-  'asset.mc_services_desc': {
-    cs: 'MOTD, hráči a výkon serveru z dotazu na herní port.',
-    en: 'MOTD, players and server performance from the game-port query.',
-  },
   'asset.last_measurements': { cs: 'Posledních 5 měření', en: 'Last 5 measurements' },
   'asset.last_measurements_desc': {
-    cs: 'Čerstvé kontroly včetně odezvy a místa měření.',
-    en: 'Recent checks including latency and probe location.',
+    cs: 'Včetně odezvy a místa měření.',
+    en: 'With the response time and where it was measured from.',
   },
   'asset.no_measurements': { cs: 'Zatím neproběhla žádná kontrola.', en: 'No check has run yet.' },
   'asset.events_failed': { cs: 'Historii kontrol se nepodařilo načíst.', en: 'Failed to load the check history.' },
-  'ts3.title': { cs: 'TeamSpeak server', en: 'TeamSpeak server' },
   'ts3.subtitle': { cs: 'Stav ze ServerQuery', en: 'State from ServerQuery' },
-  'ts3.version': { cs: 'Verze {version}', en: 'Version {version}' },
   'ts3.loading': { cs: 'Načítám detail serveru…', en: 'Loading server detail…' },
   'ts3.none_title': { cs: 'Detail ze ServerQuery zatím není k dispozici', en: 'No ServerQuery detail yet' },
   'ts3.none_desc': {
@@ -4330,7 +4427,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: '{count} query {count:client|clients}',
   },
   'ts3.ports': { cs: 'Dostupnost portů', en: 'Port reachability' },
-  'ts3.port_voice': { cs: 'Hlasový port', en: 'Voice port' },
   'ts3.port_unmeasured': { cs: 'Neměří se', en: 'Not measured' },
   'ts3.port_query': { cs: 'ServerQuery', en: 'ServerQuery' },
   'ts3.port_filetransfer': { cs: 'Přenos souborů', en: 'File transfer' },
@@ -4370,11 +4466,13 @@ const translations: Record<string, { cs: string; en: string }> = {
   'pipeline.certificate': { cs: 'Certifikát: {problem}', en: 'Certificate: {problem}' },
   'pipeline.http': { cs: 'HTTP odpověď', en: 'HTTP response' },
   'pipeline.body': { cs: 'Obsah stránky', en: 'Page body' },
+  'pipeline.expected_text': { cs: 'Text, který tam musí být', en: 'Text that must be there' },
+  'pipeline.unwanted_text': { cs: 'Text, který tam být nesmí', en: 'Text that must not be there' },
+  'pipeline.text_found': { cs: 'je tam', en: 'it is there' },
+  'pipeline.text_missing': { cs: 'není tam', en: 'it is not there' },
   'pipeline.total': { cs: 'Součet fází: {ms} ms', en: 'Phases total: {ms} ms' },
   'pipeline.measured': { cs: 'naměřená odezva {ms} ms', en: 'measured response {ms} ms' },
-  'mc.title': { cs: 'Minecraft server', en: 'Minecraft server' },
   'mc.subtitle': { cs: 'Stav serveru', en: 'Server state' },
-  'mc.version': { cs: 'Verze {version}', en: 'Version {version}' },
   'mc.players': { cs: 'Hráči', en: 'Players' },
   'mc.nobody': { cs: 'Nikdo není připojen', en: 'Nobody is connected' },
   'mc.list_hidden': { cs: 'Server jmenný seznam hráčů neposkytuje', en: 'The server does not expose a player list' },
@@ -4399,6 +4497,11 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Only RCON can report TPS. Add the RCON port and password in the monitor settings and the values will start arriving.',
   },
   'shell.loading_page': { cs: 'Načítám stránku…', en: 'Loading page…' },
+  'shell.unsaved': {
+    cs: 'Zahodit neuložené změny? Co je na stránce rozepsané, se ztratí.',
+    en: 'Discard unsaved changes? What you typed on this page will be lost.',
+  },
+  'shell.unsaved_discard': { cs: 'Zahodit změny', en: 'Discard changes' },
   // W1-A7: a failed session call is an outage, not a logout.
   'shell.unavailable': { cs: 'Služba je dočasně nedostupná', en: 'The service is temporarily unavailable' },
   'shell.unavailable_desc': {
@@ -4413,7 +4516,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'sp.new': { cs: 'Nová stránka', en: 'New page' },
   'sp.new_title': { cs: 'Nová stavová stránka', en: 'New status page' },
   'sp.edit_title': { cs: 'Upravit stránku', en: 'Edit page' },
-  'sp.loading': { cs: 'Načítám…', en: 'Loading…' },
   'sp.load_error': { cs: 'Stavové stránky se nepodařilo načíst.', en: 'Failed to load status pages.' },
   'sp.save_error': { cs: 'Stránku se nepodařilo uložit.', en: 'Failed to save the page.' },
   'sp.delete_error': { cs: 'Stránku se nepodařilo smazat.', en: 'Failed to delete the page.' },
@@ -4434,7 +4536,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'sp.field_title': { cs: 'Název', en: 'Title' },
   'sp.field_slug': { cs: 'Adresa (slug)', en: 'Address (slug)' },
-  'sp.field_description': { cs: 'Popis', en: 'Description' },
   'sp.field_public': { cs: 'Veřejně přístupná', en: 'Publicly accessible' },
   'sp.field_monitors': { cs: 'Zobrazené monitory', en: 'Displayed monitors' },
   'sp.title_placeholder': { cs: 'např. Herní servery', en: 'e.g. Game servers' },
@@ -4446,15 +4547,23 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'sp.monitors_hint': {
     cs: 'Nevyberete-li nic, stránka ukáže všechny veřejné monitory. Neveřejný monitor stránka nezobrazí, zveřejnit ho jde v jeho nastavení.',
-    en: 'Select nothing and the page shows all public monitors. It never shows a private monitor; make one public in its settings.',
+    en: 'Select nothing and the page shows all public monitors. It never shows a private monitor. You can make one public in its settings.',
+  },
+  'sp.shown_monitors': {
+    cs: 'Na stránce je vidět {shown} z {count} vybraných monitorů.',
+    en: 'The page shows {shown} of the {count} selected monitors.',
   },
   'sp.monitor_private': { cs: 'neveřejný', en: 'private' },
+  'sp.monitor_gone': { cs: 'smazaný nebo v archivu', en: 'deleted or archived' },
   'regions.title': { cs: 'Měřicí místa', en: 'Probe locations' },
   'regions.subtitle': {
     cs: 'Odkud se kontroly za posledních 7 dní skutečně prováděly.',
     en: 'Where the checks of the last 7 days were actually run from.',
   },
-  'regions.loading': { cs: 'Načítám…', en: 'Loading…' },
+  'regions.of_monitor': {
+    cs: 'Graf a čísla nahoře jsou z místa, kde běží monitoring. Tady je posledních 7 dní ze všech míst.',
+    en: 'The chart and the figures above come from where the monitoring runs. Here are the last 7 days from every place.',
+  },
   'regions.load_error': { cs: 'Přehled měřicích míst se nepodařilo načíst.', en: 'Failed to load probe locations.' },
   'regions.empty': { cs: 'Za posledních 7 dní neproběhla žádná kontrola.', en: 'No check ran in the last 7 days.' },
   'regions.unknown': { cs: 'Místo neuvedeno', en: 'Location not reported' },
@@ -4492,6 +4601,14 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Nedostupná, i když její server běží',
     en: 'Down, though its server is running',
   },
+  'attention.down_outside': {
+    cs: 'Neodpovídá zvenku, i když na {name} běží',
+    en: 'Not answering from outside, though it runs on {name}',
+  },
+  'attention.down_outside_server': {
+    cs: 'Neodpovídá zvenku, i když na svém serveru běží',
+    en: 'Not answering from outside, though it runs on its server',
+  },
   'attention.down_with': { cs: 'Nedostupná, protože {name} má výpadek', en: 'Down because {name} is down' },
   'attention.down_with_server': {
     cs: 'Nedostupná, protože její server má výpadek',
@@ -4502,7 +4619,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Cíl je trvale nedosažitelný — zvažte kontrolu agentem',
     en: 'Target is permanently unreachable — consider an agent check',
   },
-  'attention.ssl_expired': { cs: 'SSL certifikát vypršel!', en: 'SSL certificate expired!' },
   'attention.ssl_invalid': { cs: 'Certifikát neprošel ověřením', en: 'The certificate did not pass the check' },
   'cert.name': { cs: 'Je vystavený na jiné jméno', en: 'Issued for another name' },
   'cert.expired': { cs: 'Vypršel', en: 'Expired' },
@@ -4540,7 +4656,7 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Choose what to show and in what order. Only items with actually collected data are offered.',
   },
   'layout.loading': { cs: 'Načítám katalog dlaždic…', en: 'Loading tile catalog…' },
-  'layout.load_error': { cs: 'Katalog dlaždic se nepodařilo načíst.', en: 'Failed to load the tile catalog.' },
+  'layout.load_error': { cs: 'Rozložení se nepodařilo načíst.', en: 'Failed to load the layout.' },
   'layout.save_error': { cs: 'Rozložení se nepodařilo uložit.', en: 'Failed to save the layout.' },
   'layout.no_data': {
     cs: 'Zatím se pro tuhle položku nesbírají žádná data',
@@ -4553,10 +4669,11 @@ const translations: Record<string, { cs: string; en: string }> = {
   'layout.size_hint': { cs: 'Přepnout šířku dlaždice', en: 'Toggle tile width' },
   'layout.size_wide': { cs: 'široká', en: 'wide' },
   'layout.size_normal': { cs: 'běžná', en: 'normal' },
-  'layout.hide': { cs: 'Skrýt', en: 'Hide' },
   'layout.show': { cs: 'Zobrazit', en: 'Show' },
   'layout.save': { cs: 'Uložit rozložení', en: 'Save layout' },
-  'layout.saving': { cs: 'Ukládám…', en: 'Saving…' },
+  'layout.default': { cs: 'Výchozí rozložení', en: 'Default layout' },
+  'layout.up': { cs: 'Posunout výš', en: 'Move up' },
+  'layout.down': { cs: 'Posunout níž', en: 'Move down' },
   'footer.version_link_title': {
     cs: 'Otevřít zdrojový kód této verze na GitHubu',
     en: 'Open the source of this version on GitHub',
@@ -4582,12 +4699,10 @@ const translations: Record<string, { cs: string; en: string }> = {
   'net.proto': { cs: 'Protokol', en: 'Protocol' },
   'net.gateway': { cs: 'Brána', en: 'Gateway' },
   'net.public_ipv4': { cs: 'Veřejná IPv4', en: 'Public IPv4' },
-  'net.public_ipv4_yes': { cs: 'ano', en: 'yes' },
   'net.public_ipv4_cgnat': { cs: 'ne - za CGNAT poskytovatele', en: "no - behind the ISP's CGNAT" },
   'net.public_ipv4_private': { cs: 'ne - před routerem je další NAT', en: 'no - another NAT in front of the router' },
   'net.public_ipv4_special': { cs: 'ne - nesměrovatelná adresa', en: 'no - an unroutable address' },
   'net.public_ipv6': { cs: 'Veřejná IPv6', en: 'Public IPv6' },
-  'net.public_ipv6_yes': { cs: 'ano', en: 'yes' },
   'net.public_ipv6_local': { cs: 'ne - jen lokální adresa', en: 'no - a local address only' },
   'net.wan_uptime': { cs: 'WAN uptime', en: 'WAN uptime' },
   'net.reconnects': { cs: 'Reconnecty (od startu)', en: 'Reconnects (since boot)' },
@@ -4666,8 +4781,12 @@ const translations: Record<string, { cs: string; en: string }> = {
   'net.wifi_clients_few': { cs: '{n} klienti', en: '{n} clients' },
   'net.wifi_clients_other': { cs: '{n} klientů', en: '{n} clients' },
   'net.wifi_clients_unknown': { cs: 'klienti: —', en: 'clients: —' },
-  'net.wifi_encryption': { cs: 'Šifrování', en: 'Encryption' },
+  'net.encryption': { cs: 'Šifrování', en: 'Encryption' },
   'net.wifi_capabilities': { cs: 'Klienti a schopnosti', en: 'Clients and capabilities' },
+  'net.wifi_radio_silent': {
+    cs: 'Rádio v posledním hlášení neodpovědělo',
+    en: 'The radio did not answer in the last report',
+  },
   'net.wifi_radio_off': { cs: 'Rádio je vypnuté', en: 'Radio is off' },
   'net.wifi_signal_median': {
     cs: 'Typický signál klientů (jak je slyší router)',
@@ -4741,13 +4860,12 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'lan.no_switch': { cs: 'Router nehlásí žádné porty.', en: 'The router reports no ports.' },
   'lan.no_switch_why': {
-    cs: 'Buď nemá řízený přepínač, nebo na něm chybí balíček bridge. Wi-Fi klienti se tu nepočítají.',
-    en: 'Either it has no managed switch or the bridge package is missing. Wi-Fi clients are not counted here.',
+    cs: 'Agent je čte jen z přepínače typu DSA s balíčkem bridge, a zatím ne z mostu s VLAN. Wi-Fi klienti se tu nepočítají.',
+    en: 'The agent reads them from a DSA switch with the bridge package, and not yet from a bridge with VLANs. Wi-Fi clients are not counted here.',
   },
   'net.subnet': { cs: 'Subnet', en: 'Subnet' },
   'net.dhcp_leases': { cs: 'Aktivní DHCP lease', en: 'Active DHCP leases' },
   'net.dhcp_reservations': { cs: 'Rezervace', en: 'Reservations' },
-  'net.dns_encryption': { cs: 'Šifrování', en: 'Encryption' },
   'net.dns_servers': { cs: 'Servery', en: 'Servers' },
   'net.dns_queries': { cs: 'Dotazy od startu dnsmasq', en: 'Queries since dnsmasq started' },
   'net.dns_cache': { cs: 'Cache hit rate od startu', en: 'Cache hit rate since start' },
@@ -4755,10 +4873,11 @@ const translations: Record<string, { cs: string; en: string }> = {
   'net.fw_accepted': { cs: 'Přijato paketů', en: 'Packets accepted' },
   'net.fw_dropped': { cs: 'Zahozeno', en: 'Dropped' },
   'net.fw_rejected': { cs: 'Odmítnuto', en: 'Rejected' },
-  'net.handshake': { cs: 'handshake před', en: 'handshake' },
+  'net.handshake': { cs: 'handshake', en: 'handshake' },
+  'net.zerotier_networks': { cs: 'sítě: {n}', en: 'networks: {n}' },
+  'net.openvpn_tunnels': { cs: 'tunely: {n}', en: 'tunnels: {n}' },
   'net.no_handshake': { cs: 'bez handshake', en: 'no handshake' },
   'net.ifaces_title': { cs: 'Rozhraní', en: 'Interfaces' },
-  'net.sqm_off': { cs: 'Vypnuto', en: 'Off' },
   'net.sqm_dropped': { cs: 'SQM zahozeno', en: 'SQM dropped' },
   'net.lte_band': { cs: 'Pásmo / operátor', en: 'Band / carrier' },
   'net.sys_title': { cs: 'Systém a služby', en: 'System & Services' },
@@ -4794,8 +4913,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Service start mentions in the router log:',
   },
   'net.service_restarts_note': {
-    cs: 'Řádky se slovem „start“ v kruhovém bufferu logu; počítá se i start při bootu, nejsou to restarty.',
-    en: 'Lines with the word "start" in the log ring buffer; a start at boot counts too, these are not restarts.',
+    cs: 'Řádky se slovem „start“ v kruhovém bufferu logu. Počítá se i start při bootu, nejsou to restarty.',
+    en: 'Lines with the word "start" in the log ring buffer. A start at boot counts too, these are not restarts.',
   },
   'net.dns_latency': { cs: 'Latence dotazu', en: 'Query latency' },
   'net.oom_kills': { cs: 'OOM kills (od startu)', en: 'OOM kills (since boot)' },
@@ -4816,7 +4935,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   // Agent 0.1.9: the CPU time of that previous run, and runs killed after 300 s.
   'net.agent_prev_cpu': { cs: 'CPU {cpu}', en: 'CPU {cpu}' },
   'net.agent_prev_cpu_alone': { cs: 'CPU předchozího běhu {cpu}', en: "previous run's CPU {cpu}" },
-  'net.agent_skipped': { cs: 'Vynechané běhy', en: 'Skipped runs' },
+  'net.agent_skipped': { cs: 'Vynechané běhy za 24 h', en: 'Skipped runs in 24 h' },
   'net.agent_skipped_lock': { cs: '{n}× předchozí běh ještě běžel', en: '{n}× the previous run was still going' },
   'net.agent_skipped_post': { cs: '{n}× se nepodařilo odeslat', en: '{n}× the upload failed' },
   'net.agent_skipped_killed': {
@@ -4834,6 +4953,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'net.vpn_title': { cs: 'VPN', en: 'VPN' },
   'net.wan_internet': { cs: 'Ping ven přes WAN', en: 'Ping out over the WAN' },
   'net.wan_internet_fail': { cs: 'neodpovídá', en: 'no answer' },
+  'net.wan_internet_never': { cs: 'zatím nikdy neodpověděl', en: 'has never answered yet' },
   'net.wan_internet_ok': { cs: 'odpovídá', en: 'answers' },
   'infra.unreachable_title': {
     cs: 'Tento cíl není z hostingu dosažitelný',
@@ -4921,7 +5041,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'asset.ra_failed': { cs: 'Akci se nepodařilo zařadit.', en: 'Failed to queue the action.' },
   'asset.ra_working': { cs: 'Zařazuji…', en: 'Queueing…' },
-  'dashboard.insights_title': { cs: 'Zjištění ze systému', en: 'System Insights' },
   'chart_card.delta_title': {
     cs: 'Změna průměru proti stejně dlouhému předchozímu období',
     en: 'Change of the average against the previous period of the same length',
@@ -4948,15 +5067,15 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Areas of Tips and Findings (Service Profiles):',
   },
   'infra.service_profiles_desc': {
-    cs: 'Řídí, pro které oblasti se počítají tipy a zjištění. Rozložení stránek v /app nemění. Doporučené položky jsou zapnuty.',
-    en: 'Sets which areas the tips and findings cover. It does not change the layout of /app. Recommended items are on.',
+    cs: 'Řídí, pro které oblasti se počítají tipy a zjištění. Rozložení stránek v /app nemění. Když nezaškrtnete nic, platí doporučené položky.',
+    en: 'Sets which areas the tips and findings cover. It does not change the layout of /app. With nothing ticked, the recommended items apply.',
   },
   'infra.cert_check_label': { cs: 'Ověřovat certifikát', en: 'Check the certificate' },
   'infra.cert_check_hint': {
     cs: 'Upozorní na certifikát, přes který prohlížeč nepustí. Vypněte u webu, který má vlastní certifikát schválně, třeba v domácí síti. Konec platnosti se hlídá dál.',
     en: 'Tells about a certificate a browser would not let anyone past. Switch it off for a website that has its own certificate on purpose, for example in a home network. The end of its validity is watched either way.',
   },
-  'infra.body_keyword_placeholder': { cs: 'Např. Blood Kings', en: 'e.g. Blood Kings' },
+  'infra.body_keyword_placeholder': { cs: 'Např. Kontakt', en: 'e.g. Contact' },
   'infra.last_report': { cs: 'Poslední report:', en: 'Last report:' },
   'infra.agent_connected_badge': { cs: 'Agent připojen ✅', en: 'Agent Connected ✅' },
   'infra.monitored_processes_placeholder': { cs: 'Např. ts3server, nginx, mysql', en: 'e.g. ts3server, nginx, mysql' },
@@ -4965,6 +5084,9 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: '•••••••• (uloženo, necháte-li prázdné, zůstane beze změny)',
     en: '•••••••• (saved, leave blank to keep unchanged)',
   },
+  'infra.password_goes': { cs: 'Odebere se uložením.', en: 'Saving removes it.' },
+  'infra.password_keep': { cs: 'Ponechat uložené heslo', en: 'Keep the saved password' },
+  'infra.password_remove': { cs: 'Odebrat uložené heslo', en: 'Remove the saved password' },
   'agent_install.download': { cs: 'Stáhněte agenta', en: 'Download the agent' },
   'agent_install.config': {
     cs: 'Vytvořte konfiguraci s adresou serveru a klíčem',
@@ -4984,7 +5106,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'agent_install.first_run': {
     cs: 'První běh ještě nezná vytížení CPU, to agent změří až při dalším spuštění.',
-    en: 'The first run does not know the CPU load yet; the agent measures it on the next run.',
+    en: 'The first run does not know the CPU load yet, the agent measures it on the next run.',
   },
   'agent_install.cron_minute': {
     cs: 'Zařaďte agenta do cronu, jednou za minutu',
@@ -5032,7 +5154,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Klíč agenta najdete v nastavení monitoru, záložka Rozšíření a agent. V příkazech jím nahraďte {placeholder}.',
     en: 'The agent key is in the monitor settings, Advanced & Agent tab. Replace {placeholder} with it in the commands.',
   },
-  'agent_install.copy': { cs: 'Kopírovat', en: 'Copy' },
   'infra.archived_load_error': {
     cs: 'Seznam archivovaných monitorů se nepodařilo načíst.',
     en: 'The archived monitors could not be loaded.',
@@ -5068,10 +5189,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'asset.ra_setup': { cs: 'Nastavit vzdálené akce', en: 'Set up Remote Actions' },
   'asset.tl_monitor_archived': { cs: 'Monitor archivován', en: 'Monitor archived' },
   'asset.tl_monitor_restored': { cs: 'Monitor obnoven z archivu', en: 'Monitor restored from the archive' },
-  'asset.archived_restore_failed': {
-    cs: 'Obnovení z archivu se nepodařilo.',
-    en: 'Restoring from the archive failed.',
-  },
   'asset.archived_title_when': { cs: 'Archivováno {when}.', en: 'Archived {when}.' },
   'asset.archived_title': { cs: 'Archivovaný monitor.', en: 'Archived monitor.' },
   'asset.archived_desc': {
@@ -5094,7 +5211,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'asset.summary_failed': { cs: 'Souhrn stavu se nepodařilo načíst.', en: 'The status summary could not be loaded.' },
   'asset.summary_loading': { cs: 'Načítám souhrn stavu…', en: 'Loading the status summary…' },
   'asset.tab_storage': { cs: 'Úložiště', en: 'Storage' },
-  'uaudit.monitor_archived': { cs: 'Monitor archivován', en: 'Monitor archived' },
   'uaudit.monitor_restored': { cs: 'Monitor obnoven z archivu', en: 'Monitor restored' },
   'uaudit.agent_key_viewed': { cs: 'Zobrazen klíč agenta', en: 'Agent key viewed' },
   'uaudit.metrics_token_generated': { cs: 'Nový token pro Prometheus', en: 'New Prometheus token' },
@@ -5141,9 +5257,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'uaudit.totp_enabled': { cs: '2FA zapnuto', en: '2FA enabled' },
   'uaudit.wan_plan_saved': { cs: 'Uložen tarif WAN', en: 'WAN plan saved' },
   'uaudit.hosting_link_saved': { cs: 'Uloženo propojení s panelem hostingu', en: 'Hosting panel link saved' },
-  'uaudit.hosting_link_tested': { cs: 'Dotaz na panel hostingu', en: 'Hosting panel asked' },
   'uaudit.hosting_link_deleted': { cs: 'Odebráno propojení s panelem hostingu', en: 'Hosting panel link removed' },
-  'uaudit.hosting_started': { cs: 'Příkaz k zapnutí serveru', en: 'Command to switch the server on' },
   'uaudit.hosting_auto_started': {
     cs: 'Automatický příkaz k zapnutí serveru',
     en: 'Automatic command to switch the server on',
@@ -5227,7 +5341,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'Failed to load the monitor list.',
   },
   'dashboard.uptime_load_error': { cs: 'Chyba při načítání denní dostupnosti.', en: 'Error loading daily uptime.' },
-  'dashboard.col_monitor_name': { cs: 'Monitor', en: 'Monitor' },
   'dashboard.col_in_state': { cs: 'Ve stavu', en: 'In state' },
   'dashboard.first_run_title': { cs: 'Zatím nic nesledujete', en: 'Nothing is monitored yet' },
   'dashboard.first_run_hint': {
@@ -5254,31 +5367,22 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'dashboard.history_more_problems': { cs: 'Další se zhoršenými dny: {n}', en: 'More with bad days: {n}' },
   'incidents.save_btn': { cs: 'Uložit incident', en: 'Save Incident' },
-  'incidents.check_log': { cs: 'Protokol kontrol', en: 'Check log' },
-  'checklog.title': { cs: 'Protokol kontrol', en: 'Check log' },
   'checklog.subtitle': {
-    cs: 'Výsledky jednotlivých kontrol, nejnovější první. Otevírá se na změnách - výpadcích, zhoršeních a obnoveních; běžné úspěšné kontroly jsou pod „Vše“.',
-    en: 'The result of each check, newest first. It opens on the changes - outages, degradations and recoveries; routine passing checks are under "All".',
+    cs: 'Výsledky jednotlivých kontrol, nejnovější první. Otevírá se na změnách - výpadcích, zhoršeních a obnoveních. Běžné úspěšné kontroly jsou pod „Vše“.',
+    en: 'The result of each check, newest first. It opens on the changes - outages, degradations and recoveries. Routine passing checks are under "All".',
   },
-  'checklog.refresh': { cs: 'Obnovit', en: 'Refresh' },
-  'checklog.monitor_label': { cs: 'Monitor', en: 'Monitor' },
   'checklog.all_monitors': { cs: 'Všechny monitory', en: 'All monitors' },
-  'checklog.open_device': { cs: 'Detail zařízení', en: 'Device detail' },
   'checklog.loading': { cs: 'Načítám protokol kontrol…', en: 'Loading the check log…' },
   'checklog.load_failed': {
     cs: 'Protokol kontrol se nepodařilo načíst ({error}). Co kontroly zjistily, teď nevíme.',
     en: 'The check log could not be loaded ({error}). What the checks found is unknown right now.',
   },
   'checklog.window': {
-    cs: 'Zobrazeno {n} nejnovějších záznamů. Dostupnost za delší období je v SLA výkazu.',
-    en: 'Showing the {n} newest records. Availability over longer periods is in the SLA report.',
+    cs: 'Nejnovější kontroly a starší selhání, celkem {n}. Dostupnost za delší období je v SLA výkazu.',
+    en: 'The newest checks and older failures, {n} in all. Availability over longer periods is in the SLA report.',
   },
   'checklog.to_sla': { cs: 'SLA výkaz', en: 'SLA report' },
   'checklog.down': { cs: 'Výpadek', en: 'Down' },
-  'checklog.warning': { cs: 'Zhoršená odezva', en: 'Degraded' },
-  'checklog.probe_down': { cs: 'Selhala kontrola vzdálené sondy', en: 'Remote probe check failed' },
-  'checklog.maintenance': { cs: 'Údržba', en: 'Maintenance' },
-  'checklog.unknown': { cs: 'Stav neznámý (agent nehlásí)', en: 'State unknown (agent not reporting)' },
   'checklog.recovered': { cs: 'Obnoveno', en: 'Recovered' },
   'checklog.ok': { cs: 'Kontrola v pořádku', en: 'Check passed' },
   'checklog.duration': { cs: ' (trvání {d})', en: ' (lasted {d})' },
@@ -5301,7 +5405,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Dostupnost, HTTP odpověď, SSL certifikát a SLA každého sledovaného webu a HTTP/HTTPS API.',
     en: 'Availability, HTTP answer, SSL certificate and SLA of every monitored website and HTTP/HTTPS API.',
   },
-  'websites.page_title': { cs: 'Weby a HTTP', en: 'Websites & HTTP' },
   'websites.ssl_expiring_soon': {
     cs: '{count} {count:certifikát|certifikáty|certifikátů} vyprší do {days} {days:dne|dnů|dnů}',
     en: '{count} {count:certificate expires|certificates expire} within {days} {days:day|days}',
@@ -5341,7 +5444,6 @@ const translations: Record<string, { cs: string; en: string }> = {
 
   // User Menu / App Shell
   'user_menu.login_title': { cs: 'Přihlásit se / nastavit', en: 'Log In / Setup' },
-  'user_menu.profile_title': { cs: 'Můj účet', en: 'My account' },
   'user_menu.logged_out': { cs: 'Nepřihlášen', en: 'Not Logged In' },
   'user_menu.please_login': { cs: 'Přihlaste se', en: 'Please Log In' },
   'user_menu.logout': { cs: 'Odhlásit se', en: 'Sign out' },
@@ -5354,8 +5456,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'header.switch_dark': { cs: 'Přepnout na tmavý motiv', en: 'Switch to dark theme' },
   'header.notifications_aria': { cs: 'Upozornění', en: 'Notifications' },
   'header.all_ok': { cs: 'Vše OK', en: 'All OK' },
-  'header.outage_label': { cs: 'Výpadek', en: 'Outage' },
-  'header.target_unresponsive': { cs: '{target} neodpovídá.', en: '{target} is not responding.' },
   'header.alerts_loading': { cs: 'Načítám upozornění...', en: 'Loading alerts...' },
   'header.alerts_failed': {
     cs: 'Upozornění se nepodařilo načíst. Stav uzlů teď není známý.',
@@ -5372,7 +5472,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Co monitoring odeslal, kterým kanálem a jestli to odešlo. Obsah zpráv se neukládá.',
     en: 'What the monitoring sent, through which channel, and whether it went. Message bodies are not stored.',
   },
-  'outgoing.refresh': { cs: 'Obnovit', en: 'Refresh' },
   'outgoing.loading': { cs: 'Načítám odchozí zprávy…', en: 'Loading outgoing messages…' },
   'outgoing.admin_only_title': { cs: 'Jen pro administrátora', en: 'Administrators only' },
   'outgoing.admin_only_desc': {
@@ -5401,7 +5500,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'outgoing.stat_24h_unknown': { cs: 'Nepotvrzeno za 24 h', en: 'Unconfirmed in 24 h' },
   'outgoing.stat_24h_failed': { cs: 'Neodesláno za 24 h', en: 'Failed in 24 h' },
   'outgoing.stat_7d_failed': { cs: 'Neodesláno za 7 dní', en: 'Failed in 7 days' },
-  'outgoing.filter_all': { cs: 'Vše', en: 'All' },
   'outgoing.filter_kind': { cs: 'Druh zprávy', en: 'Message kind' },
   'outgoing.filter_channel': { cs: 'Kanál', en: 'Channel' },
   'outgoing.filter_failed_only': { cs: 'Jen neodeslané a nepotvrzené', en: 'Failed or unconfirmed only' },
@@ -5436,32 +5534,33 @@ const translations: Record<string, { cs: string; en: string }> = {
   'outgoing.detail_reason': { cs: 'DŮVOD', en: 'REASON' },
   'outgoing.detail_reply': { cs: 'ODPOVĚĎ POSKYTOVATELE', en: 'PROVIDER REPLY' },
   'outgoing.detail_sent_means': {
-    cs: 'Odesláno = poskytovatel převzetí potvrdil; doručení do telefonu či schránky nepotvrzuje.',
-    en: 'Sent = the provider confirmed it took the message; it does not confirm delivery to the phone or mailbox.',
+    cs: 'Odesláno = poskytovatel převzetí potvrdil. Doručení do telefonu či schránky nepotvrzuje.',
+    en: 'Sent = the provider confirmed it took the message. It does not confirm delivery to the phone or mailbox.',
   },
   'outgoing.detail_legacy': {
-    cs: 'Záznam je starší než ukládání odpovědi poskytovatele: výsledek je odvozený z toho, zda kanál zprávu odmítl, a ze způsobu odeslání; slova poskytovatele se u něj neuložila.',
-    en: 'This row predates recording the provider’s reply: its result is derived from whether the channel refused the message and from how it was sent; the provider’s words were not kept.',
+    cs: 'Záznam je starší než ukládání odpovědi poskytovatele: výsledek je odvozený z toho, zda kanál zprávu odmítl, a ze způsobu odeslání. Slova poskytovatele se u něj neuložila.',
+    en: 'This row predates recording the provider’s reply: its result is derived from whether the channel refused the message and from how it was sent. The provider’s words were not kept.',
   },
   'outgoing.detail_monitor': { cs: 'MONITOR', en: 'MONITOR' },
   'outgoing.detail_monitors': { cs: 'MONITORY', en: 'MONITORS' },
   'outgoing.detail_status': { cs: 'STAV MONITORU', en: 'MONITOR STATE' },
   'outgoing.detail_no_body': {
     cs: 'Obsah zprávy se neukládá, protokol drží jen předmět a výsledek.',
-    en: 'Message bodies are not stored; the log keeps the subject and the result only.',
+    en: 'Message bodies are not stored, the log keeps the subject and the result only.',
   },
   'outgoing.loaded_count': {
     cs: '{n:Načtena|Načteny|Načteno} {n} {n:zpráva|zprávy|zpráv}.',
     en: '{n} {n:message|messages} loaded.',
   },
   'outgoing.load_more': { cs: 'Načíst starší', en: 'Load older' },
-  'outgoing.loading_more': { cs: 'Načítám…', en: 'Loading…' },
+  'outgoing.more_failed': {
+    cs: 'Starší zprávy se nepodařilo načíst: {err}',
+    en: 'Older messages could not be loaded: {err}',
+  },
 
   'outgoing.kind_alert': { cs: 'Změna stavu', en: 'Status change' },
   'outgoing.kind_alert_bad': { cs: 'Výstraha výpadku', en: 'Outage alert' },
-  'outgoing.kind_alert_warn': { cs: 'Varování', en: 'Warning' },
   'outgoing.kind_alert_good': { cs: 'Obnovení', en: 'Recovery' },
-  'outgoing.kind_alert_maintenance': { cs: 'Údržba', en: 'Maintenance' },
   'outgoing.kind_alert_quiet': { cs: 'Po tichých hodinách', en: 'After quiet hours' },
   'outgoing.kind_daily_reminder': { cs: 'Denní připomínka', en: 'Daily reminder' },
   'outgoing.kind_digest': { cs: 'Souhrnný report', en: 'Digest report' },
@@ -5473,12 +5572,9 @@ const translations: Record<string, { cs: string; en: string }> = {
   'outgoing.kind_admin_notice': { cs: 'Upozornění administrátorům', en: 'Administrator notice' },
   'outgoing.kind_escalation': { cs: 'Eskalace nepřevzatého incidentu', en: 'Unacknowledged incident escalation' },
   'outgoing.kind_test': { cs: 'Testovací zpráva', en: 'Test message' },
-  'outgoing.kind_other': { cs: 'Ostatní', en: 'Other' },
-  'outgoing.channel_email': { cs: 'E-mail', en: 'E-mail' },
   'outgoing.channel_escalation_webhook': { cs: 'Eskalační webhook', en: 'Escalation webhook' },
   'outgoing.method_smtp': { cs: 'ověřené SMTP', en: 'authenticated SMTP' },
   'outgoing.method_fallback': { cs: 'místní doručovatel', en: 'local mailer' },
-  'user_menu.outgoing': { cs: 'Odchozí zprávy', en: 'Outgoing messages' },
 
   // Denni pripominka rozbitych veci + odkaz na protokol odchozich zprav
   'settings.reminder_title': { cs: 'Denní připomínka rozbitých věcí', en: 'Daily reminder of what is broken' },
@@ -5530,8 +5626,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'not_found.go_back': { cs: 'Zpět na předchozí stránku', en: 'Back to Previous Page' },
   'not_found.go_dashboard': { cs: 'Hlavní přehled', en: 'Main Dashboard' },
-  'not_found.public_title': { cs: 'Stránka nenalezena', en: 'Page not found' },
-  'not_found.go_public': { cs: 'Stav služeb', en: 'Service status' },
   'not_found.doc_title': { cs: 'Stránka nenalezena · Blood Kings', en: 'Page not found · Blood Kings' },
   // Shared building blocks of UX wave 2 (app-core): day strip, findings,
   // metric groups, chart menu, fleet verdict, status vocabulary.
@@ -5540,13 +5634,9 @@ const translations: Record<string, { cs: string; en: string }> = {
   'chart.no_data_since': { cs: 'bez dat od {time}', en: 'no data since {time}' },
   'day.coverage': { cs: 'měřeno {measured} z {expected}', en: 'measured {measured} of {expected}' },
   'day.degraded_min': { cs: 'zhoršeno {time}', en: 'degraded {time}' },
-  'day.down': { cs: 'Výpadek', en: 'Outage' },
   'day.down_min': { cs: 'výpadek {time}', en: 'down {time}' },
-  'day.maintenance': { cs: 'Údržba', en: 'Maintenance' },
   'day.maintenance_min': { cs: 'údržba {time}', en: 'maintenance {time}' },
-  'day.nodata': { cs: 'Bez měření', en: 'Not measured' },
   'day.partial': { cs: 'Měřeno jen zčásti', en: 'Partly measured' },
-  'day.up': { cs: 'Bez výpadku', en: 'No outage' },
   'day.uptime': { cs: 'Dostupnost {pct}', en: 'Availability {pct}' },
   'day.warning': { cs: 'Zhoršená odezva', en: 'Degraded' },
   'findings.all_link': { cs: 'Všechna upozornění ({n}) →', en: 'All alerts ({n}) →' },
@@ -5565,7 +5655,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'findings.source_insight': { cs: 'trendy a odchylky', en: 'trends and anomalies' },
   'findings.source_router': { cs: 'doporučení pro routery', en: 'router recommendations' },
   'findings.source_tip': { cs: 'tipy ze znalostní báze', en: 'knowledge-base tips' },
-  'findings.title': { cs: 'Upozornění', en: 'Alerts' },
   'iftraffic.rejected': {
     cs: 'Vyřazené dny: {n}. Hlásily víc bajtů, než linka za 24 h přenese – chyba počítadla, ne provoz.',
     en: 'Days left out: {n}. They reported more bytes than the link can carry in 24 h – a counter artefact, not traffic.',
@@ -5575,7 +5664,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'metric_group.firewall_vpn': { cs: 'Firewall a VPN', en: 'Firewall and VPN' },
   'metric_group.lte': { cs: 'LTE', en: 'LTE' },
   'metric_group.memory_disk': { cs: 'Paměť a disk', en: 'Memory and disk' },
-  'metric_group.other': { cs: 'Ostatní', en: 'Other' },
   'metric_group.system': { cs: 'Systém', en: 'System' },
   'metric_group.unchanged_few': { cs: '{n} metriky se nezměnily', en: '{n} metrics did not change' },
   'metric_group.unchanged_one': { cs: '{n} metrika se nezměnila', en: '{n} metric did not change' },
@@ -5590,19 +5678,13 @@ const translations: Record<string, { cs: string; en: string }> = {
   'net.wifi_weak_tick': { cs: '−75 dBm: slabý klient', en: '−75 dBm: weak client' },
   'reports.budget_of': { cs: 'z {budget}', en: 'of {budget}' },
   'reports.col_budget': { cs: 'Výpadek z rozpočtu', en: 'Downtime of allowance' },
-  'reports.col_days': { cs: 'Posledních 30 dní', en: 'Last 30 days' },
-  'reports.col_incidents': { cs: 'Incidenty', en: 'Incidents' },
   'reports.col_sla': { cs: 'SLA (cíl {goal})', en: 'SLA (goal {goal})' },
   'reports.strip_label': { cs: 'Dostupnost {name} po dnech', en: 'Daily availability of {name}' },
   'reports.strips_failed': {
     cs: 'Denní pásy se nepodařilo načíst. Procenta a výpadky v tabulce platí, chybí jen rozpad po dnech.',
-    en: 'The daily strips could not be loaded. The percentages and downtime in the table stand; only the day-by-day view is missing.',
+    en: 'The daily strips could not be loaded. The percentages and downtime in the table stand, only the day-by-day view is missing.',
   },
   'reports.table_label': { cs: 'Plnění SLA po monitorech', en: 'SLA by monitor' },
-  'settings.prom_copy_failed': {
-    cs: 'Adresu se nepodařilo zkopírovat - označte ji a zkopírujte ručně.',
-    en: 'The address could not be copied - select it and copy it by hand.',
-  },
   'settings.prom_fresh': {
     cs: 'Nový token platí hned. Celou adresu vidíte jen teď - uložte ji do konfigurace scraperu.',
     en: 'The new token works right away. The full address is shown only now - put it into your scraper configuration.',
@@ -5627,8 +5709,6 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'No changes - only routine checks. They are under "All".',
   },
   'timeline.run_count': { cs: '{n}× za sebou', en: '{n}× in a row' },
-  'timeline.run_down': { cs: 'Výpadek', en: 'Outage' },
-  'timeline.run_warning': { cs: 'Zhoršení', en: 'Degraded' },
   'wan.plan_edit': { cs: 'Upravit tarif', en: 'Edit plan' },
   'wan.plan_enter': { cs: 'Zadat tarif', en: 'Enter plan' },
   'wan.samples_one': { cs: '{n} měření', en: '{n} test' },
@@ -5644,7 +5724,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'day.keys_hint': { cs: 'šipkami vlevo a vpravo po dnech', en: 'left and right arrow keys move by day' },
   // NetPulse shell and component kit (components/layout, components/ui, health-ring)
   'kit.view_all': { cs: 'Zobrazit vše', en: 'View all' },
-  'kit.no_value': { cs: 'neměřeno', en: 'not measured' },
   'health.score': { cs: 'Skóre zdraví', en: 'Health score' },
   'health.aria': { cs: '{name}: {score} ze 100, {grade}', en: '{name}: {score} out of 100, {grade}' },
   'health.aria_none': { cs: '{name}: nedostatek dat', en: '{name}: not enough data' },
@@ -5663,7 +5742,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   },
   'health.row_title_plain': { cs: 'Váha {weight} ze 100', en: 'Weight {weight} of 100' },
   'health.c_availability': { cs: 'Dostupnost', en: 'Availability' },
-  'health.c_latency': { cs: 'Odezva', en: 'Latency' },
   'health.c_alerts': { cs: 'Upozornění', en: 'Alerts' },
   'health.c_freshness': { cs: 'Čerstvost dat', en: 'Data freshness' },
   'health.c_cpu_ram': { cs: 'CPU a RAM', en: 'CPU and RAM' },
@@ -5671,7 +5749,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'health.c_temperature': { cs: 'Teploty', en: 'Temperatures' },
   'shell.server_status': { cs: 'Server monitoringu', en: 'Monitoring server' },
   'shell.api_ok': { cs: 'Odpovídá', en: 'Responding' },
-  'nav.findings_badge': { cs: 'Upozornění k řešení: {count}', en: 'Alerts to act on: {count}' },
   'nav.more': { cs: 'Více', en: 'More' },
   'nav.tabbar_aria': { cs: 'Hlavní sekce', en: 'Main sections' },
   'sidebar.main_group': { cs: 'Monitoring', en: 'Monitoring' },
@@ -5685,11 +5762,14 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'Počet upozornění se nepodařilo zjistit',
     en: 'The number of alerts could not be loaded',
   },
+  'header.read_failed': {
+    cs: 'Nepodařilo se zjistit, které výpadky už jsou přečtené.',
+    en: 'Could not tell which outages you have already read.',
+  },
   'header.findings_incomplete': {
     cs: 'Některý zdroj upozornění neodpověděl - počty mohou být vyšší.',
     en: 'A source of alerts did not answer - the counts may be higher.',
   },
-  'header.outages_list': { cs: 'Výpadky', en: 'Outages' },
   'header.view_all_alerts': { cs: 'Všechna upozornění', en: 'All alerts' },
   'page.asset_detail': { cs: 'Detail zařízení', en: 'Device detail' },
   'page.metric_detail': { cs: 'Detail metriky', en: 'Metric detail' },
@@ -5724,6 +5804,7 @@ const translations: Record<string, { cs: string; en: string }> = {
   'overview.response_none': { cs: 'Za poslední hodinu nic nezměřeno', en: 'Nothing measured in the last hour' },
   'overview.worst': { cs: 'Nejzávažnější problém', en: 'The worst problem' },
   'overview.since_time': { cs: 'Od {time}', en: 'Since {time}' },
+  'overview.more_findings': { cs: 'a další ({n})', en: 'and {n} more' },
   'overview.show_all': { cs: 'Zobrazit všechny ({n})', en: 'Show all ({n})' },
   'overview.investigate': { cs: 'Prozkoumat', en: 'Look into it' },
   'overview.services': { cs: 'Sledované služby', en: 'Watched services' },
@@ -5754,24 +5835,21 @@ const translations: Record<string, { cs: string; en: string }> = {
   'dashboard.health_failed': { cs: 'Skóre zdraví se nepodařilo načíst.', en: 'The health score could not be loaded.' },
   'dashboard.health_refresh_failed': {
     cs: 'Obnovení skóre selhalo, ukazuje se poslední známé.',
-    en: 'Refreshing the score failed; the last known one is shown.',
+    en: 'Refreshing the score failed, the last known one is shown.',
   },
   'dashboard.health_scored': { cs: 'Hodnoceno {scored} z {total} zařízení', en: '{scored} of {total} devices scored' },
   'dashboard.traffic_title': { cs: 'Síťový provoz na WAN', en: 'WAN traffic' },
-  'dashboard.latency_title': { cs: 'Odezva', en: 'Latency' },
   'dashboard.traffic_failed': { cs: 'Průběh se nepodařilo načíst.', en: 'The trace could not be loaded.' },
   'dashboard.no_fresh_sample': { cs: 'bez čerstvého měření', en: 'no fresh sample' },
   'dashboard.sample_at': { cs: 'naměřeno v {time}', en: 'measured at {time}' },
   'dashboard.devices_title': { cs: 'Routery a servery', en: 'Routers and servers' },
-  'dashboard.device_health': { cs: 'Zdraví: {name}', en: 'Health: {name}' },
   'dashboard.device_clients': { cs: 'Wi-Fi klienti', en: 'Wi-Fi clients' },
-  'dashboard.device_disk': { cs: 'Disk', en: 'Disk' },
   'dashboard.device_temp': { cs: 'Teplota', en: 'Temp.' },
   'asset.breadcrumb': { cs: 'Umístění', en: 'Location' },
   'asset.archived_pill': { cs: 'Archivováno', en: 'Archived' },
   'asset.maintenance_scheduled': { cs: 'Údržba od {from}', en: 'Maintenance from {from}' },
+  'asset.maintenance_until': { cs: 'Údržba do {to}', en: 'Maintenance until {to}' },
   'asset.maintenance_scheduled_bare': { cs: 'Naplánovaná údržba', en: 'Scheduled maintenance' },
-  'asset.health_caption': { cs: 'Zdraví: {name}', en: 'Health: {name}' },
   'asset.score_summary': { cs: 'Co ubírá body: {count} · {worst}', en: 'Points off: {count} · {worst}' },
   'asset.score_summary_none': { cs: 'Nic body neubírá.', en: 'Nothing takes points off.' },
   'asset.health_failed': {
@@ -5792,7 +5870,6 @@ const translations: Record<string, { cs: string; en: string }> = {
   'asset.wan_title': { cs: 'WAN', en: 'WAN' },
   'asset.wan_no_internet_short': { cs: 'Bez internetu', en: 'No internet' },
   'asset.wifi_title': { cs: 'Wi-Fi rádia', en: 'Wi-Fi radios' },
-  'asset.wifi_details': { cs: 'Podrobnosti', en: 'Details' },
   'asset.wifi_channel': { cs: 'kanál {n}', en: 'channel {n}' },
   'asset.wifi_busy': { cs: 'Obsazení kanálu', en: 'Channel busy' },
   'asset.clients_title': { cs: 'Klienti', en: 'Clients' },
@@ -5807,22 +5884,17 @@ const translations: Record<string, { cs: string; en: string }> = {
   'asset.smart_ok_word': { cs: 'v pořádku', en: 'OK' },
   'asset.smart_failing_word': { cs: 'selhává', en: 'failing' },
   'asset.smart_check_word': { cs: 'ke kontrole', en: 'check' },
-  'asset.smart_unknown_word': { cs: 'neměřeno', en: 'not measured' },
   'metric.stats_title': { cs: 'Za zvolené období', en: 'Over the selected period' },
   'metric.chart_title': { cs: 'Průběh', en: 'Trend' },
   // NetPulse redesign, pages-B (infrastructure, alerts, incidents, reports, websites, settings, admin pages, setup)
-  'infra.filter_status': { cs: 'Stav', en: 'State' },
   'infra.filter_type': { cs: 'Typ zařízení', en: 'Device type' },
-  'infra.filter_all': { cs: 'Vše', en: 'All' },
   'infra.summary_monitors': { cs: 'Monitorů', en: 'Monitors' },
   'infra.health_failed': {
     cs: 'Skóre zdraví se nepodařilo načíst - karty jsou bez něj.',
     en: 'The health scores could not be loaded - the cards show none.',
   },
-  'infra.health_caption': { cs: 'Zdraví: {name}', en: 'Health: {name}' },
   'infra.limit_tick': { cs: 'limit {value} %', en: 'limit {value} %' },
   'insights.src_all': { cs: 'Všechny zdroje', en: 'All sources' },
-  'insights.src_status': { cs: 'Stav', en: 'State' },
   'insights.src_certificate': { cs: 'Certifikáty', en: 'Certificates' },
   'insights.src_domain': { cs: 'Domény', en: 'Domains' },
   'insights.src_check': { cs: 'Kontroly', en: 'Checks' },
@@ -5838,15 +5910,12 @@ const translations: Record<string, { cs: string; en: string }> = {
   'insights.filter_severity': { cs: 'Závažnost', en: 'Severity' },
   'insights.filter_source': { cs: 'Zdroj', en: 'Source' },
   'insights.shown_count': { cs: 'upozornění: {n}', en: 'alerts: {n}' },
-  'insights.group_count': { cs: 'upozornění: {n}', en: 'alerts: {n}' },
   'insights.filter_empty': { cs: 'Filtru neodpovídá žádné upozornění.', en: 'No alert matches the filter.' },
   'incidents.tile_ongoing': { cs: 'Probíhá', en: 'Ongoing' },
   'incidents.tile_ongoing_hint': { cs: 'výpadky a otevřené incidenty', en: 'outages and open incidents' },
   'incidents.tile_unacked': { cs: 'Nepřevzato', en: 'Not acknowledged' },
   'incidents.tile_unacked_hint': { cs: 'nikdo se jich zatím neujal', en: 'nobody has taken them yet' },
-  'incidents.tile_resolved': { cs: 'Vyřešeno', en: 'Resolved' },
   'incidents.tile_resolved_hint': { cs: 'uzavřené v historii', en: 'closed, in the history' },
-  'reports.period_label': { cs: 'Období', en: 'Period' },
   'settings.tabs_label': { cs: 'Části nastavení', en: 'Settings sections' },
   'users.totp_sr': { cs: 'Dvoufázové ověření zapnuto', en: 'Two-factor authentication on' },
   'outgoing.log_title': { cs: 'Protokol', en: 'Log' },
@@ -5857,8 +5926,8 @@ const translations: Record<string, { cs: string; en: string }> = {
   'update.notes': { cs: 'Co je v ní nového', en: 'What is new in it' },
   'update.zip': { cs: 'Stáhnout ZIP', en: 'Download the ZIP' },
   'update.steps': {
-    cs: 'Zazálohujte databázi, stáhněte nový ZIP a složky `status/` a `app/` nahrajte přes ty staré. Vaše nastavení v `config.php` v ZIPu není, takže zůstane. Databázi si server při dalším spuštění upraví sám.',
-    en: 'Back up the database, download the new ZIP and upload the folders `status/` and `app/` over the old ones. Your settings in `config.php` are not in the ZIP, so they stay. The server updates the database by itself the next time it runs.',
+    cs: 'Zazálohujte databázi, stáhněte nový ZIP a složky `status/` a `app/` nahrajte přes ty staré. Vaše nastavení v `config.php` v ZIPu není, takže zůstane. Vlastní úpravy v souborech `.htaccess` a `.user.ini` se přepíšou, uložte si je. Databázi si server při dalším spuštění upraví sám.',
+    en: 'Back up the database, download the new ZIP and upload the folders `status/` and `app/` over the old ones. Your settings in `config.php` are not in the ZIP, so they stay. Your own changes in `.htaccess` and `.user.ini` are overwritten, so save them first. The server updates the database by itself the next time it runs.',
   },
   'update.answered': { cs: 'GitHub naposledy odpověděl {when}.', en: 'GitHub last answered on {when}.' },
   'update.waiting': {
@@ -5899,6 +5968,11 @@ const translations: Record<string, { cs: string; en: string }> = {
     cs: 'config.php vypisuje {bytes} B ({where}): opravte soubor',
     en: 'config.php prints {bytes} bytes ({where}): fix the file',
   },
+  'sitehealth.hidden_title': { cs: 'Na serveru chybí skryté soubory', en: 'Hidden files are missing on the server' },
+  'sitehealth.hidden_files': {
+    cs: 'Ve složce status/ chybí: {files}. Chrání záznam chyb, přihlášení a nahrané obrázky. Nahrajte je z balíčku. Programy pro FTP soubory s tečkou na začátku často neukazují.',
+    en: 'The folder status/ lacks: {files}. They protect the error log, the sign-in and uploaded pictures. Upload them from the package. FTP programs often do not show files that begin with a dot.',
+  },
   'sitehealth.self_off_title': {
     cs: 'Kontrola vlastního API neběží',
     en: 'The check of the site’s own API is not running',
@@ -5912,8 +5986,8 @@ const translations: Record<string, { cs: string; en: string }> = {
     en: 'The site’s self-check failed',
   },
   'sitehealth.self_failed_since': {
-    cs: 'Od {since}, {n}× za sebou; naposledy v pořádku {ok}.',
-    en: 'Since {since}, {n} in a row; last fine {ok}.',
+    cs: 'Od {since}, {n}× za sebou. Naposledy v pořádku {ok}.',
+    en: 'Since {since}, {n} in a row. Last fine {ok}.',
   },
   'sitehealth.self_told_sent': {
     cs: 'Upozornění odešlo a poskytovatel ho převzal',
@@ -5992,9 +6066,10 @@ const translations: Record<string, { cs: string; en: string }> = {
  * In the source - tests, the dev server - both languages sit in
  * `translations` above and there is nothing to fetch. The production build
  * (apps/monitor/scripts/i18n-split.ts) keeps only the Czech half in this
- * module and moves the English one into its own chunk, which this function
- * then imports. The dictionary was the largest piece of the first download,
- * and a visitor reads one language (PA-5, release owner's request).
+ * module, without what the code says itself, and moves the English one into
+ * its own chunk, which this function then imports. The dictionary was the
+ * largest piece of the first download, and a visitor reads one language
+ * (PA-5, release owner's request).
  */
 function loadEnglishHalf(): Promise<Record<string, string>> | null {
   // bk-i18n-split: the build puts the import of the English half here.
@@ -6018,10 +6093,7 @@ export function prepareLanguage(lang: Language): Promise<void> | null {
   }
   englishPending ??= load.then(
     (english) => {
-      for (const [key, text] of Object.entries(english)) {
-        const entry = translations[key];
-        if (entry) entry.en = text;
-      }
+      addEnglish(translations, english);
       englishReady = true;
     },
     (error: unknown) => {
@@ -6039,10 +6111,28 @@ const LanguageContext = createContext<LanguageContextType>({
   t: (k) => k,
 });
 
-export function LanguageProvider({ children }: { children: React.ReactNode }) {
+export function LanguageProvider({
+  children,
+  noEnglish = false,
+  prepare = prepareLanguage,
+}: {
+  children: React.ReactNode;
+  /** English was asked for and did not come before the first render (main.tsx): start in Czech. */
+  noEnglish?: boolean;
+  /** The tests hand in their own. */
+  prepare?: typeof prepareLanguage;
+}) {
   // ?lang= first, then the stored choice (site W1-8); storage may be blocked,
   // which readInitialLanguage survives instead of crashing the mount.
-  const [lang, setLangState] = useState<Language>(() => readInitialLanguage());
+  const [lang, setLangState] = useState<Language>(() => (noEnglish ? 'cs' : readInitialLanguage()));
+  // The last choice. English may arrive after somebody has gone back to Czech.
+  const wanted = React.useRef(lang);
+  const [englishFailed, setEnglishFailed] = useState(noEnglish);
+  React.useEffect(() => {
+    if (!englishFailed) return;
+    const id = setTimeout(() => setEnglishFailed(false), 10_000);
+    return () => clearTimeout(id);
+  }, [englishFailed]);
 
   // <html lang> decides which phonemes and hyphenation a screen reader uses.
   // It was hardcoded to Czech in index.html, so an English session was still
@@ -6054,19 +6144,31 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   }, [lang]);
 
   const setLang = (newLang: Language) => {
-    const apply = () => {
-      setLangState(newLang);
-      try {
-        localStorage.setItem('bk_lang', newLang);
-      } catch {
-        // The language fails to persist - the session continues in memory.
-      }
-    };
+    wanted.current = newLang;
+    setEnglishFailed(false);
+    try {
+      // Before the load: a deploy may have taken the file away, and then the
+      // app loads anew and opens in the language stored here.
+      localStorage.setItem('bk_lang', newLang);
+    } catch {
+      // The language fails to persist - the session continues in memory.
+    }
     // English is switched to once its half of the dictionary is here; a
     // failed load leaves the page as it is rather than half translated.
-    const pending = prepareLanguage(newLang);
-    if (pending) pending.then(apply, (error: unknown) => console.error('[i18n] English did not load', error));
-    else apply();
+    const pending = prepare(newLang);
+    if (!pending) {
+      setLangState(newLang);
+      return;
+    }
+    const still = () => wanted.current === newLang;
+    pending.then(
+      () => {
+        if (still()) setLangState(newLang);
+      },
+      () => {
+        if (still() && !reloadIsComing()) setEnglishFailed(true);
+      }
+    );
   };
 
   // useCallback: t is passed into effect dependencies across the app -
@@ -6098,7 +6200,11 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
         // A function, not a string: in a replacement string "$&", "$$" and
         // "$1" are patterns, so a monitor named "A$&B" came out as "A{name}B".
         Object.entries(vars).forEach(([k, v]) => {
-          text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), () => String(v));
+          // Czech writes 9,5 where English writes 9.5. A whole number stays as
+          // it is, it may be a year or an id.
+          const comma = lang === 'cs' && typeof v === 'number' && !Number.isInteger(v);
+          const shown = comma ? String(v).replace('.', ',') : String(v);
+          text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), () => shown);
         });
       }
 
@@ -6107,7 +6213,22 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     [lang]
   );
 
-  return <LanguageContext.Provider value={{ lang, setLang, t }}>{children}</LanguageContext.Provider>;
+  return (
+    <LanguageContext.Provider value={{ lang, setLang, t }}>
+      {children}
+      {englishFailed && (
+        // In English for the one who asked for it, and here, because the
+        // English half of the dictionary is what did not come.
+        <p
+          role="alert"
+          lang="en"
+          className="bg-popover text-popover-foreground shadow-pop fixed inset-x-3 bottom-20 z-60 mx-auto max-w-md rounded-lg border border-border px-4 py-3 text-center text-sm text-balance print:hidden"
+        >
+          English did not load. Check the connection and try again.
+        </p>
+      )}
+    </LanguageContext.Provider>
+  );
 }
 
 export function useLanguage() {

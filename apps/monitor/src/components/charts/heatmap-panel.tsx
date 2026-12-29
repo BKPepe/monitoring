@@ -206,7 +206,7 @@ export function HeatmapPanel({
                 {String(hover.hour).padStart(2, '0')}:59
               </span>{' '}
               {hoveredValue === null ? (
-                <span className="font-medium">{t('metric.heatmap_unmeasured', 'neměřeno')}</span>
+                <span className="font-medium">{t('common.not_measured', 'neměřeno')}</span>
               ) : (
                 <span className="font-mono font-semibold tabular-nums">
                   {fmt(hoveredValue)} {unit}

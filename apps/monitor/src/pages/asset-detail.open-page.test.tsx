@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -247,6 +247,18 @@ describe('Otevřená stránka zařízení', () => {
     await minutes(1);
     expect(text()).toContain('E-shop je nedostupný.');
     expect(text()).toContain('Spojení odmítnuto');
+  });
+
+  it('nad událostmi z dřívějška řekne, že ty nové nepřišly', async () => {
+    await open();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: /Události/ }));
+    expect(screen.queryByText('Poslední události se nepodařilo načíst.')).toBeNull();
+    down = new Set(['monitor_insights']);
+    await minutes(10);
+    expect(screen.getByText('Poslední události se nepodařilo načíst.')).toBeTruthy();
+    down = new Set();
+    await minutes(1);
+    expect(screen.queryByText('Poslední události se nepodařilo načíst.')).toBeNull();
   });
 
   it('stránka, která se nenačetla, to zkouší dál sama', async () => {

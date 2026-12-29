@@ -51,6 +51,8 @@ export interface MonitorTypeProfile {
   processes: ProcessSource;
   /** The type stores a metric history, so an empty chart frame means "no data yet". */
   timeSeries: boolean;
+  /** The card of its own that its device's page has. Null: only what an agent reports. */
+  card: 'web' | 'teamspeak' | 'minecraft' | 'discord' | 'heartbeat' | null;
 }
 
 /** Everything on: what an unknown type may report is not this table's to decide. */
@@ -62,6 +64,7 @@ const UNKNOWN: MonitorTypeProfile = {
   temperature: true,
   processes: 'own',
   timeSeries: true,
+  card: null,
 };
 
 /** A check made over the network from the hosting: latency and nothing else. */
@@ -73,7 +76,11 @@ const PROBE: MonitorTypeProfile = {
   temperature: false,
   processes: 'none',
   timeSeries: true,
+  card: null,
 };
+
+/** A website: its check has stages, and it may have a certificate. */
+const WEBSITE: MonitorTypeProfile = { ...PROBE, card: 'web' };
 
 /** A whole machine an agent reports about. */
 const MACHINE: MonitorTypeProfile = {
@@ -84,17 +91,18 @@ const MACHINE: MonitorTypeProfile = {
   temperature: true,
   processes: 'own',
   timeSeries: true,
+  card: null,
 };
 
 const PROFILES: Record<string, MonitorTypeProfile> = {
-  web: PROBE,
-  http: PROBE,
-  https: PROBE,
+  web: WEBSITE,
+  http: WEBSITE,
+  https: WEBSITE,
   port: PROBE,
   dns: PROBE,
-  teamspeak: PROBE,
-  minecraft: PROBE,
-  discord: PROBE,
+  teamspeak: { ...PROBE, card: 'teamspeak' },
+  minecraft: { ...PROBE, card: 'minecraft' },
+  discord: { ...PROBE, card: 'discord' },
   vps: { ...MACHINE, latency: false },
   openwrt: MACHINE,
   // One process watched by the agent of its server. Its CPU and memory are the
@@ -108,6 +116,7 @@ const PROFILES: Record<string, MonitorTypeProfile> = {
     temperature: false,
     processes: 'parent',
     timeSeries: false,
+    card: null,
   },
   // A job that reports itself. There is a signal and a deadline, no numbers.
   heartbeat: {
@@ -118,6 +127,7 @@ const PROFILES: Record<string, MonitorTypeProfile> = {
     temperature: false,
     processes: 'none',
     timeSeries: false,
+    card: 'heartbeat',
   },
 };
 
@@ -190,6 +200,51 @@ export function isTeamSpeakMonitor(m: {
 /** What this type can ever report. An unknown type keeps every tile. */
 export function monitorTypeProfile(type: string | null | undefined): MonitorTypeProfile {
   return PROFILES[normalizeMonitorType(type)] ?? UNKNOWN;
+}
+
+/**
+ * A target split at the port it names: "host:port", or "[v6]:port". Null for
+ * one without a port, a bare IPv6 address and a URL.
+ */
+export function splitTarget(target: string): { host: string; port: string } | null {
+  const match = /^(\[[^\]]+\]|[^:/]+):(\d+)$/.exec(target.trim());
+  return match && { host: match[1], port: match[2] };
+}
+
+interface Addressed {
+  type?: string | null;
+  target?: string | null;
+  port?: number | null;
+}
+
+/**
+ * The address of a monitor as people read it, with the port its check goes to.
+ * The same as bk_monitor_address() in apps/status/functions.php: only three
+ * types have the port of the check in its own column, and one in the target
+ * goes before it. TeamSpeak's column holds the ServerQuery port.
+ */
+export function monitorAddress(m: Addressed): string {
+  const target = m.target ?? '';
+  const type = normalizeMonitorType(m.type);
+  if (!m.port || !['port', 'minecraft', 'agent_service'].includes(type)) return target;
+  if (type === 'agent_service') return target === '' ? `port ${m.port}` : `${target}:${m.port}`;
+  const bare = target
+    .trim()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/[/?#].*$/, '');
+  if (splitTarget(bare)) return target;
+  return `${bare.includes(':') && !bare.startsWith('[') ? `[${bare}]` : bare}:${m.port}`;
+}
+
+/** What is checked and where, the type alone for one without an address. */
+export function typeAndAddress(m: Addressed): string {
+  return [m.type, monitorAddress(m)].filter(Boolean).join(' · ');
+}
+
+/** The category somebody chose, '' for none. A row made without one has the default of its column. */
+export function ownCategory(category: string | null | undefined): string {
+  const own = (category ?? '').trim();
+  return own === 'Ostatní' ? '' : own;
 }
 
 /**

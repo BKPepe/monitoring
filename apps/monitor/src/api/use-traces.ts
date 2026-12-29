@@ -5,7 +5,8 @@ import type { SparkSample } from '@/lib/sparkline-segments';
 
 /** Small trends by device, and the window they cover. */
 export interface Traces {
-  points: Record<number, SparkSample[]>;
+  /** No entry until a device answered or failed to, null when it never answered. */
+  points: Record<number, SparkSample[] | null>;
   window: { from: number; to: number } | null;
 }
 
@@ -42,7 +43,7 @@ export function useTraces(ids: number[], metric: string, range: MetricRange, ref
     ).then((answers) => {
       if (!active) return;
       setTraces((old) => ({
-        points: Object.fromEntries(asked.map((id, i) => [id, answers[i] ?? old.points[id] ?? []])),
+        points: Object.fromEntries(asked.map((id, i) => [id, answers[i] ?? old.points[id] ?? null])),
         window: windowFor(range, Date.now()),
       }));
     });

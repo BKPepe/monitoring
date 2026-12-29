@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Check } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { Panel } from '@/components/ui/panel';
 import { ErrorState, LoadingState } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
@@ -62,7 +63,10 @@ export function SetupPage() {
     // Loud and retryable: a login form over a server that does not answer
     // would only fail again with a vaguer message.
     body = (
-      <ErrorState message={t('install.status_failed', { error }, `Server neodpověděl (${error}).`)} onRetry={load} />
+      <ErrorState
+        message={t('install.status_failed', { error }, `Stav serveru se nepodařilo zjistit (${error}).`)}
+        onRetry={load}
+      />
     );
   } else if (afterAccount) {
     body = <CronStep lang={lang} />;
@@ -71,16 +75,31 @@ export function SetupPage() {
   } else if (!status) {
     body = <LoadingState label={t('install.loading', 'Zjišťuji stav instalace…')} />;
   } else if (status.step === 'config_unreachable') {
+    // Whoever signs in meets this page during every short outage of the
+    // database, so it says to wait first and never to delete the file: that
+    // would lose the settings and open the installer to the first visitor.
     body = (
-      <SetupNotice tone="error">
-        <p>{t('install.unreachable_title', 'config.php chybí, nebo databáze neodpovídá.')}</p>
-        <p className="text-foreground text-xs">
-          {t(
-            'install.unreachable_desc',
-            'Instalátor skutečný config.php nikdy nepřepíše a ve složce nasazované přes CI nezapíše žádný. Opravte nebo nahrajte config.php přes FTP; mimo CI ho také můžete smazat a instalaci projít znovu.'
-          )}
-        </p>
-      </SetupNotice>
+      <>
+        <SetupNotice tone="error">
+          <p>{t('install.unreachable_title', 'Databáze neodpovídá, nebo chybí config.php.')}</p>
+          <p className="text-foreground text-xs">
+            {t(
+              'install.unreachable_desc',
+              'Pokud monitoring už běžel, bývá to jen krátký výpadek databáze. Zkuste to za chvíli znovu. Když to trvá, opravte přes FTP údaje k databázi v config.php. Soubor nemažte, je v něm nastavení a bez něj by instalaci mohl dokončit kdokoli.'
+            )}
+          </p>
+        </SetupNotice>
+        <Button
+          variant="outline"
+          className="w-full"
+          onClick={() => {
+            setStatus(null);
+            load();
+          }}
+        >
+          {t('common.retry', 'Zkusit znovu')}
+        </Button>
+      </>
     );
   } else if (status.step === 'config') {
     body = <DatabaseStep status={status} lang={lang} onDone={load} />;

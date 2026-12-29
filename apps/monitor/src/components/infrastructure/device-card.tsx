@@ -183,7 +183,7 @@ export function DeviceCard({
                 size="sm"
                 score={entry.score}
                 grade={entry.grade}
-                caption={t('infra.health_caption', { name: asset.name }, `Zdraví: ${asset.name}`)}
+                caption={t('common.health_of', { name: asset.name }, `Zdraví: ${asset.name}`)}
                 className="shrink-0"
               />
             )

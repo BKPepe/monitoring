@@ -225,6 +225,7 @@ const details = {
   agent_run_ms: 4200,
   runs_skipped_lock: 0,
   runs_skipped_post: 0,
+  runs_lost: { day: { lock: 0, post: 0, killed: null }, rows: [] },
 };
 
 /** `router_recommendations` for this router: the warm disk, a page-only WAN note and one muted item. */
@@ -363,14 +364,14 @@ const wanBottleneck: WanBottleneckResponse = {
       reason: 'cpu_not_measured',
       confidence: null,
       basis: [],
-      numbers: { speed_mbps: 1350.12, plan_mbit: 2000, link_mbit: 2500 },
+      numbers: { s_mbps: 1350.12, plan_mbit: 2000, link_mbit: 2500 },
     },
     ul: {
       class: 'none',
       reason: 'plan_reached',
       confidence: null,
       basis: [],
-      numbers: { speed_mbps: 902.4, plan_mbit: 1000, link_mbit: 2500 },
+      numbers: { s_mbps: 902.4, plan_mbit: 1000, link_mbit: 2500 },
     },
   },
   tests: [

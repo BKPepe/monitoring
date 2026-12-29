@@ -71,7 +71,8 @@ export function runDuration(ms: unknown, t: TranslateFn): string | null {
   const n = num(ms);
   if (n === null || n < 0) return null;
   if (n < 1000) return t('net.agent_run_ms_unit', { ms: Math.round(n) }, `${Math.round(n)} ms`);
-  return t('net.agent_run_s_unit', { s: (n / 1000).toFixed(1) }, `${(n / 1000).toFixed(1)} s`);
+  const s = Math.round(n / 100) / 10;
+  return t('net.agent_run_s_unit', { s }, `${s} s`);
 }
 
 /**
@@ -104,17 +105,19 @@ export function agentRunText(d: Record<string, unknown>, t: TranslateFn): string
 }
 
 /**
- * G42: runs the agent skipped, by reason. Zero is a measurement and is shown
- * as one; only a router that reports none of the counters has no row.
+ * G42: runs the agent has lost in the last day, by reason (bk_runs_lost on the
+ * server). Zero is a measurement and is shown as one, only a router that
+ * reports none of the counters has no row.
  *
  * Agent 0.1.9 adds the third reason: a run that held the lock for 300 s is
  * killed so the next one can go on (`runs_skipped_killed`). Agents up to
  * 0.1.8 cannot kill a run and do not send the key - no part then, not a 0.
  */
 export function agentSkippedText(d: Record<string, unknown>, t: TranslateFn): string | null {
-  const lock = whole(d.runs_skipped_lock);
-  const post = whole(d.runs_skipped_post);
-  const killed = whole(d.runs_skipped_killed);
+  const day = (d.runs_lost as { day?: Record<string, unknown> } | null | undefined)?.day ?? {};
+  const lock = whole(day.lock);
+  const post = whole(day.post);
+  const killed = whole(day.killed);
   if (lock === null && post === null && killed === null) return null;
   const parts: string[] = [];
   if (lock !== null) parts.push(t('net.agent_skipped_lock', { n: lock }, `${lock}× předchozí běh ještě běžel`));

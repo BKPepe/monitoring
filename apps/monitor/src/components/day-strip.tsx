@@ -58,17 +58,17 @@ export function dayCellStatus(status: string | null | undefined): DayStatus {
 function dayLabel(status: DayStatus, t: TranslateFn): string {
   switch (status) {
     case 'up':
-      return t('day.up', 'Bez výpadku');
+      return t('reports.no_outage', 'Bez výpadku');
     case 'warning':
       return t('day.warning', 'Zhoršená odezva');
     case 'down':
-      return t('day.down', 'Výpadek');
+      return t('common.outage', 'Výpadek');
     case 'maintenance':
-      return t('day.maintenance', 'Údržba');
+      return t('common.maintenance', 'Údržba');
     case 'partial':
       return t('day.partial', 'Měřeno jen zčásti');
     case 'nodata':
-      return t('day.nodata', 'Bez měření');
+      return t('reports.not_measured', 'Bez měření');
   }
 }
 

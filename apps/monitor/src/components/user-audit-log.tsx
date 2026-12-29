@@ -27,6 +27,8 @@ interface AuditEntry {
 }
 
 const PAGE_SIZE = 25;
+/** The most the server gives (api.php, user_audit_log). */
+const NEWEST = 500;
 
 /**
  * Audit trail of user actions.
@@ -36,14 +38,15 @@ const PAGE_SIZE = 25;
  * changed what was being stored in its own table the whole time and was
  * visible only in the old admin.
  *
- * The endpoint returns the newest 500 records; sorting, action-kind
- * filtering and 25-per-page pagination run over them on the client - another
- * DB query would just repeat the same answer in a different order.
+ * The endpoint returns the newest 500 records and the page says so when it got
+ * that many. Sorting, action-kind filtering and 25-per-page pagination run over
+ * them on the client - another DB query would just repeat the same answer in a
+ * different order.
  */
 export function UserAuditLog() {
   const { t } = useLanguage();
   const [entries, setEntries] = React.useState<AuditEntry[] | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<{ message: string; final: boolean } | null>(null);
   const [refreshing, setRefreshing] = React.useState(false);
   const [sortAsc, setSortAsc] = React.useState(false);
   const [filter, setFilter] = React.useState<'all' | 'security' | 'changes' | 'destructive'>('all');
@@ -53,19 +56,23 @@ export function UserAuditLog() {
   // The refresh indicator is set by the button, because in an event handler
   // that is fine; inside an effect it would be a cascading re-render.
   const load = React.useCallback(() => {
-    return fetch('/status/api.php?action=user_audit_log&limit=500', { credentials: 'include' })
+    return fetch(`/status/api.php?action=user_audit_log&limit=${NEWEST}`, { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d) => {
-        setEntries(Array.isArray(d?.entries) ? d.entries : []);
+        if (!Array.isArray(d?.entries)) throw new Error('no entries');
+        setEntries(d.entries);
         setError(null);
       })
       .catch((e: Error) => {
-        setEntries([]);
-        setError(
-          e.message === '403'
+        // What was loaded before stays, and with nothing loaded there is no
+        // count: "0 entries" would be an answer nobody gave.
+        const forbidden = e.message === '403';
+        setError({
+          message: forbidden
             ? t('uaudit.forbidden', 'Protokol vidí jen administrátor.')
-            : t('uaudit.load_error', 'Protokol se nepodařilo načíst.')
-        );
+            : t('uaudit.load_error', 'Protokol se nepodařilo načíst.'),
+          final: forbidden,
+        });
       });
   }, [t]);
 
@@ -96,11 +103,13 @@ export function UserAuditLog() {
     profile_updated: t('uaudit.profile_updated', 'Profil upraven'),
     email_changed: t('uaudit.email_changed', 'E-mail změněn'),
     oauth_unlinked: t('uaudit.oauth_unlinked', 'OAuth odpojen'),
+    telegram_linked: t('uaudit.telegram_linked', 'Telegram propojen'),
+    telegram_unlinked: t('uaudit.telegram_unlinked', 'Telegram odpojen'),
     totp_recovery_used: t('uaudit.totp_recovery_used', 'Přihlášení záložním kódem'),
     totp_recovery_regenerated: t('uaudit.totp_recovery_regenerated', 'Nové záložní kódy'),
     setup_completed: t('uaudit.setup_completed', 'Dokončena instalace'),
     annotation_created: t('uaudit.annotation_created', 'Poznámka v grafu'),
-    monitor_archived: t('uaudit.monitor_archived', 'Monitor archivován'),
+    monitor_archived: t('asset.tl_monitor_archived', 'Monitor archivován'),
     monitor_restored: t('uaudit.monitor_restored', 'Monitor obnoven z archivu'),
     agent_key_viewed: t('uaudit.agent_key_viewed', 'Zobrazen klíč agenta'),
     heartbeat_token_regenerated: t('uaudit.heartbeat_token_regenerated', 'Nový token heartbeatu'),
@@ -142,9 +151,9 @@ export function UserAuditLog() {
     totp_enabled: t('uaudit.totp_enabled', '2FA zapnuto'),
     wan_plan_saved: t('uaudit.wan_plan_saved', 'Uložen tarif WAN'),
     hosting_link_saved: t('uaudit.hosting_link_saved', 'Uloženo propojení s panelem hostingu'),
-    hosting_link_tested: t('uaudit.hosting_link_tested', 'Dotaz na panel hostingu'),
+    hosting_link_tested: t('asset.tl_server_online', 'Dotaz na panel hostingu'),
     hosting_link_deleted: t('uaudit.hosting_link_deleted', 'Odebráno propojení s panelem hostingu'),
-    hosting_started: t('uaudit.hosting_started', 'Příkaz k zapnutí serveru'),
+    hosting_started: t('asset.tl_server_start', 'Příkaz k zapnutí serveru'),
     hosting_auto_started: t('uaudit.hosting_auto_started', 'Automatický příkaz k zapnutí serveru'),
     hosting_auto_start_on: t('uaudit.hosting_auto_start_on', 'Povoleno automatické zapínání serveru'),
     hosting_auto_start_off: t('uaudit.hosting_auto_start_off', 'Zakázáno automatické zapínání serveru'),
@@ -216,14 +225,14 @@ export function UserAuditLog() {
           className="bg-secondary/60 border-input hover:border-border-strong focus-visible:border-ring h-8 rounded-md border px-2 text-xs max-sm:h-11 max-sm:text-base"
           aria-label={t('uaudit.filter_aria', 'Filtr záznamů')}
         >
-          <option value="all">{t('uaudit.filter_all', 'Vše')}</option>
+          <option value="all">{t('common.all', 'Vše')}</option>
           <option value="security">{t('uaudit.filter_security', 'Přihlášení a zabezpečení')}</option>
           <option value="changes">{t('uaudit.filter_changes', 'Změny konfigurace')}</option>
           <option value="destructive">{t('uaudit.filter_destructive', 'Mazání a selhání')}</option>
         </select>
         <Button variant="outline" size="sm" onClick={() => setSortAsc((v) => !v)} className="gap-1.5">
           {sortAsc ? <ArrowUpNarrowWide className="size-3.5" /> : <ArrowDownWideNarrow className="size-3.5" />}
-          {sortAsc ? t('uaudit.sort_oldest', 'Nejstarší první') : t('uaudit.sort_newest', 'Nejnovější první')}
+          {sortAsc ? t('timeline.oldest_first', 'Nejstarší první') : t('timeline.newest_first', 'Nejnovější první')}
         </Button>
         {entries !== null && (
           <span className="text-muted-foreground ml-auto text-xs tabular-nums">
@@ -232,11 +241,20 @@ export function UserAuditLog() {
         )}
       </div>
 
-      {error && <ErrorState size="inline" message={error} />}
+      {error && <ErrorState message={error.message} onRetry={error.final ? undefined : () => void load()} />}
+      {entries !== null && entries.length >= NEWEST && (
+        <p className="text-muted-foreground text-xs">
+          {t(
+            'uaudit.newest_only',
+            { n: entries.length },
+            `Jen nejnovějších ${entries.length} záznamů, starší tu nejsou.`
+          )}
+        </p>
+      )}
 
       {entries === null ? (
-        <LoadingState label={t('uaudit.loading', 'Načítám…')} />
-      ) : visible.length === 0 && !error ? (
+        !error && <LoadingState label={t('common.loading', 'Načítám…')} />
+      ) : visible.length === 0 ? (
         <p className="text-muted-foreground text-sm">
           {entries.length === 0
             ? t('uaudit.empty', 'Zatím žádné záznamy. Přibudou při prvním přihlášení nebo změně nastavení.')
@@ -273,7 +291,7 @@ export function UserAuditLog() {
                   <TableHead>{t('uaudit.col_time', 'Čas')}</TableHead>
                   <TableHead>{t('uaudit.col_action', 'Akce')}</TableHead>
                   <TableHead>{t('uaudit.col_actor', 'Kdo')}</TableHead>
-                  <TableHead>{t('uaudit.col_detail', 'Detail')}</TableHead>
+                  <TableHead>{t('outgoing.detail', 'Detail')}</TableHead>
                   <TableHead>{t('uaudit.col_ip', 'IP')}</TableHead>
                   <TableHead>{t('uaudit.col_agent', 'Klient')}</TableHead>
                 </TableRow>
@@ -319,7 +337,7 @@ export function UserAuditLog() {
                 className="gap-1"
               >
                 <ChevronLeft className="size-3.5" />
-                {t('uaudit.prev', 'Předchozí')}
+                {t('common.previous', 'Předchozí')}
               </Button>
               <span className="text-muted-foreground text-xs tabular-nums">
                 {t('uaudit.page', { page: safePage + 1, pages: pageCount }, `Strana ${safePage + 1} / ${pageCount}`)}
@@ -331,7 +349,7 @@ export function UserAuditLog() {
                 onClick={() => setPage(safePage + 1)}
                 className="gap-1"
               >
-                {t('uaudit.next', 'Další')}
+                {t('common.next', 'Další')}
                 <ChevronRight className="size-3.5" />
               </Button>
             </div>

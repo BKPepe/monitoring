@@ -84,8 +84,8 @@ describe('Veřejný řádek: stav mluví sdíleným slovníkem (PUB-11)', () => 
     expect(waiting.word.className).not.toContain('text-warning');
   });
 
-  it('agent mlčí: žlutě, i když poslední hlášení bylo „online“; starší server bez klíče se dopočítá', () => {
-    renderCard({ status: 'up', statusKey: 'up', agentSilent: true });
+  it('agent mlčí: žlutě u toho, co vidí jen on, a starší server bez klíče se dopočítá', () => {
+    renderCard({ status: 'unknown', statusKey: 'unknown_stale' });
     expect(rowState('Agent mlčí').word.getAttribute('data-tone')).toBe('warning');
     expect(screen.queryByText('Online')).toBeNull();
     cleanup();
@@ -135,5 +135,19 @@ describe('PublicMonitorCard: limity hostingu v jazyce stránky (R305)', () => {
     expect(screen.getByText('Bandwidth')).toBeTruthy();
     expect(screen.getByText('Inodes')).toBeTruthy();
     expect(screen.queryByText('Přenos')).toBeNull();
+  });
+
+  it('kolik je zabráno, píše česky s čárkou', () => {
+    renderCard({
+      details: {
+        cpanel_stats: {
+          disk: { percent: 2.9, used: 1.45 * 1024 ** 3, limit: 50 * 1024 ** 3, formatted: '1.45 GB / 50 GB' },
+          inodes: { percent: 30, formatted: '30 000 / 100 000' },
+        },
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Rozbalit detail' }));
+    expect(screen.getByText('1,45 GB / 50 GB').getAttribute('title')).toBe('1,45 GB / 50 GB');
+    expect(screen.getByText('30 000 / 100 000')).toBeTruthy();
   });
 });

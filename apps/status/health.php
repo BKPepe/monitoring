@@ -52,7 +52,7 @@ add_check($checks, $all_ok, 'DB connection', true, 'PDO connected');
 $bk_cfg_out = bk_config_output();
 add_check($checks, $all_ok, 'config.php output', $bk_cfg_out === null, $bk_cfg_out === null
     ? 'prints nothing'
-    : sprintf('prints %d bytes (%s), starting "%s"; held back from responses, remove them from the file',
+    : sprintf('prints %d bytes (%s), starting "%s". They are held back from every response, remove them from the file',
         $bk_cfg_out['bytes'], implode(', ', $bk_cfg_out['where']), $bk_cfg_out['excerpt']));
 
 // 1c. The database clock across DST (see bk_db_clock_sync in db.php). On
@@ -63,8 +63,8 @@ if ($db_driver !== 'pgsql' && $db_driver !== 'postgres') {
         $bk_clock = bk_db_clock($pdo);
         add_check($checks, $all_ok, 'DB clock across DST', $bk_clock['agrees'], $bk_clock['agrees']
             ? 'session ' . $bk_clock['zone'] . ' converts winter and summer times as PHP does'
-            : 'session ' . $bk_clock['zone'] . ' reads times from the other side of a DST switch an hour off;'
-                . ' load the MySQL time-zone tables (mysql_tzinfo_to_sql) or run the server in ' . date_default_timezone_get());
+            : 'session ' . $bk_clock['zone'] . ' reads times from the other side of a DST switch an hour off.'
+                . ' Load the MySQL time-zone tables (mysql_tzinfo_to_sql) or run the server in ' . date_default_timezone_get());
     } catch (PDOException $e) {
         add_check($checks, $all_ok, 'DB clock across DST', false, $e->getMessage());
     }
@@ -107,13 +107,13 @@ try {
     } elseif ($ver === '') {
         $schema_detail = 'NOT SET - import schema.sql';
     } elseif ($schema_failure !== null) {
-        $schema_detail = sprintf('%s, not %s: migration %s %s failed at %s, next try after %s; the error log has the cause',
+        $schema_detail = sprintf('%s, not %s: migration %s %s failed at %s, next try after %s, the error log has the cause',
             $ver, BK_SCHEMA_VERSION, count($schema_failure['steps']) === 1 ? 'step' : 'steps', implode(', ', $schema_failure['steps']),
             date('Y-m-d H:i:s', $schema_failure['at']), date('H:i:s', $schema_failure['retry']));
     } elseif (!is_file(__DIR__ . '/migrations.php')) {
         $schema_detail = $ver . ', not ' . BK_SCHEMA_VERSION . ': migrations.php is missing, upload it';
     } else {
-        $schema_detail = $ver . ', not ' . BK_SCHEMA_VERSION . ': the migrations did not finish; the error log says why';
+        $schema_detail = $ver . ', not ' . BK_SCHEMA_VERSION . ': the migrations did not finish, the error log says why';
     }
     add_check($checks, $all_ok, 'schema_version', $ver === BK_SCHEMA_VERSION, $schema_detail);
 } catch (PDOException $e) {

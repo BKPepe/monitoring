@@ -7,6 +7,7 @@ import { MetricChart } from '@/components/charts/metric-chart';
 import { ErrorState } from '@/components/ui/states';
 import type { ChartData, SpeedtestMeasurement } from '@/api/types';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { formatMetricValue, formatNumber } from '@/lib/metric-format';
 import { serverTimeMs } from '@/lib/probe-locations';
 
 export interface SpeedAverage {
@@ -33,8 +34,6 @@ export type SpeedtestAnswer = SpeedtestData | null | undefined;
 
 /** How many tests the card lists before "Zobrazit vše": the newest three answer "how is it now". */
 const RECENT_ROWS = 3;
-
-const fmt = (v: number | null | undefined, unit: string) => (v === null || v === undefined ? '—' : `${v} ${unit}`);
 
 type TranslateFn = ReturnType<typeof useLanguage>['t'];
 
@@ -80,7 +79,7 @@ function lineLabel(m: SpeedtestMeasurement, t: TranslateFn): { text: string; tit
   if (m.uplink === 'backup') {
     return m.uplinkSource === 'outage'
       ? { text: 'LTE?', title: t('speed.line_guess', 'Proběhl během výpadku WAN – odhad, ne měření.') }
-      : { text: t('speed.line_backup', 'LTE záloha') };
+      : { text: t('net.lte_backup', 'LTE záloha') };
   }
   return { text: '—' };
 }
@@ -136,7 +135,7 @@ export function useSpeedtestHistory(monitorId: number): { data: SpeedtestAnswer;
  * three answer "how is it now", "Zobrazit vše" opens the rest.
  */
 export function SpeedHistory({ data, monitorId }: { data: SpeedtestData; monitorId: number }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const whenLabel = useWhenLabel();
   const [expanded, setExpanded] = useState(false);
 
@@ -183,7 +182,7 @@ export function SpeedHistory({ data, monitorId }: { data: SpeedtestData; monitor
   const periods: { key: string; label: string }[] = [
     { key: 'week', label: t('speed.week', 'Týden') },
     { key: 'month', label: t('speed.month', 'Měsíc') },
-    { key: 'year', label: t('speed.year', 'Rok') },
+    { key: 'year', label: t('reports.period_365', 'Rok') },
   ];
   const averages = [
     ...periods.flatMap((p) => {
@@ -194,7 +193,7 @@ export function SpeedHistory({ data, monitorId }: { data: SpeedtestData; monitor
     ...periods.flatMap((p) => {
       const a = data.backupAverages?.[p.key];
       return a?.samples
-        ? [{ key: `backup-${p.key}`, label: `${t('speed.line_backup', 'LTE záloha')} · ${p.label}`, a }]
+        ? [{ key: `backup-${p.key}`, label: `${t('net.lte_backup', 'LTE záloha')} · ${p.label}`, a }]
         : [];
     }),
   ];
@@ -220,11 +219,11 @@ export function SpeedHistory({ data, monitorId }: { data: SpeedtestData; monitor
           {t(
             'speed.last_backup',
             {
-              down: fmt(latestBackup.downloadMbps, 'Mbit/s'),
-              up: fmt(latestBackup.uploadMbps, 'Mbit/s'),
+              down: formatMetricValue(latestBackup.downloadMbps, 'Mbit/s', lang),
+              up: formatMetricValue(latestBackup.uploadMbps, 'Mbit/s', lang),
               at: whenLabel(latestBackup.measuredAt),
             },
-            `Naposledy přes LTE zálohu: ↓ ${fmt(latestBackup.downloadMbps, 'Mbit/s')} · ↑ ${fmt(latestBackup.uploadMbps, 'Mbit/s')} (${whenLabel(latestBackup.measuredAt)})`
+            `Naposledy přes LTE zálohu: ↓ ${formatMetricValue(latestBackup.downloadMbps, 'Mbit/s', lang)} · ↑ ${formatMetricValue(latestBackup.uploadMbps, 'Mbit/s', lang)} (${whenLabel(latestBackup.measuredAt)})`
           )}
         </p>
       )}
@@ -249,8 +248,8 @@ export function SpeedHistory({ data, monitorId }: { data: SpeedtestData; monitor
               <TableRow key={m.measuredAt}>
                 <TableCell className="whitespace-nowrap tabular-nums">{whenLabel(m.measuredAt)}</TableCell>
                 {/* A damaged or failed measurement has no speed: a dash, never 0 Mbit/s. */}
-                <TableCell className="tabular-nums">{fmt(m.downloadMbps, 'Mbit/s')}</TableCell>
-                <TableCell className="tabular-nums">{fmt(m.uploadMbps, 'Mbit/s')}</TableCell>
+                <TableCell className="tabular-nums">{formatMetricValue(m.downloadMbps, 'Mbit/s', lang)}</TableCell>
+                <TableCell className="tabular-nums">{formatMetricValue(m.uploadMbps, 'Mbit/s', lang)}</TableCell>
                 <TableCell className="whitespace-nowrap" title={lineLabel(m, t).title}>
                   {lineLabel(m, t).text}
                 </TableCell>
@@ -287,12 +286,12 @@ export function SpeedHistory({ data, monitorId }: { data: SpeedtestData; monitor
               return (
                 <TableRow key={key}>
                   <TableCell>{label}</TableCell>
-                  <TableCell className="tabular-nums">{fmt(a.downloadMbps, 'Mbit/s')}</TableCell>
-                  <TableCell className="tabular-nums">{fmt(a.uploadMbps, 'Mbit/s')}</TableCell>
+                  <TableCell className="tabular-nums">{formatMetricValue(a.downloadMbps, 'Mbit/s', lang)}</TableCell>
+                  <TableCell className="tabular-nums">{formatMetricValue(a.uploadMbps, 'Mbit/s', lang)}</TableCell>
                   <TableCell className="text-muted-foreground tabular-nums">
                     {a.downloadMinMbps === null || a.downloadMaxMbps === null
                       ? '—'
-                      : `${a.downloadMinMbps} – ${a.downloadMaxMbps}`}
+                      : `${formatNumber(a.downloadMinMbps, lang)} – ${formatNumber(a.downloadMaxMbps, lang)}`}
                   </TableCell>
                   {/* The sample count matters: an average of one measurement and
                       an average of thirty look identical in the table. */}
@@ -325,7 +324,7 @@ export function SpeedHistory({ data, monitorId }: { data: SpeedtestData; monitor
  * where that history survives.
  */
 export function SpeedtestCard({ monitorId }: { monitorId: number }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const { data, reload } = useSpeedtestHistory(monitorId);
   const whenLabel = useWhenLabel();
 
@@ -370,12 +369,16 @@ export function SpeedtestCard({ monitorId }: { monitorId: number }) {
         <StatBlock
           icon={ArrowDown}
           label={t('speed.download', 'Stahování')}
-          value={fmt(latest?.downloadMbps, 'Mbit/s')}
+          value={formatMetricValue(latest?.downloadMbps, 'Mbit/s', lang)}
         />
-        <StatBlock icon={ArrowUp} label={t('speed.upload', 'Odesílání')} value={fmt(latest?.uploadMbps, 'Mbit/s')} />
+        <StatBlock
+          icon={ArrowUp}
+          label={t('speed.upload', 'Odesílání')}
+          value={formatMetricValue(latest?.uploadMbps, 'Mbit/s', lang)}
+        />
         <StatBlock
           label={t('speed.ping', 'Odezva')}
-          value={fmt(latest?.pingMs, 'ms')}
+          value={formatMetricValue(latest?.pingMs, 'ms', lang)}
           hint={
             latest && latest.jitterMs !== null
               ? t('speed.jitter', { v: latest.jitterMs }, `rozptyl ${latest.jitterMs} ms`)

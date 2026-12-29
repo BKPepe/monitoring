@@ -107,7 +107,7 @@ const t =
 // `crontab`, never by editing /etc/crontabs/root, which Turris OS (cronie)
 // ignores. `|| true` keeps the pipeline going when there is no crontab.
 const shellRemove = [
-  `( crontab -l 2>/dev/null | grep -v /opt/bk-agent/agent.sh || true ) | crontab -`,
+  String.raw`( crontab -l 2>/dev/null | grep -vE '/opt/bk-agent/agent\.(sh|py)' || true ) | crontab -`,
   'rm -rf /opt/bk-agent',
 ].join('\n');
 

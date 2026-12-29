@@ -230,6 +230,27 @@ function bk_install_inspect(PDO $pdo): array {
 }
 
 /**
+ * The table of another application that has a name of ours, null without one.
+ * With config.php written the import would leave it as it is, and the migrations
+ * would add our columns to somebody else's accounts. Ours have had the asked
+ * columns since the first version.
+ */
+function bk_install_foreign_table(PDO $pdo): ?string {
+    $ours = ['users' => 'username, password_hash', 'settings' => 'key_name, key_value', 'monitors' => 'target, last_checked'];
+    foreach ($ours as $table => $columns) {
+        try {
+            $pdo->query("SELECT {$columns} FROM {$table} LIMIT 1");
+        } catch (PDOException $e) {
+            // An unknown column. A table that is missing (42S02) is ours to make.
+            if ((string)$e->getCode() === '42S22') {
+                return $table;
+            }
+        }
+    }
+    return null;
+}
+
+/**
  * The step an install is at. 'installed' is the lock and it is checked first.
  *
  * config              no config.php, or the sample's that cannot connect, outside a
@@ -256,8 +277,26 @@ function bk_install_can_write(string $dir): bool {
     return is_writable($dir) || (is_file($path) && is_writable($path));
 }
 
+/**
+ * The hidden files of the package, all for safety: .htaccess closes the error
+ * log to visitors, .user.ini sets the flags of the sign-in cookie and
+ * uploads/.htaccess keeps an uploaded script from running.
+ */
+const BK_INSTALL_HIDDEN_FILES = ['.htaccess', '.user.ini', 'uploads/.htaccess'];
+
+/**
+ * Which of them this folder lacks. Many FTP programs do not show a name that
+ * begins with a dot, so an upload by hand leaves them out, and nobody notices:
+ * everything works without them.
+ *
+ * @return list<string>
+ */
+function bk_install_missing_files(string $dir): array {
+    return array_values(array_filter(BK_INSTALL_HIDDEN_FILES, static fn(string $file): bool => !is_file($dir . '/' . $file)));
+}
+
 /** What this server has of what the app needs, so the form can say what is missing. */
-function bk_install_requirements(): array {
+function bk_install_requirements(string $dir): array {
     return [
         'php' => PHP_VERSION,
         'phpOk' => version_compare(PHP_VERSION, '8.2.0', '>='),
@@ -267,6 +306,7 @@ function bk_install_requirements(): array {
             'mbstring' => extension_loaded('mbstring'),
             'openssl' => extension_loaded('openssl'),
         ],
+        'missingFiles' => bk_install_missing_files($dir),
     ];
 }
 
@@ -480,6 +520,16 @@ function bk_install_shell_word(string $word): string {
 }
 
 /**
+ * The user the website runs as, null when PHP cannot tell. config.php is
+ * written readable for this one only, so a line in the crontab of another
+ * never got to a check, and its output goes nowhere.
+ */
+function bk_install_run_user(): ?string {
+    $user = function_exists('posix_geteuid') && function_exists('posix_getpwuid') ? posix_getpwuid(posix_geteuid()) : false;
+    return is_array($user) ? $user['name'] : null;
+}
+
+/**
  * The cron job for this directory: a hosting panel takes the schedule and the
  * command separately, crontab -e takes one line. Every minute, as the docs say,
  * and the output goes nowhere so cron does not mail every run.
@@ -571,7 +621,7 @@ function bk_install_dispatch(string $action, ?PDO $pdo, string $dir): never {
                 'config' => ['exists' => $config_exists, 'sample' => $config_sample, 'writable' => bk_install_can_write($dir)],
                 'database' => ['connects' => $db !== null, 'schema' => $db['schema'] ?? null,
                     'users' => $db['users'] ?? null, 'tables' => $db['tables'] ?? null],
-                'requirements' => bk_install_requirements(),
+                'requirements' => bk_install_requirements($dir),
                 'csrfToken' => bk_install_csrf_token(),
             ]);
         }
@@ -592,7 +642,7 @@ function bk_install_dispatch(string $action, ?PDO $pdo, string $dir): never {
                 ? bk_install_cron_url_path((string)($_SERVER['SCRIPT_NAME'] ?? ''), (string)get_setting('cron_key', ''))
                 : null;
             bk_install_respond(200, bk_install_cron($php['path'], $dir)
-                + ['phpBinary' => $php['path'], 'phpBinaryFound' => $php['found'], 'urlPath' => $url_path]);
+                + ['phpBinary' => $php['path'], 'phpBinaryFound' => $php['found'], 'urlPath' => $url_path, 'user' => bk_install_run_user()]);
         }
 
         // The writes. The lock answers first - a finished install says 409 to
@@ -624,6 +674,11 @@ function bk_install_dispatch(string $action, ?PDO $pdo, string $dir): never {
                         'message' => bk_install_message($why['error']), 'driverCode' => $why['driverCode']]);
                 }
                 bk_install_fail(422, $why['error'], ['driverCode' => $why['driverCode']]);
+            }
+            $foreign = bk_install_foreign_table($candidate);
+            if ($foreign !== null) {
+                bk_install_respond($action === 'install_test_db' ? 200 : 409, ['ok' => false, 'error' => 'foreign_table',
+                    'message' => sprintf(t('install_err_foreign_table'), $foreign), 'driverCode' => null]);
             }
             $found = bk_install_inspect($candidate);
             if ($action === 'install_test_db') {

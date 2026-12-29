@@ -3,6 +3,10 @@ import { ArrowDownToLine, ArrowUpFromLine, Pencil, Info } from 'lucide-react';
 import { DiskHealthList } from '@/components/disk-health-list';
 import type { AgentTools, StorageDisk } from '@/api/types';
 import { useLanguage } from '@/context/language-context';
+import { fullTone, isImage } from '@/lib/disk-health';
+import { formatBytes, formatMetricValue } from '@/lib/metric-format';
+import { smartVerdict } from '@/lib/smart-verdict';
+import { cn } from '@/lib/utils';
 import { MetricHelpIcon } from '@/components/metric-help-icon';
 import { RangeMeter } from '@/components/meter';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -31,22 +35,25 @@ interface IoProcess {
   write_bytes: number;
 }
 
-/** Bytes to a readable unit. NULL stays a dash, not a zero. */
-function human(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '—';
-  const units = ['B', 'kB', 'MB', 'GB', 'TB'];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${value.toFixed(value >= 100 || unit === 0 ? 0 : 1)} ${units[unit]}`;
+function rate(kbps: number | null | undefined, lang: string): string {
+  if (kbps === null || kbps === undefined || !Number.isFinite(kbps)) return '—';
+  return `${formatBytes(kbps * 1024, lang)}/s`;
 }
 
-function rate(kbps: number | null | undefined): string {
-  if (kbps === null || kbps === undefined || !Number.isFinite(kbps)) return '—';
-  return `${human(kbps * 1024)}/s`;
+const TONE_TEXT = { up: 'text-up', warning: 'text-warning', down: 'text-down' };
+
+const filled = (list: unknown) => Array.isArray(list) && list.length > 0;
+
+/** Whether an agent sent anything this card can show. The device's page has no storage tab without it. */
+export function hasStorage(d: Record<string, unknown>): boolean {
+  return (
+    'storage_disks' in d ||
+    filled(d.filesystems) ||
+    filled(d.disk_devices) ||
+    filled(d.top_io_processes) ||
+    d.io_accounting === false ||
+    smartVerdict(d) !== null
+  );
 }
 
 /**
@@ -59,15 +66,18 @@ function rate(kbps: number | null | undefined): string {
 export function StorageCard({
   d,
   monitorId,
+  limit,
   recommendations,
 }: {
   d: Record<string, unknown>;
+  /** How full a file system may be before the monitor's message, in %. */
+  limit: number;
   /** A router, so the disk history can be asked for; undefined for everything else. */
   monitorId?: number;
   /** The compact recommendations of the `storage` area, at the top of the card (X21). */
   recommendations?: React.ReactNode;
 }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
 
   // The three shapes of `storage_disks` mean three different things: an array
   // is the list, null is "the router could not read it", absent is an agent
@@ -86,9 +96,9 @@ export function StorageCard({
   const ioAccounting = d.io_accounting;
   const ioUnsupported = ioAccounting === false;
 
-  if (!hasDisks && filesystems.length === 0 && devices.length === 0 && writers.length === 0 && !ioUnsupported) {
-    return null;
-  }
+  if (!hasStorage(d)) return null;
+  // The list of disks says more, each with a verdict of its own.
+  const smart = hasDisks ? null : smartVerdict(d);
 
   // Filesystems that sit on a listed disk are drawn under it, with the disk
   // they wear out; the rest (tmpfs, an overlay, a network mount) stay here.
@@ -98,9 +108,6 @@ export function StorageCard({
   const otherFilesystems = filesystems.filter((fs) => !diskPartitions.has(fs.mount));
   const writeRates: Record<string, number | null> = {};
   for (const dev of devices) writeRates[dev.device] = dev.write_kbps;
-
-  // Neutral until nearly full (C-9); the brand red filled every healthy mount like an alarm.
-  const fullTone = (pct: number) => (pct >= 90 ? 'down' : pct >= 75 ? 'warning' : null);
 
   return (
     // The storage tab's panel is the frame (NetPulse look), titled "Úložiště"
@@ -115,29 +122,56 @@ export function StorageCard({
           tools={(d.agent_tools as AgentTools | null | undefined) ?? null}
           writeRates={writeRates}
           monitorId={monitorId ?? null}
+          limit={limit}
+          mounts={filesystems.some((fs) => fs.fstype)}
         />
       )}
 
-      {otherFilesystems.length > 0 && (
+      {smart && (
+        <div className="space-y-1">
+          <p className="text-muted-foreground text-xs font-medium">{t('storage.smart', 'Zdraví disků (SMART)')}</p>
+          <p className={cn('text-xs font-medium', smart.tone && TONE_TEXT[smart.tone])}>{smart.text}</p>
+          {smart.install && (
+            <p className="text-muted-foreground text-2xs">
+              {t(
+                'storage.smart_install',
+                'Jakmile na stroji bude balíček smartmontools, začne agent zdraví disků hlásit sám.'
+              )}
+            </p>
+          )}
+        </div>
+      )}
+
+      {(otherFilesystems.length > 0 || d.filesystems === null) && (
         <div className="space-y-2.5">
           <p className="text-muted-foreground text-xs font-medium">{t('storage.filesystems', 'Připojené oddíly')}</p>
+          {/* Null: the agent asked and got no answer, as from a disk that hangs. */}
+          {d.filesystems === null && (
+            <p className="text-muted-foreground text-xs">{t('common.not_measured', 'neměřeno')}</p>
+          )}
           {otherFilesystems.map((fs) => (
             <div key={fs.mount} className="space-y-1">
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-xs">
                 <span className="font-mono font-semibold">{fs.mount}</span>
                 <span className="text-muted-foreground">
-                  {human(fs.used_kb * 1024)} / {human(fs.total_kb * 1024)}
-                  <span className="ml-2 tabular-nums">{fs.used_pct} %</span>
+                  {formatBytes(fs.used_kb * 1024, lang)} / {formatBytes(fs.total_kb * 1024, lang)}
+                  <span className="ml-2 tabular-nums">
+                    {isImage(fs.fstype)
+                      ? t('storage.read_only', 'jen pro čtení')
+                      : formatMetricValue(fs.used_pct, '%', lang)}
+                  </span>
                 </span>
               </div>
-              <RangeMeter
-                min={0}
-                max={100}
-                value={fs.used_pct}
-                tone={fullTone(fs.used_pct)}
-                label={fs.mount}
-                valueText={`${fs.used_pct} %`}
-              />
+              {!isImage(fs.fstype) && (
+                <RangeMeter
+                  min={0}
+                  max={100}
+                  value={fs.used_pct}
+                  tone={fullTone(fs.used_pct, limit)}
+                  label={fs.mount}
+                  valueText={formatMetricValue(fs.used_pct, '%', lang)}
+                />
+              )}
               <p className="text-muted-foreground font-mono text-3xs">
                 {fs.device}
                 {fs.fstype ? ` · ${fs.fstype}` : ''}
@@ -173,8 +207,8 @@ export function StorageCard({
                   <TableCell className="font-mono">{dev.device}</TableCell>
                   {/* A dash means "first measurement after boot or after a device
                       restart" - a rate cannot be computed from a single reading. */}
-                  <TableCell className="tabular-nums">{rate(dev.read_kbps)}</TableCell>
-                  <TableCell className="tabular-nums">{rate(dev.write_kbps)}</TableCell>
+                  <TableCell className="tabular-nums">{rate(dev.read_kbps, lang)}</TableCell>
+                  <TableCell className="tabular-nums">{rate(dev.write_kbps, lang)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -216,7 +250,7 @@ export function StorageCard({
                   <span className="font-medium">{p.name}</span>
                   <span className="text-muted-foreground ml-1.5 font-mono text-3xs">#{p.pid}</span>
                 </span>
-                <span className="tabular-nums">{human(p.write_bytes)}</span>
+                <span className="tabular-nums">{formatBytes(p.write_bytes, lang)}</span>
               </li>
             ))}
           </ul>

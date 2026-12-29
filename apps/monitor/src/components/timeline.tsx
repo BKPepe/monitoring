@@ -7,6 +7,7 @@ import type { TimelineEvent } from '@/data/model';
 import { useLanguage } from '@/context/language-context';
 import { collapseRuns, isRoutine, repeatsTitle, runSpan, type TimelineItem } from '@/lib/timeline-collapse';
 import { splitLocationLabel } from '@/lib/public-location';
+import { serverStamp, stampText } from '@/lib/public-time';
 import { cn } from '@/lib/utils';
 
 type TranslateFn = ReturnType<typeof useLanguage>['t'];
@@ -33,7 +34,7 @@ const IMPLIED: Record<TimelineEvent['severity'], TimelineEvent['resolution'][]> 
 // on the Czech page. Existing keys carry the same meaning in both languages.
 function resolutionLabel(resolution: NonNullable<TimelineEvent['resolution']>, t: TranslateFn): string {
   if (resolution === 'Resolved') return t('incidents.resolved_label', 'Vyřešeno');
-  if (resolution === 'Open') return t('public.incident_open', 'Probíhá');
+  if (resolution === 'Open') return t('incidents.tile_ongoing', 'Probíhá');
   return t('timeline.sev_info', 'Informace');
 }
 
@@ -47,14 +48,20 @@ function locationText(label: string): string {
 }
 
 /**
- * A visitor of the public page reads where a check measured from, not the
- * check's method code ("DISCORD", "HTTP"): the technical line is for admins.
+ * The clock of the public page, null for whoever is signed in. A visitor reads
+ * where a check measured from, not the check's method code ("DISCORD", "HTTP"):
+ * the technical line is for admins. The time is the visitor's own, as
+ * everywhere on that page, and a run does not count its checks: of a long
+ * outage only the newest ones and the first are there.
  */
-const VisitorMeta = React.createContext(false);
+const VisitorNow = React.createContext<number | null>(null);
 
 function EventRow({ event, last, inRun = false }: { event: TimelineEvent; last: boolean; inRun?: boolean }) {
-  const { t } = useLanguage();
-  const visitor = React.useContext(VisitorMeta);
+  const { t, lang } = useLanguage();
+  const now = React.useContext(VisitorNow);
+  const visitor = now !== null;
+  const own = visitor ? serverStamp(event.atIso) : null;
+  const at = visitor && own ? stampText(own, now, lang) : event.at;
   // A proven running outage says so even though its dot is red: "down" alone
   // does not tell a running outage from one whose end nobody recorded. Inside
   // a run the summary line carries that chip, once.
@@ -76,10 +83,10 @@ function EventRow({ event, last, inRun = false }: { event: TimelineEvent; last: 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-foreground text-sm font-semibold">{event.title}</p>
-            {event.at && (
+            {at && (
               <span className="text-muted-foreground inline-flex items-center gap-1 text-2xs tabular-nums">
                 <Clock aria-hidden="true" className="size-3 shrink-0" />
-                {event.at}
+                {at}
               </span>
             )}
           </div>
@@ -119,13 +126,14 @@ function EventRow({ event, last, inRun = false }: { event: TimelineEvent; last: 
 /** A run of identical events: one line with the count and the span, the rows behind a disclosure. */
 /** The kind of failure a run is, in words: the dot's colour alone does not tell an outage from a slowdown. */
 function runTypeLabel(severity: TimelineEvent['severity'], t: TranslateFn): string | null {
-  if (severity === 'down') return t('timeline.run_down', 'Výpadek');
-  if (severity === 'warning') return t('timeline.run_warning', 'Zhoršení');
+  if (severity === 'down') return t('common.outage', 'Výpadek');
+  if (severity === 'warning') return t('public.event_warn', 'Zhoršení');
   return null;
 }
 
 function RunRow({ events, last }: { events: TimelineEvent[]; last: boolean }) {
   const { t, lang } = useLanguage();
+  const visitorNow = React.useContext(VisitorNow);
   const head = events[0];
   const typeLabel = runTypeLabel(head.severity, t);
   return (
@@ -139,10 +147,8 @@ function RunRow({ events, last }: { events: TimelineEvent[]; last: boolean }) {
           <span className="font-semibold">{head.title}</span>
           {typeLabel && <span className="text-foreground">{` · ${typeLabel}`}</span>}
           <span className="text-muted-foreground tabular-nums">
-            {' · '}
-            {t('timeline.run_count', { n: events.length }, `${events.length}× za sebou`)}
-            {' · '}
-            {runSpan(events, lang)}
+            {visitorNow === null && ` · ${t('timeline.run_count', { n: events.length }, `${events.length}× za sebou`)}`}
+            {` · ${runSpan(events, lang, visitorNow)}`}
           </span>
           {events.some((e) => e.ongoing) && (
             <Pill tone={resolutionVariant.Open} className="ml-2 align-middle">
@@ -186,16 +192,16 @@ type Filter = 'changes' | 'all' | 'down' | 'warning' | 'up' | 'info';
 export function CollapsedTimeline({
   events,
   filters = false,
-  visitor = false,
+  visitorNow = null,
 }: {
   events: TimelineEvent[];
   filters?: boolean;
-  visitor?: boolean;
+  visitorNow?: number | null;
 }) {
   return (
-    <VisitorMeta.Provider value={visitor}>
+    <VisitorNow.Provider value={visitorNow}>
       <TimelineBody events={events} filters={filters} />
-    </VisitorMeta.Provider>
+    </VisitorNow.Provider>
   );
 }
 
@@ -245,7 +251,7 @@ function TimelineBody({ events, filters }: { events: TimelineEvent[]; filters: b
   const labels: Record<Filter, string> = {
     changes: t('timeline.changes', 'Změny'),
     all: t('common.all', 'Vše'),
-    down: t('timeline.sev_down', 'Výpadky'),
+    down: t('dashboard.outages', 'Výpadky'),
     warning: t('timeline.sev_warning', 'Varování'),
     up: t('timeline.sev_up', 'Obnovení'),
     info: t('timeline.sev_info', 'Informace'),

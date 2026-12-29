@@ -7,6 +7,7 @@ import { useChartTheme, usePrefersReducedMotion } from './use-chart-theme';
 import type { MetricPoint, MetricTone } from '@/api/types';
 import { useLanguage } from '@/context/language-context';
 import { extentOf } from '@/lib/extent';
+import { formatMetricValue, formatNumber } from '@/lib/metric-format';
 import { percentile } from '@/lib/percentiles';
 
 /**
@@ -60,10 +61,10 @@ export function HistogramPanel({ points, unit, tone }: { points: MetricPoint[]; 
         trigger: 'item',
         formatter: (params: { dataIndex: number }) => {
           const count = histogram.counts[params.dataIndex];
-          const pct = total > 0 ? Math.round((count / total) * 1000) / 10 : 0;
+          const share = formatMetricValue(total > 0 ? (count / total) * 100 : 0, '%', lang);
           return (
             tooltipHeader(theme, `${histogram.labels[params.dataIndex]} ${unit}`) +
-            tooltipRow(theme, color, t('metric.hist_measurements', 'měření'), `${count} (${pct} %)`)
+            tooltipRow(theme, color, t('metric.hist_measurements', 'měření'), `${formatNumber(count, lang)} (${share})`)
           );
         },
       },
@@ -114,19 +115,23 @@ export function HistogramPanel({ points, unit, tone }: { points: MetricPoint[]; 
                 },
                 // Percentiles that fall into the same bin share one rule and one
                 // label ("p95 · p99"); two labels on one rule printed over each other.
-                data: [...new Set(marks.map((m) => m.bin))].map((bin) => ({
-                  xAxis: bin,
-                  name: marks
-                    .filter((m) => m.bin === bin)
-                    .map((m) => `p${m.p}`)
-                    .join(' · '),
-                })),
+                data: [...new Set(marks.map((m) => m.bin))].map((bin) => {
+                  const here = marks.filter((m) => m.bin === bin).map((m) => `p${m.p}`);
+                  // p95 leaves the space above its rule to p99 in the next bin,
+                  // and both on the last one would run out of the chart.
+                  const left = here.length === 1 ? here[0] === 'p95' : bin > histogram.labels.length / 2;
+                  return {
+                    xAxis: bin,
+                    name: here.join(' · '),
+                    label: { align: left ? ('right' as const) : undefined },
+                  };
+                }),
               }
             : undefined,
         },
       ],
     };
-  }, [histogram, marks, theme, reducedMotion, unit, t, tone, locale]);
+  }, [histogram, marks, theme, reducedMotion, unit, t, tone, locale, lang]);
 
   if (!histogram || !option) {
     return (
@@ -142,7 +147,7 @@ export function HistogramPanel({ points, unit, tone }: { points: MetricPoint[]; 
       option={option}
       height={180}
       ariaLabel={t('metric.hist_aria', 'Histogram naměřených hodnot')}
-      summary={describeHistogram(histogram, unit, marks, t)}
+      summary={describeHistogram(histogram, unit, marks, lang, t)}
       table={{
         columns: [unit, t('metric.hist_measurements', 'měření')],
         rows: histogram.labels.map((label, i) => [label, String(histogram.counts[i])]),
@@ -158,50 +163,58 @@ interface Histogram {
   binOf: (value: number) => number;
 }
 
+/** What measurements come in, from whole numbers down to thousandths. */
+const GRIDS = [1, 0.5, 0.1, 0.05, 0.01, 0.001];
+
+/** How far off a whole number a division may end: 10.1 / 0.1 is 100.99999999999999. */
+const NEARLY = 1e-6;
+
+const isWhole = (x: number) => Math.abs(x - Math.round(x)) < NEARLY;
+
 /**
  * Bins with a "nice" width (1/2/5 × 10^k), edges aligned to it. Rounded bin
  * counts read better than mathematically optimal ones - "40–45" beats
  * "41.3–46.7" on an axis.
+ *
+ * Never narrower than the step of the measurement itself. A sensor of whole
+ * degrees cannot fill a bin half a degree wide, so every other one stood empty
+ * and a calm temperature looked like one that jumps between two modes.
  */
 export function buildHistogram(values: number[], locale: string): Histogram {
-  // The bin edges in the page's number format: "0.5–1" on a Czech page.
-  const formatEdge = (v: number) => formatHistogramEdge(v, locale);
+  // The bin edges in the page's number format: "0,5–1" on a Czech page.
+  const format = (v: number, digits: number) =>
+    new Intl.NumberFormat(locale, { maximumFractionDigits: digits, useGrouping: false }).format(v);
   const { min, max } = extentOf(values) ?? { min: 0, max: 0 };
 
   if (min === max) {
     // Every measurement identical - one bar says so honestly.
-    return { labels: [formatEdge(min)], counts: [values.length], binOf: () => 0 };
+    return { labels: [format(min, 2)], counts: [values.length], binOf: () => 0 };
   }
 
   const targetBins = Math.max(6, Math.min(24, Math.ceil(Math.sqrt(values.length))));
-  const rawStep = (max - min) / targetBins;
-  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
-  const step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= rawStep) ?? 10 * mag;
+  const grid = GRIDS.find((g) => values.every((v) => isWhole(v / g))) ?? 0;
+  const width = Math.max((max - min) / targetBins, grid) * (1 - NEARLY);
+  const mag = 10 ** Math.floor(Math.log10(width));
+  const step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= width) ?? 10 * mag;
 
-  const start = Math.floor(min / step) * step;
-  const binCount = Math.max(1, Math.ceil((max - start) / step));
+  const at = (value: number) => Math.floor(value / step + NEARLY);
+  const first = at(min);
+  const last = at(max) - first;
+  const counts = new Array<number>(last + 1).fill(0);
+  for (const v of values) counts[at(v) - first] += 1;
 
-  const counts = new Array<number>(binCount).fill(0);
-  for (const v of values) {
-    const idx = Math.min(binCount - 1, Math.floor((v - start) / step));
-    counts[idx] += 1;
-  }
-
-  const labels = Array.from({ length: binCount }, (_, i) => {
-    const a = start + i * step;
-    return `${formatEdge(a)}–${formatEdge(a + step)}`;
+  const digits = Math.max(0, Math.ceil(-Math.log10(step)));
+  // A bin that can hold one value only is named by it: each of them when the
+  // step is that of the data, and the last one when the highest value stands
+  // on its edge, which would otherwise read "100–105 %".
+  const single = values.every((v) => isWhole(v / step));
+  const labels = counts.map((_, i) => {
+    const from = format((first + i) * step, digits);
+    const alone = single || (i === last && isWhole(max / step));
+    return alone ? from : `${from}–${format((first + i + 1) * step, digits)}`;
   });
 
-  return {
-    labels,
-    counts,
-    binOf: (value: number) => Math.min(binCount - 1, Math.max(0, Math.floor((value - start) / step))),
-  };
-}
-
-function formatHistogramEdge(v: number, locale: string): string {
-  const rounded = Math.round(v * 100) / 100;
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: 2, useGrouping: false }).format(rounded);
+  return { labels, counts, binOf: (value: number) => Math.min(last, Math.max(0, at(value) - first)) };
 }
 
 /** Text alternative - the canvas is invisible to a screen reader. */
@@ -209,6 +222,7 @@ function describeHistogram(
   h: Histogram,
   unit: string,
   marks: { p: number; value: number }[],
+  lang: string,
   t: (key: string, params?: Record<string, string | number> | string, fallback?: string) => string
 ): string {
   const top = h.counts.indexOf(Math.max(...h.counts));
@@ -217,6 +231,6 @@ function describeHistogram(
     { band: h.labels[top], unit, count: h.counts[top] },
     `Histogram: nejčastější pásmo ${h.labels[top]} ${unit} (${h.counts[top]}×).`
   );
-  const tail = marks.map((m) => `p${m.p} ${m.value} ${unit}`).join(', ');
+  const tail = marks.map((m) => `p${m.p} ${formatMetricValue(m.value, unit, lang, false)}`).join(', ');
   return tail ? `${main} ${tail}.` : main;
 }

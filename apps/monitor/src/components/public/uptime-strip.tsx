@@ -178,9 +178,9 @@ export function UptimeStripLegend({ series }: { series: Record<string, UptimeDay
   for (const days of Object.values(series ?? {})) for (const d of days) seen.add(dayCellStatus(d.status));
   const extra: [DayStatus, string][] = [
     ['warning', t('day.warning', 'Zhoršená odezva')],
-    ['maintenance', t('day.maintenance', 'Údržba')],
+    ['maintenance', t('common.maintenance', 'Údržba')],
     ['partial', t('day.partial', 'Měřeno jen zčásti')],
-    ['nodata', t('day.nodata', 'Bez měření')],
+    ['nodata', t('reports.not_measured', 'Bez měření')],
   ];
   return (
     <p className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">

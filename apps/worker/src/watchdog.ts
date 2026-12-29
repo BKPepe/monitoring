@@ -30,13 +30,26 @@ export interface WatchdogEnv {
    * never logged and /api/watchdog says only whether it is set.
    */
   WATCHDOG_HEALTHCHECK_URL?: string;
+  /** `en` = the watchdog writes English. Left out it writes Czech. */
+  WATCHDOG_LANG?: string;
+  /** The KV namespace that holds what was last told, optional. See lastTold. */
+  WATCHDOG_STATE?: WatchdogKv;
+}
+
+/** A text for a person, in the language the watchdog is set to. */
+const say = (env: WatchdogEnv, cs: string, en: string): string =>
+  env.WATCHDOG_LANG?.trim().toLowerCase() === 'en' ? en : cs;
+
+/** The part of Workers KV the watchdog uses. */
+export interface WatchdogKv {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options: { expirationTtl: number }): Promise<void>;
 }
 
 /** The part of the Cache API the watchdog uses; caches.default in the Worker. */
 export interface WatchdogCache {
   match(key: string): Promise<Response | undefined>;
   put(key: string, response: Response): Promise<void>;
-  delete(key: string): Promise<boolean>;
 }
 
 export interface WatchdogDeps {
@@ -49,9 +62,6 @@ export interface WatchdogDeps {
 }
 
 export const WATCHDOG_DEFAULT_TARGET = 'https://bloodkings.eu/status/api.php?action=collection_health';
-
-/** How long "already reported" is kept, so the alert does not go out every 5 minutes. */
-const WATCHDOG_ALERT_TTL_SECONDS = 3600;
 
 export interface WatchdogResult {
   healthy: boolean;
@@ -67,7 +77,8 @@ export interface WatchdogResult {
 }
 
 export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResult> {
-  const target = deps.env.WATCHDOG_TARGET_URL ?? WATCHDOG_DEFAULT_TARGET;
+  const { env } = deps;
+  const target = env.WATCHDOG_TARGET_URL ?? WATCHDOG_DEFAULT_TARGET;
   const startedAt = Date.now();
   const checkedAt = new Date().toISOString();
 
@@ -83,7 +94,9 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
     return {
       healthy: false,
       answered: false,
-      reason: `Status server neodpovídá: ${err?.message ?? 'neznámá chyba'}`,
+      reason:
+        say(env, 'Status server neodpovídá', 'The status server does not answer') +
+        `: ${err?.message ?? say(env, 'neznámá chyba', 'unknown error')}`,
       latencyMs: null,
       lastRunAt: null,
       ageSecs: null,
@@ -97,7 +110,7 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
     return {
       healthy: false,
       answered: false,
-      reason: `Status server vrátil HTTP ${response.status}`,
+      reason: say(env, 'Status server vrátil HTTP', 'The status server answered HTTP') + ` ${response.status}`,
       latencyMs,
       lastRunAt: null,
       ageSecs: null,
@@ -112,7 +125,7 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
     return {
       healthy: false,
       answered: false,
-      reason: 'Odpověď status serveru nejde přečíst jako JSON',
+      reason: say(env, 'Odpověď status serveru nejde přečíst jako JSON', 'The answer of the status server is no JSON'),
       latencyMs,
       lastRunAt: null,
       ageSecs: null,
@@ -131,7 +144,11 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
     return {
       healthy: false,
       answered: false,
-      reason: 'Odpověď status serveru neobsahuje stav sběru (chybí pole stale)',
+      reason: say(
+        env,
+        'Odpověď status serveru neobsahuje stav sběru (chybí pole stale)',
+        'The answer of the status server does not say how the collection is (no field stale)'
+      ),
       latencyMs,
       lastRunAt,
       ageSecs,
@@ -142,14 +159,20 @@ export async function runWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResu
   if (payload?.stale === true) {
     // "Never ran" and "stopped running" are told apart: the first is a cron
     // set up wrong, the second a server that went down. The advice differs.
+    const limit = Math.round((payload?.maxAgeSecs ?? 0) / 60);
+    const ago = Math.round((ageSecs ?? 0) / 60);
     const detail =
       ageSecs === null
-        ? 'cron zatím neproběhl ani jednou'
-        : `poslední běh před ${Math.round(ageSecs / 60)} min (limit ${Math.round((payload?.maxAgeSecs ?? 0) / 60)} min)`;
+        ? say(env, 'cron zatím neproběhl ani jednou', 'cron has not run yet')
+        : say(
+            env,
+            `poslední běh před ${ago} min (limit ${limit} min)`,
+            `the last run was ${ago} min ago (limit ${limit} min)`
+          );
     return {
       healthy: false,
       answered: true,
-      reason: `Sběr dat stojí - ${detail}`,
+      reason: say(env, 'Sběr dat stojí', 'The collection has stopped') + ` - ${detail}`,
       latencyMs,
       lastRunAt,
       ageSecs,
@@ -183,14 +206,23 @@ async function confirmedWatchdogCheck(deps: WatchdogDeps): Promise<WatchdogResul
 /** What one tick sends. */
 export type WatchdogAlert = 'outage' | 'recovery';
 
+const HOUR_MS = 3_600_000;
+
 /**
  * The alert decision: an outage once, and the recovery once after an outage
- * that was announced. null = nothing to send.
+ * that was announced. null = nothing to send. `told` is the check that was
+ * last told, null when the memory holds none.
  */
-export function watchdogAlertToSend(healthy: boolean, alreadyAlerted: boolean): WatchdogAlert | null {
-  if (!healthy && !alreadyAlerted) return 'outage';
-  if (healthy && alreadyAlerted) return 'recovery';
-  return null;
+export function watchdogAlertToSend(now: WatchdogResult, told: WatchdogResult | null): WatchdogAlert | null {
+  const announced = told?.healthy === false;
+  if (now.healthy) return announced ? 'recovery' : null;
+  if (!announced) return 'outage';
+  // An outage that goes on is told again after a day. When the collection ran
+  // since, it is another one and the end of the first was missed: an hour is
+  // enough then.
+  const ranSince = now.lastRunAt !== null && Date.parse(now.lastRunAt) > Date.parse(told.checkedAt);
+  const age = Date.parse(now.checkedAt) - Date.parse(told.checkedAt);
+  return age < (ranSince ? HOUR_MS : 24 * HOUR_MS) ? null : 'outage';
 }
 
 /**
@@ -198,58 +230,78 @@ export function watchdogAlertToSend(healthy: boolean, alreadyAlerted: boolean): 
  * advice: nobody knows whether the collection runs, and a person sent to the
  * cron job would look in the wrong place.
  */
-export function watchdogAlertText(alert: WatchdogAlert, result: WatchdogResult): string {
+export function watchdogAlertText(env: WatchdogEnv, alert: WatchdogAlert, result: WatchdogResult): string {
   if (alert === 'recovery') {
-    return '🟢 **Monitoring zase běží** - server odpovídá a cron se ozval v očekávaném intervalu.';
+    return say(
+      env,
+      '🟢 **Monitoring zase běží** - server odpovídá a cron se ozval v očekávaném intervalu.',
+      '🟢 **Monitoring is running again** - the server answers and cron reported within the expected interval.'
+    );
   }
+  const asked = WATCHDOG_RETRY_PAUSES_MS.length + 1;
   return result.answered
-    ? `🔴 **Monitoring nesbírá data**\n${result.reason}\n\nAplikace přitom dál zobrazuje poslední známé stavy, takže na první pohled vypadá v pořádku. Zkontrolujte na hostingu úlohu cronu.`
-    : `🔴 **Server monitoringu neodpovídá, jak má**\n${result.reason}\n\nHlídač se zeptal ${WATCHDOG_RETRY_PAUSES_MS.length + 1}× a ani jednou se nedozvěděl, jestli se data sbírají. Zkontrolujte, jestli běží hosting a jde otevřít web.`;
-}
-
-/**
- * What the memory holds after a send: true = an outage was announced,
- * false = it is over, null = leave it as it is. Only a message that reached
- * Discord changes it. The memory used to say "announced" after a failed
- * send too, so the outage was not told for an hour (R184); now the next
- * tick, 5 minutes later, tries again, the recovery as well.
- */
-export function watchdogMemoryAfter(alert: WatchdogAlert, delivered: boolean): boolean | null {
-  if (!delivered) return null;
-  return alert === 'outage';
-}
-
-/**
- * Memory between runs, through the Cache API.
- *
- * The Worker keeps no state, and KV would mean one more binding someone has
- * to create for a single flag. The cache is per data centre, so when a run
- * moves elsewhere the alert can repeat. For a watchdog that is the right side
- * to err on: worse than one alert too many is an alert that never arrives.
- */
-const WATCHDOG_STATE_KEY = 'https://cache.local/watchdog-alerted';
-
-async function wasAlreadyAlerted(cache: WatchdogCache | null): Promise<boolean> {
-  try {
-    return cache !== null && (await cache.match(WATCHDOG_STATE_KEY)) !== undefined;
-  } catch {
-    return false;
-  }
-}
-
-async function rememberAlerted(cache: WatchdogCache | null, alerted: boolean): Promise<void> {
-  if (cache === null) return;
-  try {
-    if (alerted) {
-      await cache.put(
-        WATCHDOG_STATE_KEY,
-        new Response('1', { headers: { 'Cache-Control': `max-age=${WATCHDOG_ALERT_TTL_SECONDS}` } })
+    ? say(
+        env,
+        `🔴 **Monitoring nesbírá data**\n${result.reason}\n\nAplikace přitom dál zobrazuje poslední známé stavy, takže na první pohled vypadá v pořádku. Zkontrolujte na hostingu úlohu cronu.`,
+        `🔴 **Monitoring is not collecting data**\n${result.reason}\n\nThe app still shows the last known states, so at first sight it looks fine. Check the cron job on the hosting.`
+      )
+    : say(
+        env,
+        `🔴 **Server monitoringu neodpovídá, jak má**\n${result.reason}\n\nHlídač se zeptal ${asked}× a ani jednou se nedozvěděl, jestli se data sbírají. Zkontrolujte, jestli běží hosting a jde otevřít web.`,
+        `🔴 **The monitoring server does not answer as it should**\n${result.reason}\n\nThe watchdog asked ${asked} times and never learned whether data is being collected. Check that the hosting is up and the website opens.`
       );
-    } else {
-      await cache.delete(WATCHDOG_STATE_KEY);
+}
+
+/**
+ * Memory between runs: the check whose outage or end was last told.
+ *
+ * Cloudflare picks the data centre of every run, and the Cache API belongs to
+ * one of them. With it alone an outage is told again every hour and wherever
+ * a run moves to, and its end only where the entry still is. A KV namespace
+ * bound as WATCHDOG_STATE is read the same everywhere.
+ *
+ * Both are written and the newer entry counts, so when one fails the other
+ * stands in. An entry in the cache ends after an hour, because one left
+ * behind in a data centre can keep a new outage quiet for as long. Worse than
+ * one alert too many is an alert that never arrives.
+ */
+const WATCHDOG_KV_KEY = 'last-told';
+/** Longer than a day, so an outage that is told again every day keeps its entry. */
+const WATCHDOG_KV_TTL_SECONDS = 2 * 86_400;
+const WATCHDOG_CACHE_KEY = 'https://cache.local/watchdog-last-told';
+const WATCHDOG_CACHE_TTL_SECONDS = 3600;
+
+async function lastTold({ env, cache }: WatchdogDeps): Promise<WatchdogResult | null> {
+  // A store that fails or holds something else is a memory without an entry.
+  const read = async (entry: () => Promise<string | null | undefined> | undefined): Promise<WatchdogResult | null> => {
+    try {
+      return JSON.parse((await entry()) ?? 'null');
+    } catch {
+      return null;
     }
-  } catch {
-    // Without the memory the watchdog still works; it may only repeat itself.
+  };
+  const [kv, local] = await Promise.all([
+    read(() => env.WATCHDOG_STATE?.get(WATCHDOG_KV_KEY)),
+    read(() => cache?.match(WATCHDOG_CACHE_KEY).then((entry) => entry?.text())),
+  ]);
+  return kv && local && kv.checkedAt >= local.checkedAt ? kv : (local ?? kv);
+}
+
+/**
+ * Called once Discord took the message. After a failed send the memory stays
+ * as it was, and the next tick tries again (R184).
+ */
+async function rememberTold({ env, cache }: WatchdogDeps, told: WatchdogResult): Promise<void> {
+  const entry = JSON.stringify(told);
+  const [kv] = await Promise.allSettled([
+    env.WATCHDOG_STATE?.put(WATCHDOG_KV_KEY, entry, { expirationTtl: WATCHDOG_KV_TTL_SECONDS }),
+    cache?.put(
+      WATCHDOG_CACHE_KEY,
+      new Response(entry, { headers: { 'Cache-Control': `max-age=${WATCHDOG_CACHE_TTL_SECONDS}` } })
+    ),
+  ]);
+  if (kv.status === 'rejected') {
+    console.error(`[watchdog] KV did not keep what was told: ${failureName(kv.reason)}`);
   }
 }
 
@@ -259,14 +311,27 @@ export interface AlertSendResult {
   detail: string | null;
 }
 
+/**
+ * What a failed request to a secret address may say of itself. The name only:
+ * the message of a mistyped address holds all of it, and /api/watchdog answers
+ * anyone.
+ */
+const failureName = (err: any): string => err?.name ?? 'Error';
+
 export async function sendWatchdogAlert(deps: WatchdogDeps, text: string): Promise<AlertSendResult> {
-  const webhook = deps.env.WATCHDOG_DISCORD_WEBHOOK;
+  const { env } = deps;
+  const webhook = env.WATCHDOG_DISCORD_WEBHOOK;
   if (!webhook) {
     // Without a channel the watchdog stays silent, so it says so in the log
     // and on /api/watchdog. A silent watchdog is worse than none: it looks
     // as if it were watching.
-    console.error('[watchdog] Není nastaven WATCHDOG_DISCORD_WEBHOOK, alert nemá kam odejít:', text);
-    return { ok: false, detail: 'WATCHDOG_DISCORD_WEBHOOK není nastaven' };
+    const detail = say(
+      env,
+      'WATCHDOG_DISCORD_WEBHOOK není nastaven, alert nemá kam odejít',
+      'WATCHDOG_DISCORD_WEBHOOK is not set, the alert has nowhere to go'
+    );
+    console.error(`[watchdog] ${detail}:`, text);
+    return { ok: false, detail };
   }
 
   try {
@@ -277,14 +342,15 @@ export async function sendWatchdogAlert(deps: WatchdogDeps, text: string): Promi
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
-      console.error(`[watchdog] Discord odmítl webhook: HTTP ${res.status}`);
-      return { ok: false, detail: `Discord odmítl webhook: HTTP ${res.status}` };
+      const detail = say(env, 'Discord odmítl webhook', 'Discord refused the webhook') + `: HTTP ${res.status}`;
+      console.error(`[watchdog] ${detail}`);
+      return { ok: false, detail };
     }
     return { ok: true, detail: null };
   } catch (err: any) {
-    const message = err?.message ?? String(err);
-    console.error('[watchdog] Odeslání alertu selhalo:', message);
-    return { ok: false, detail: `Odeslání selhalo: ${message}` };
+    const detail = say(env, 'Odeslání selhalo', 'Sending failed') + `: ${failureName(err)}`;
+    console.error(`[watchdog] ${detail}`);
+    return { ok: false, detail };
   }
 }
 
@@ -304,7 +370,8 @@ const WATCHDOG_PROBE_KEY = 'https://cache.local/watchdog-webhook-probe';
 const WATCHDOG_PROBE_TTL_SECONDS = 3600;
 
 export async function probeWebhook(deps: WatchdogDeps): Promise<{ valid: boolean | null; detail: string | null }> {
-  const webhook = deps.env.WATCHDOG_DISCORD_WEBHOOK;
+  const { env } = deps;
+  const webhook = env.WATCHDOG_DISCORD_WEBHOOK;
   if (!webhook) return { valid: null, detail: null };
 
   // The answer is kept for an hour: without that, hammering /api/watchdog
@@ -326,13 +393,27 @@ export async function probeWebhook(deps: WatchdogDeps): Promise<{ valid: boolean
       // "no alert arrives here", not a passing outage.
       result = {
         valid: false,
-        detail: `Discord webhook neplatí (HTTP ${res.status}) - byl nejspíš smazán nebo přegenerován`,
+        detail: say(
+          env,
+          `Discord webhook neplatí (HTTP ${res.status}) - byl nejspíš smazán nebo přegenerován`,
+          `The Discord webhook is not valid (HTTP ${res.status}) - it was probably deleted or made anew`
+        ),
       };
     } else {
-      result = { valid: null, detail: `Ověření nevyšlo (HTTP ${res.status}), platnost webhooku neznámá` };
+      result = {
+        valid: null,
+        detail: say(
+          env,
+          `Ověření nevyšlo (HTTP ${res.status}), platnost webhooku neznámá`,
+          `The check of the webhook failed (HTTP ${res.status}), nobody knows whether it is valid`
+        ),
+      };
     }
   } catch (err: any) {
-    result = { valid: null, detail: `Ověření nevyšlo: ${err?.message ?? err}` };
+    result = {
+      valid: null,
+      detail: say(env, 'Ověření nevyšlo', 'The check of the webhook failed') + `: ${failureName(err)}`,
+    };
   }
 
   try {
@@ -374,25 +455,48 @@ export interface HealthcheckSignal {
   reason: string | null;
 }
 
-export function healthcheckSignal(state: {
-  webhookConfigured: boolean;
-  /** probeWebhook: false = Discord no longer knows it, null = could not tell. */
-  webhookValid: boolean | null;
-  /** An outage or recovery was due this tick. */
-  alertDue: boolean;
-  alertDelivered: boolean;
-}): HealthcheckSignal {
-  if (!state.webhookConfigured) {
-    return { ok: false, reason: 'Hlídač nemá nastavený WATCHDOG_DISCORD_WEBHOOK: alert by neměl kam odejít.' };
+export function healthcheckSignal(
+  env: WatchdogEnv,
+  state: {
+    /** probeWebhook: false = Discord no longer knows it, null = could not tell. */
+    webhookValid: boolean | null;
+    /** An outage or recovery was due this tick. */
+    alertDue: boolean;
+    alertDelivered: boolean;
+  }
+): HealthcheckSignal {
+  if (!env.WATCHDOG_DISCORD_WEBHOOK) {
+    return {
+      ok: false,
+      reason: say(
+        env,
+        'Hlídač nemá nastavený WATCHDOG_DISCORD_WEBHOOK: alert by neměl kam odejít.',
+        'The watchdog has no WATCHDOG_DISCORD_WEBHOOK: an alert would have nowhere to go.'
+      ),
+    };
   }
   // A message that just got through outweighs an hour-old answer of the probe.
   if (state.alertDue) {
     return state.alertDelivered
       ? { ok: true, reason: null }
-      : { ok: false, reason: 'Hlídač měl poslat alert do Discordu, ale Discord ho nepřevzal.' };
+      : {
+          ok: false,
+          reason: say(
+            env,
+            'Hlídač měl poslat alert do Discordu, ale Discord ho nepřevzal.',
+            'The watchdog had an alert for Discord, but Discord did not take it.'
+          ),
+        };
   }
   if (state.webhookValid === false) {
-    return { ok: false, reason: 'Discord webhook hlídače neplatí (smazaný nebo přegenerovaný): alert by nedorazil.' };
+    return {
+      ok: false,
+      reason: say(
+        env,
+        'Discord webhook hlídače neplatí (smazaný nebo přegenerovaný): alert by nedorazil.',
+        'The Discord webhook of the watchdog is not valid (deleted or made anew): an alert would not arrive.'
+      ),
+    };
   }
   return { ok: true, reason: null };
 }
@@ -424,8 +528,7 @@ export async function pingHealthcheck(deps: WatchdogDeps, signal: HealthcheckSig
     }
     return true;
   } catch (err: any) {
-    // The name only: the message may hold the URL, which is the check's secret.
-    console.error(`[watchdog] Ping externího hlídače selhal: ${err?.name ?? 'Error'}`);
+    console.error(`[watchdog] Ping externího hlídače selhal: ${failureName(err)}`);
     return false;
   }
 }
@@ -435,14 +538,11 @@ export async function watchdogTick(
   deps: WatchdogDeps
 ): Promise<WatchdogResult & { alertSent: boolean; externalPing: boolean | null }> {
   const result = await confirmedWatchdogCheck(deps);
-  const alert = watchdogAlertToSend(result.healthy, await wasAlreadyAlerted(deps.cache));
+  const alert = watchdogAlertToSend(result, await lastTold(deps));
   let alertSent = false;
   if (alert !== null) {
-    const sent = await sendWatchdogAlert(deps, watchdogAlertText(alert, result));
-    const memory = watchdogMemoryAfter(alert, sent.ok);
-    if (memory !== null) {
-      await rememberAlerted(deps.cache, memory);
-    }
+    const sent = await sendWatchdogAlert(deps, watchdogAlertText(deps.env, alert, result));
+    if (sent.ok) await rememberTold(deps, result);
     alertSent = sent.ok;
   }
 
@@ -453,8 +553,7 @@ export async function watchdogTick(
     const probe = await probeWebhook(deps);
     externalPing = await pingHealthcheck(
       deps,
-      healthcheckSignal({
-        webhookConfigured: Boolean(deps.env.WATCHDOG_DISCORD_WEBHOOK),
+      healthcheckSignal(deps.env, {
         webhookValid: probe.valid,
         alertDue: alert !== null,
         alertDelivered: alertSent,
@@ -465,8 +564,12 @@ export async function watchdogTick(
 }
 
 /** The message POST /api/watchdog/test sends along the path a real alert takes. */
-export const WATCHDOG_TEST_TEXT =
-  '🧪 **Zkouška hlídače** - tahle zpráva prošla stejnou cestou jako skutečný alert. Když ji vidíte, výpadek sběru dat se sem dostane taky.';
+export const watchdogTestText = (env: WatchdogEnv): string =>
+  say(
+    env,
+    '🧪 **Zkouška hlídače** - tahle zpráva prošla stejnou cestou jako skutečný alert. Když ji vidíte, výpadek sběru dat se sem dostane taky.',
+    '🧪 **A test of the watchdog** - this message took the same path as a real alert. If you can read it, an outage of the collection gets here too.'
+  );
 
 /**
  * Comparison in constant time.

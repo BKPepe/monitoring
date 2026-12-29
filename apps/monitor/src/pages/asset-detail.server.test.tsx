@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { AskDialog } from '@/components/ask-dialog';
 import { LanguageProvider } from '@/context/language-context';
 import { TooltipProvider } from '@/components/ui/tooltip';
 
@@ -86,10 +87,13 @@ function show(id: number, monitors: unknown[], advice: string | null = null) {
             <Route path="/infrastructure/:id" element={<AssetDetailPage />} />
           </Routes>
         </MemoryRouter>
+        <AskDialog />
       </TooltipProvider>
     </LanguageProvider>
   );
-  return { asked: (action: string) => fetchMock.mock.calls.some(([url]) => String(url).includes(`action=${action}`)) };
+  const calls = (action: string) =>
+    fetchMock.mock.calls.filter(([url]) => String(url).includes(`action=${action}`)).length;
+  return { calls, asked: (action: string) => calls(action) > 0 };
 }
 
 /** The first render pays for loading the page module, under a full parallel run that is over a second. */
@@ -189,6 +193,38 @@ describe('stránka služby', () => {
     ]);
   });
 
+  it('na adresu se hosting nedostane: místo restartu ji jde předat agentovi a stránka se načte znovu', async () => {
+    const lost = { ...voice, target: 'donald', status: 'down', lastStatusChange: ago(5), advice: 'reach' };
+    const { asked, calls } = show(9, [machine, lost], 'Hosting se na adresu téhle služby nedostane.');
+    const convert = await screen.findByRole('button', { name: 'Převést na kontrolu agentem' }, SLOW);
+    await act(async () => {});
+    expect(asked('service_restart')).toBe(false);
+    const loaded = calls('monitors');
+    fireEvent.click(convert);
+    const question = within(await screen.findByRole('alertdialog'));
+    expect(question.getByLabelText<HTMLInputElement>(/Název procesu/).value).toBe('ts3server');
+    expect(asked('convert_to_agent_check')).toBe(false);
+    fireEvent.click(question.getByRole('button', { name: 'Převést na kontrolu agentem' }));
+    await waitFor(() => expect(calls('monitors')).toBeGreaterThan(loaded));
+    expect(asked('convert_to_agent_check')).toBe(true);
+    cleanup();
+    // Only an administrator may change what a monitor watches.
+    role.isAdmin = false;
+    show(9, [machine, lost], 'Hosting se na adresu téhle služby nedostane.');
+    expect(await screen.findByText(/^Hosting se na adresu/, undefined, SLOW)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Převést na kontrolu agentem' })).toBeNull();
+  });
+
+  it('agent ji na serveru vidí: restart jde, ale stránka k němu nenavádí', async () => {
+    const closed = { ...voice, status: 'down', lastStatusChange: ago(5), advice: 'closed' };
+    const { asked } = show(9, [machine, closed], 'Jen neodpovídá zvenku.');
+    expect(await screen.findByText('Jen neodpovídá zvenku.', undefined, SLOW)).toBeTruthy();
+    await waitFor(() => expect(asked('service_restart')).toBe(true));
+    await act(async () => {});
+    expect(screen.queryByRole('link', { name: 'Jak to povolit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Převést na kontrolu agentem' })).toBeNull();
+  });
+
   it('dole je celý server: důvod, co s tím, a žádné restartování služby', async () => {
     const down = web01({ state: 'down', since: ago(120), heardAt: ago(170) });
     const fallen = { ...voice, status: 'down', statusKey: 'down', lastStatusChange: ago(120), downWithServer: true };
@@ -255,6 +291,22 @@ describe('stránka serveru', () => {
     expect(screen.queryByText(/^Na serveru/)).toBeNull();
   });
 
+  it('procesor a paměť procesů mají desetinnou čárku v přehledu i v záložce', async () => {
+    const details = {
+      ...machine.details,
+      top_cpu_processes: [{ name: 'mariadbd', cpu: 18.4, ram_mb: 24.3 }],
+      top_ram_processes: [],
+      ts3_process: { pid: 812, cpu: 2.4, ram_mb: 48.3 },
+    };
+    show(4, [{ ...machine, details }]);
+    expect(await screen.findByText('24,3 MB', undefined, SLOW)).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: /^Procesy/ }));
+    expect((await screen.findByText(/^PID 812/)).textContent).toBe('PID 812 · CPU 2,4 % · RAM 48,3 MB');
+    // A card on a phone, a row of the table elsewhere.
+    expect(screen.getByText('RAM 24,3 MB')).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '24,3 MB' })).toBeTruthy();
+  });
+
   it('restart nabídne, jen když je na něm komu ho říct', async () => {
     const page = async (advice: string) => {
       const { asked } = show(4, [{ ...machine, status: 'down', advice }], `Rada: ${advice}.`);
@@ -264,6 +316,40 @@ describe('stránka serveru', () => {
       return offered;
     };
     expect([await page('process'), await page('agent'), await page('silent')]).toEqual([true, false, false]);
+  });
+
+  it('údržba z tlačítka i z nabídky na telefonu se ptá na jeho služby, i když je server TeamSpeak s agentem', async () => {
+    const process = { ...voice, id: 10, name: 'Proces', type: 'agent_service', server: web01({ name: 'Donald' }) };
+    const donald = { ...machine, name: 'Donald', type: 'teamspeak', isServer: true };
+    const window = { maintenance: true, maintenanceStart: ago(60), maintenanceEnd: ago(-60) };
+    const asks = async (title: string) => {
+      const buttons = await screen.findAllByRole('button', { name: title }, SLOW);
+      expect(buttons).toHaveLength(1);
+      fireEvent.click(buttons[0]);
+      const dialog = within(await screen.findByRole('dialog', { name: title }));
+      const said = dialog.getByRole('group', { name: 'Služby na tomto serveru' }).textContent;
+      fireEvent.click(dialog.getByRole('button', { name: 'Zrušit' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Akce zařízení' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: title }));
+      const again = within(await screen.findByRole('dialog', { name: title }));
+      expect(again.getByRole('group', { name: 'Služby na tomto serveru' }).textContent).toBe(said);
+      return said;
+    };
+    show(4, [donald, process]);
+    expect(await asks('Zapnout údržbu')).toContain('Proces · Služba pod agentem');
+    expect(screen.queryByText(/^Údržba do/)).toBeNull();
+    cleanup();
+    show(4, [
+      { ...donald, status: 'maintenance', ...window },
+      { ...process, status: 'maintenance', ...window },
+    ]);
+    expect(await asks('Ukončit údržbu')).toMatch(/Proces · .+ – .+/);
+    expect(screen.getByText(/^Údržba do (\d+\. \d+\. )?\d+:\d\d$/)).toBeTruthy();
+    cleanup();
+    // One that somebody has to end has no more to say than the state itself.
+    show(4, [{ ...donald, status: 'maintenance', ...window, maintenanceEnd: null }]);
+    await screen.findByRole('button', { name: 'Ukončit údržbu' }, SLOW);
+    expect(screen.getAllByText('Údržba')).toHaveLength(1);
   });
 
   it('bez služeb žádný prázdný seznam', async () => {

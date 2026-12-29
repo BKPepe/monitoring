@@ -75,16 +75,16 @@ const SOURCE_ICON: Record<string, LucideIcon> = {
 type TranslateFn = ReturnType<typeof useLanguage>['t'];
 
 function severityLabel(severity: Severity, t: TranslateFn): string {
-  if (severity === 'critical') return t('rec.severity_critical', 'Kritické');
+  if (severity === 'critical') return t('common.critical', 'Kritické');
   if (severity === 'info') return t('rec.severity_info', 'Pro informaci');
-  return t('rec.severity_warning', 'Varování');
+  return t('common.warning', 'Varování');
 }
 
 /** Spelled out source by source: a composed key could not be checked by the dictionary test. */
 function sourceLabel(source: string, t: TranslateFn): string {
   switch (source) {
     case 'status':
-      return t('insights.src_status', 'Stav');
+      return t('common.state', 'Stav');
     case 'certificate':
       return t('insights.src_certificate', 'Certifikáty');
     case 'domain':
@@ -258,7 +258,7 @@ export function InsightsPage() {
 
   const header = (
     <PageHeader
-      title={t('insights.title', 'Upozornění')}
+      title={t('nav.insights', 'Upozornění')}
       subtitle={t(
         'insights.subtitle',
         'Co vyplývá z naměřených dat: weby mimo provoz, končící certifikáty, trendy a odchylky a doporučení pro routery.'
@@ -306,7 +306,7 @@ export function InsightsPage() {
   const onDevices = (key: Severity) => devices.filter((d) => d[key] > 0).length;
 
   const severityOptions: FilterOption<Severity | 'all'>[] = [
-    { value: 'all', label: t('infra.filter_all', 'Vše'), count: all.length },
+    { value: 'all', label: t('common.all', 'Vše'), count: all.length },
     ...(['critical', 'warning', 'info'] as const).map((s) => ({
       value: s,
       label: severityLabel(s, t),
@@ -396,7 +396,7 @@ export function InsightsPage() {
                   {device.monitorName}
                 </Link>
                 <span className="text-muted-foreground figure text-2xs font-normal">
-                  {t('insights.group_count', { n: list.length }, `upozornění: ${list.length}`)}
+                  {t('insights.shown_count', { n: list.length }, `upozornění: ${list.length}`)}
                 </span>
               </h2>
               <ul>

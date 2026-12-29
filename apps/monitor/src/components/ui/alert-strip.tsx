@@ -76,7 +76,7 @@ export function AlertStrip({
           >
             {/* The word from sm up; on a phone the chevron alone, named for a screen reader. */}
             <span className="sr-only sm:not-sr-only">
-              {open ? t('alert_strip.hide', 'Skrýt') : t('alert_strip.details', 'Podrobnosti')}
+              {open ? t('common.hide', 'Skrýt') : t('common.details', 'Podrobnosti')}
             </span>
             <ChevronDown
               aria-hidden="true"

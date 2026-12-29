@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { formatMetricValue } from './metric-format';
 import { formatPercentValue } from './percent';
 
 /**
@@ -11,8 +12,8 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 /** Latency in ms. `—` for a missing value, so the table has no empty cells. */
-export function formatMs(value: number | null | undefined): string {
-  return value == null ? '—' : `${value} ms`;
+export function formatMs(value: number | null | undefined, lang: string): string {
+  return formatMetricValue(value, 'ms', lang);
 }
 
 /**

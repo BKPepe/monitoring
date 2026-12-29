@@ -56,6 +56,14 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy apps/site/dist --project-name=bloodkings-monitoring-web
 
+      # Where the watchdog remembers what it told. The id is no password, it
+      # is a secret so that it stays out of this repository and its logs.
+      # Without it the Worker goes out as it is.
+      - name: Bind the watchdog's KV namespace
+        run: node scripts/bind-watchdog-state.mjs
+        env:
+          WATCHDOG_KV_ID: ${{ secrets.WATCHDOG_KV_ID }}
+
       - name: Deploy API to Cloudflare Workers
         uses: cloudflare/wrangler-action@v4
         with:

@@ -140,9 +140,10 @@ jobs:
           decide app '^(apps/monitor/|package(-lock)?\.json$|\.github/workflows/deploy-app\.yml$)'
           decide root '^(root/|\.github/workflows/deploy-root\.yml$)'
 
-  # One part after another. `!cancelled()`: a failed part does not hold back
-  # the others (they are independent, as they were as separate workflows), and
-  # the run stays red, so the next run retries the failed one.
+  # One part after another. The app waits for the server it talks to: over an
+  # old one it would ask for actions that one does not know. So when the status
+  # part fails, the app stays as it is, the run is red and the next one sends
+  # both. The root files need neither of them and go even then.
   status:
     name: status
     needs: plan
@@ -153,7 +154,7 @@ jobs:
   app:
     name: app
     needs: [plan, status]
-    if: ${{ !cancelled() && needs.plan.outputs.app == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.app == 'true' && (needs.status.result == 'success' || needs.status.result == 'skipped') }}
     uses: ./.github/workflows/deploy-app.yml
     secrets: inherit
 

@@ -3,6 +3,7 @@ import { Megaphone, TriangleAlert } from 'lucide-react';
 import { appApi } from '@/api/app-api';
 import { useNow } from '@/components/charts/use-chart-theme';
 import { FilterPills } from '@/components/filter-pills';
+import { useUnsaved } from '@/components/layout/shell-context';
 import { Button } from '@/components/ui/button';
 import { IconTile } from '@/components/ui/icon-tile';
 import { Input } from '@/components/ui/input';
@@ -17,14 +18,11 @@ import {
   type AnnouncementKind,
 } from '@/lib/announcements';
 import { confirmed } from '@/lib/ask';
-import { localStamp } from '@/lib/local-stamp';
+import { fieldStamp } from '@/lib/local-stamp';
 import { lastsText, serverStamp, stampText } from '@/lib/public-time';
 
 /** The longest text the server takes (announcement_save). */
 const MAX_LENGTH = 500;
-
-/** A moment as the value of a datetime-local field, in the zone of whoever types it. */
-const fieldValue = (at: Date) => localStamp(at.toISOString()).replace(' ', 'T');
 
 // It grows with the text, two lines of a phone hold less than a sentence.
 const fieldClass =
@@ -46,10 +44,13 @@ export function AnnouncementForm({
   const [kind, setKind] = React.useState<AnnouncementKind>(editing?.kind ?? 'info');
   const now = useNow();
   const [ends, setEnds] = React.useState(() =>
-    fieldValue(serverStamp(editing?.endsAtIso) ?? announcementEnd('day', now))
+    fieldStamp(serverStamp(editing?.endsAtIso) ?? announcementEnd('day', now))
   );
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const form = JSON.stringify([message, messageEn, kind, ends]);
+  const [opened] = React.useState(form);
+  useUnsaved(form !== opened);
 
   const endsAt = serverStamp(ends);
   const ahead = endsAt !== null && endsAt.getTime() > now;
@@ -160,7 +161,7 @@ export function AnnouncementForm({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => setEnds(fieldValue(announcementEnd(choice, now)))}
+                onClick={() => setEnds(fieldStamp(announcementEnd(choice, now)))}
               >
                 {label}
               </Button>

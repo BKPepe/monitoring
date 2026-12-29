@@ -60,7 +60,7 @@ export function PublicHealthScore({ health, failed }: { health: PublicHealth | n
         {/* What cost the points, worst first, the NetPulse deduction rows. The
           sentence is the server's, in the page language; the bar only ranks. */}
         {top.length > 0 && (
-          <ul aria-label={t('public.health_deductions', 'Co ubírá body')} className="flex w-full flex-col gap-1.5">
+          <ul aria-label={t('health.deductions_title', 'Co ubírá body')} className="flex w-full flex-col gap-1.5">
             {top.map((d, i) => {
               const points = formatNumber(d.points, lang, 1);
               return (

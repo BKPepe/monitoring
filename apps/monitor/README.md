@@ -34,7 +34,7 @@ PUBLIC_HEAD=heads/bloodkings.html npm run build:monitor
 
 Komponenty nejsou instalované přes `shadcn` CLI, ale psané ručně podle stejné
 konvence (`src/components/ui/`). Důvod: CLI generuje soubory proti své vlastní
-verzi tokenů a konfigurace; ruční varianta drží tokeny na jednom místě
+verzi tokenů a konfigurace, ruční varianta drží tokeny na jednom místě
 (`src/styles/theme.css`) a nezanáší do repa nastavení, které nikdo nečte.
 
 ## Design tokeny
@@ -135,7 +135,7 @@ Sparkline v health kartách a prstenec/heatmapa na dashboardu ECharts
 ECharts je v plánu na Sprint 4 a je to správná volba na **časové řady** se
 zoomem, brushingem a mark lines. Prstenec se čtyřmi segmenty a mřížka
 30 × N čtverečků to nepotřebují — jsou to SVG a CSS grid. Tahat kvůli nim na
-dashboard megabajt JS by byl špatný obchod; ECharts se načte až na stránkách,
+dashboard megabajt JS by byl špatný obchod. ECharts se načte až na stránkách,
 kde se opravdu kreslí průběhy.
 
 ## Co Sprint 4 vědomě neřeší

@@ -106,6 +106,11 @@ export function WifiRadioList({
         const txPower = num(r.tx_power);
         // A disabled radio has no SSID, band or channel - "(2.4GHz)" next to an empty name said nothing.
         const off = !r.ssid && !band && channel === null;
+        // The agent stops asking a radio whose driver takes over 4 seconds. Its
+        // name, band and channel are missing as well, but a radio that is off
+        // still says which card it is on. Nothing else was asked either, so no
+        // line below may blame a missing package.
+        const silent = off && r.phy === null;
 
         const where = [
           band,
@@ -119,7 +124,7 @@ export function WifiRadioList({
         const noise = num(r.noise);
         const busy = num(r.busy_pct);
         const busyOther = num(r.busy_other_pct);
-        const noBusyBecause = busyReason(r, t);
+        const noBusyBecause = silent ? null : busyReason(r, t);
         const weak = num(r.clients_weak);
         const median = num(r.signal_median);
         const weakest = num(r.signal_min);
@@ -132,16 +137,18 @@ export function WifiRadioList({
         const mode = [
           radioGenerationLabel(r, t),
           hasEncryption && !weakEncryption ? encryptionLabel(r, t) : null,
-          txPower !== null ? `${txPower} dBm TX` : null,
+          txPower !== null ? `${formatNumber(txPower, lang)} dBm TX` : null,
         ].filter(Boolean);
-        const notes = [
-          mode.length > 0 ? mode.join(' · ') : null,
-          cardSupportLabel(r, t),
-          clientGenerationsLine(r, t),
-          clientSecurityLine(r, t),
-          describeWifi6e(r, t),
-          fiveGhzLine(r, t),
-        ].filter((line): line is string => Boolean(line));
+        const notes = silent
+          ? []
+          : [
+              mode.length > 0 ? mode.join(' · ') : null,
+              cardSupportLabel(r, t),
+              clientGenerationsLine(r, t),
+              clientSecurityLine(r, t),
+              describeWifi6e(r, t),
+              fiveGhzLine(r, t),
+            ].filter((line): line is string => Boolean(line));
 
         return (
           <div key={r.radio ?? i} className="border-border/40 border-b py-2 text-xs last:border-0">
@@ -151,13 +158,17 @@ export function WifiRadioList({
                 {where.length > 0 && <span className="text-muted-foreground"> · {where.join(' · ')}</span>}
               </span>
               <span className="text-muted-foreground font-mono">
-                {off ? t('net.wifi_radio_off', 'Rádio je vypnuté') : clientsLabel(clients)}
+                {silent
+                  ? t('net.wifi_radio_silent', 'Rádio v posledním hlášení neodpovědělo')
+                  : off
+                    ? t('net.wifi_radio_off', 'Rádio je vypnuté')
+                    : clientsLabel(clients)}
               </span>
             </div>
 
             {weakEncryption && (
               <div className="border-border/40 flex items-center justify-between gap-3 border-b py-1.5">
-                <span className="text-muted-foreground">{t('net.wifi_encryption', 'Šifrování')}</span>
+                <span className="text-muted-foreground">{t('net.encryption', 'Šifrování')}</span>
                 <Badge variant="warning" className="text-3xs">
                   {encryptionLabel(r, t)}
                 </Badge>
@@ -169,14 +180,14 @@ export function WifiRadioList({
                   each with its scale and what helps - first, not under five notes. */}
               <SignalReading
                 label={t('net.wifi_noise', 'Šum na kanálu')}
-                value={noise !== null ? `${noise} dBm` : null}
+                value={noise !== null ? `${formatNumber(noise, lang)} dBm` : null}
                 rating={rateWifiNoise(noise)}
                 helpKey="noise"
                 to={metricBand ? history(`wifi_noise_${metricBand}`) : undefined}
               />
               <SignalReading
                 label={t('net.busy_label', 'Vytížení kanálu')}
-                value={busy !== null ? `${busy} %` : null}
+                value={busy !== null ? `${formatNumber(busy, lang, 1)} %` : null}
                 rating={rateChannelBusy(busy)}
                 helpKey="busy"
                 to={metricBand ? history(`wifi_busy_${metricBand}`) : undefined}
@@ -190,7 +201,7 @@ export function WifiRadioList({
               {noBusyBecause && <p className="text-muted-foreground py-1 text-2xs">{noBusyBecause}</p>}
               <SignalReading
                 label={t('net.wifi_signal_min', 'Nejslabší klient')}
-                value={weakest !== null ? `${weakest} dBm` : null}
+                value={weakest !== null ? `${formatNumber(weakest, lang)} dBm` : null}
                 rating={null}
                 // From the weakest to the typical client on one scale, with the
                 // agent's "weak" line as a tick: how far the spread reaches
@@ -203,7 +214,7 @@ export function WifiRadioList({
                       range={[weakest, median]}
                       ticks={[{ at: WEAK_DBM, label: t('net.wifi_weak_tick', '−75 dBm: slabý klient') }]}
                       label={t('net.wifi_signal_range', 'Signál klientů od nejslabšího po typický')}
-                      valueText={`${weakest} … ${median} dBm`}
+                      valueText={`${formatNumber(weakest, lang)} … ${formatNumber(median, lang)} dBm`}
                     />
                   ) : undefined
                 }
@@ -217,7 +228,7 @@ export function WifiRadioList({
               />
               <SignalReading
                 label={t('net.wifi_signal_median', 'Typický signál klientů (jak je slyší router)')}
-                value={median !== null ? `${median} dBm` : null}
+                value={median !== null ? `${formatNumber(median, lang)} dBm` : null}
                 rating={null}
               />
               <SignalReading

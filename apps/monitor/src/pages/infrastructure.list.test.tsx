@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { MemoryRouter, type RouteObject } from 'react-router';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, useLocation, type RouteObject } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { InfrastructurePage } from './infrastructure';
@@ -46,18 +46,20 @@ function monitor(id: number, name: string, type: string, status: string, extra: 
 }
 
 const MONITORS = [
-  monitor(1, 'E-shop', 'web', 'up', { sinceStatusChangeSeconds: 40 * 86400 }),
+  monitor(1, 'E-shop', 'web', 'up', { sinceStatusChangeSeconds: 40 * 86400, timeout: 5, allowedActions: [] }),
   monitor(2, 'Databáze', 'agent_service', 'down', { sinceStatusChangeSeconds: 600 }),
   monitor(3, 'Nový server', 'vps', 'unknown', { lastCheck: null }),
 ];
 
 // The session is a module-level cache, so every test in this file is the same
 // admin; the viewer case lives in infrastructure.add-viewer.test.tsx.
-function stubApi() {
+function stubApi(monitors: unknown[] = MONITORS) {
+  const asked: string[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
+      asked.push(url);
       if (url.includes('action=session')) {
         return Promise.resolve(
           json({
@@ -68,12 +70,19 @@ function stubApi() {
           })
         );
       }
-      if (url.includes('action=monitors')) return Promise.resolve(json({ monitors: MONITORS }));
+      if (url.includes('action=monitors')) return Promise.resolve(json({ monitors }));
       if (url.includes('action=discovered_services')) return Promise.resolve(json({ services: [] }));
+      if (url.includes('action=service_restart')) {
+        return Promise.resolve(json({ agent: null, services: [], rule: null, restarts: [] }));
+      }
       return Promise.resolve(json({}));
     })
   );
+  return asked;
 }
+
+const Address = () => <output data-testid="address">{useLocation().search}</output>;
+const address = () => screen.getByTestId('address').textContent;
 
 function renderAt(path: string) {
   // The page reads its one-shot deep links (?add=, ?edit=) from window.location.
@@ -83,6 +92,7 @@ function renderAt(path: string) {
       <TooltipProvider>
         <MemoryRouter initialEntries={[path]}>
           <InfrastructurePage />
+          <Address />
         </MemoryRouter>
       </TooltipProvider>
     </LanguageProvider>
@@ -108,6 +118,25 @@ afterEach(() => {
 });
 
 describe('Infrastruktura: seznam bez postranního panelu (W2-9)', () => {
+  it('na kartě je adresa i s portem, u serveru jeho jméno, a kde není nic, zbyde typ', async () => {
+    stubApi([
+      monitor(1, 'Databáze', 'port', 'up', { target: 'db.example.test', port: 3306 }),
+      monitor(2, 'TeamSpeak', 'teamspeak', 'up', { target: 'ts.example.test', port: 10011 }),
+      monitor(3, 'Server', 'vps', 'up', { target: 'vps.example.test', hostname: 'praha' }),
+      monitor(4, 'Router', 'openwrt', 'up'),
+    ]);
+    renderAt('/infrastructure');
+    const line = async (name: string) =>
+      (await screen.findByRole('link', { name: new RegExp(name) }, { timeout: 3000 })).querySelector(
+        'p.text-muted-foreground'
+      )?.textContent;
+    expect(await line('Databáze')).toBe('TCP port · db.example.test:3306');
+    // TeamSpeak's column holds the ServerQuery port, nobody connects there.
+    expect(await line('TeamSpeak')).toBe('TeamSpeak server · ts.example.test');
+    expect(await line('Server')).toBe('Server s agentem · praha');
+    expect(await line('Router')).toBe('OpenWrt router');
+  });
+
   it('řádek vede na stránku zařízení; Online je tečka, jiný stav má slovo a doba ve stavu popisek', async () => {
     stubApi();
     renderAt('/infrastructure');
@@ -157,6 +186,33 @@ describe('Infrastruktura: seznam bez postranního panelu (W2-9)', () => {
     renderAt('/infrastructure?add=1');
     expect(await screen.findByRole('dialog', {}, { timeout: 3000 })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Archivovat' })).toBeNull();
+    await waitFor(() => expect(address()).toBe(''));
+  });
+
+  it('?edit= otevře úpravu jednou: z adresy zmizí i se záložkou, filtr v ní zůstane', async () => {
+    stubApi();
+    renderAt('/infrastructure?status=up&edit=1&tab=advanced');
+    expect(await screen.findByText('Úprava monitoru #1', {}, { timeout: 3000 })).toBeTruthy();
+    expect(screen.getByText('Nastavení webu a cPanelu')).toBeTruthy();
+    await waitFor(() => expect(address()).toBe('?status=up'));
+  });
+
+  it('presety, které nepřišly, si další otevření úpravy vyžádá znovu', async () => {
+    const asked = stubApi();
+    renderAt('/infrastructure?add=1');
+    const presets = () => asked.filter((url) => url.includes('action=presets')).length;
+    await screen.findByRole('dialog', {}, { timeout: 3000 });
+    expect(presets()).toBe(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Zrušit' }));
+    fireEvent.click(screen.getByRole('button', { name: /Přidat nový monitor/ }));
+    await waitFor(() => expect(presets()).toBe(2));
+  });
+
+  it('monitory bez kategorie stojí spolu', async () => {
+    stubApi([null, '', 'Ostatní'].map((category, i) => monitor(i + 1, `Web ${i + 1}`, 'web', 'up', { category })));
+    renderAt('/infrastructure');
+    await screen.findByRole('link', { name: /Web 1/ }, { timeout: 3000 });
+    expect(screen.getAllByText('Ostatní')).toHaveLength(1);
   });
 });
 

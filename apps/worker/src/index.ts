@@ -2,11 +2,11 @@ import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { AGENT_SOURCE_REPO, AgentVersionsIncomplete, NO_AGENT_VERSIONS, readAgentVersions } from './agent-versions';
 import {
-  WATCHDOG_TEST_TEXT,
   probeWebhook,
   runWatchdogCheck,
   sendWatchdogAlert,
   timingSafeEqual,
+  watchdogTestText,
   watchdogTick,
   type WatchdogDeps,
 } from './watchdog';
@@ -24,6 +24,10 @@ type Bindings = {
   WATCHDOG_TEST_TOKEN?: string;
   /** The outside dead man's switch that watches the watchdog (watchdog.ts: pingHealthcheck). Optional. */
   WATCHDOG_HEALTHCHECK_URL?: string;
+  /** `en` = the watchdog writes English, left out it writes Czech. */
+  WATCHDOG_LANG?: string;
+  /** The KV namespace with the watchdog's memory (watchdog.ts: lastTold). Optional. */
+  WATCHDOG_STATE?: KVNamespace;
 };
 
 const app = new Hono<{ Bindings: Bindings }>();
@@ -131,16 +135,6 @@ function sendLastGood(c: Context, { data, readAt }: { data: any; readAt: string 
   return c.json(data);
 }
 
-/** Like fetchGitHub, but a 404 is an answer (null: "there is none"), not an error. */
-async function fetchGitHubOrNull(path: string, token?: string): Promise<any> {
-  try {
-    return await fetchGitHub(path, token);
-  } catch (err) {
-    if (err instanceof GitHubError && err.status === 404) return null;
-    throw err;
-  }
-}
-
 class GitHubError extends Error {
   constructor(
     readonly status: number,
@@ -153,10 +147,12 @@ class GitHubError extends Error {
 /** Nobody waits longer for a page, and a server that never answers would hold the request open. */
 const UPSTREAM_TIMEOUT_MS = 10_000;
 
+const USER_AGENT = 'BloodKings-Monitoring-Website-Worker';
+
 // GitHub API Fetcher wrapper with headers and authentication
 async function fetchGitHub(path: string, token?: string): Promise<any> {
   const headers: HeadersInit = {
-    'User-Agent': 'BloodKings-Monitoring-Website-Worker',
+    'User-Agent': USER_AGENT,
     Accept: 'application/vnd.github.v3+json',
   };
   if (token) {
@@ -173,6 +169,31 @@ async function fetchGitHub(path: string, token?: string): Promise<any> {
   return await res.json();
 }
 
+/** Where the download button on the site leads. */
+const LATEST_ZIP = 'https://github.com/BKPepe/monitoring/releases/latest/download/bloodkings-monitoring.zip';
+
+/**
+ * The version that address leads to, null when there is none (a 404) and
+ * undefined when it does not say. It is a page of github.com, not the API, so
+ * the limit that makes the API refuse the Worker does not apply to it. It
+ * names the version and not its day.
+ */
+async function versionBehindDownload(): Promise<string | null | undefined> {
+  try {
+    const res = await fetch(LATEST_ZIP, {
+      redirect: 'manual',
+      headers: { 'User-Agent': USER_AGENT },
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    });
+    if (res.status === 404) return null;
+    return /\/releases\/download\/([^/]+)\//.exec(res.headers.get('Location') ?? '')?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+const VERSIONS_KEY = 'github-versions-v2';
+
 // 1. GET /api/versions - Latest release of the monitoring server (agents: /api/agents)
 //
 // The install guide's release line reads this. "Latest" is GitHub's
@@ -181,21 +202,35 @@ async function fetchGitHub(path: string, token?: string): Promise<any> {
 // names a version the download button cannot fetch. A bare tag without a
 // release has no ZIP, so it does not count.
 //   200 { monitoring: "v0.3.0-alpha", latestReleaseDate: "2026-09-24" }
+//   200 { monitoring: "v0.3.0-alpha", latestReleaseDate: null }  - the API refused, the download address told the version
 //   200 { monitoring: null, latestReleaseDate: null }  - no release published yet
 //   503 { error }                                        - GitHub did not answer and no older answer is at hand
 app.get('/api/versions', async (c) => {
   const token = c.env?.GITHUB_TOKEN;
 
   try {
-    const versions = await withLastGood('github-versions-v2', 1800, async () => {
-      const latest = await fetchGitHubOrNull('/repos/BKPepe/monitoring/releases/latest', token);
-      if (!latest) return { monitoring: null, latestReleaseDate: null };
-      // No agents map here: the agents are versioned on their own (0.1.x in
-      // BKPepe/monitoring-agent), and /api/agents reads the real ones.
-      return {
-        monitoring: typeof latest.tag_name === 'string' ? latest.tag_name : null,
-        latestReleaseDate: latest.published_at ? new Date(latest.published_at).toISOString().split('T')[0] : null,
-      };
+    const versions = await withLastGood(VERSIONS_KEY, 1800, async () => {
+      try {
+        const latest = await fetchGitHub('/repos/BKPepe/monitoring/releases/latest', token);
+        if (typeof latest?.tag_name !== 'string') throw new GitHubError(200, 'without a version');
+        // No agents map here: the agents are versioned on their own (0.1.x in
+        // BKPepe/monitoring-agent), and /api/agents reads the real ones.
+        return {
+          monitoring: latest.tag_name,
+          latestReleaseDate: latest.published_at ? new Date(latest.published_at).toISOString().split('T')[0] : null,
+        };
+      } catch (err) {
+        // Only when it refused. After ten seconds of silence nobody waits for more.
+        if (!(err instanceof GitHubError)) throw err;
+        const tag = await versionBehindDownload();
+        // The site takes the version away after a "no release yet", so one 404
+        // is not enough for it. The download address has to say so too.
+        if (tag === null && err.status === 404) return { monitoring: null, latestReleaseDate: null };
+        if (!tag) throw err;
+        // An older answer about the same release still knows its day.
+        const last = (await readCache(`last/${VERSIONS_KEY}`))?.data;
+        return last?.monitoring === tag ? last : { monitoring: tag, latestReleaseDate: null };
+      }
     });
 
     return sendLastGood(c, versions);
@@ -213,7 +248,7 @@ app.get('/api/changelog', async (c) => {
   try {
     const changelog = await withLastGood('github-changelog', 1800, async () => {
       const releases = await fetchGitHub('/repos/BKPepe/monitoring/releases', token);
-      if (!Array.isArray(releases)) return [];
+      if (!Array.isArray(releases)) throw new GitHubError(200, 'without a list of releases');
 
       return releases.map((release: any) => ({
         tag: release.tag_name,
@@ -303,6 +338,8 @@ app.get('/api/watchdog', async (c) => {
       alertChannelDetail: probe.detail,
       // Whether something outside watches this watchdog; never the URL itself.
       externalPingConfigured: Boolean(c.env?.WATCHDOG_HEALTHCHECK_URL),
+      // Whether every run remembers what was told (KV), or only its data centre.
+      stateStoreConfigured: Boolean(c.env?.WATCHDOG_STATE),
     },
     result.healthy ? 200 : 503
   );
@@ -326,7 +363,8 @@ app.post('/api/watchdog/test', async (c) => {
     return c.json({ error: 'Nenalezeno.' }, 404);
   }
 
-  const sent = await sendWatchdogAlert(watchdogDeps(c.env), WATCHDOG_TEST_TEXT);
+  const deps = watchdogDeps(c.env);
+  const sent = await sendWatchdogAlert(deps, watchdogTestText(deps.env));
 
   return c.json(
     {

@@ -21,10 +21,10 @@ import { useLanguage } from '@/context/language-context';
 import { cn, formatMs, formatPercent, formatPercentValue, formatRelative } from '@/lib/utils';
 import { localeFor } from '@/lib/metric-format';
 import { isStateItem, metricSeverity, thresholdFor } from '@/lib/attention';
-import { monitorStatusKey, STATUS_RANK, statusLabel, statusMeta, type StatusKey } from '@/lib/status';
+import { STATUS_RANK, statusFilterParam, statusLabel, statusMeta, type StatusKey } from '@/lib/status';
 import { splitHistory, statusCounts, verdictSentence, worstNamedState } from '@/lib/fleet-verdict';
 import { pluralForm } from '@/lib/plural';
-import { hasAgent, normalizeMonitorType } from '@/lib/monitor-type';
+import { hasAgent, normalizeMonitorType, typeAndAddress } from '@/lib/monitor-type';
 import { LoadingState, EmptyState, ErrorState, Skeleton } from '@/components/ui/states';
 import { useFleetHealth } from '@/api/use-fleet-health';
 import { useDailyUptime, type DashboardData } from './dashboard-data';
@@ -49,6 +49,9 @@ const DashboardTraffic = React.lazy(() => import('./dashboard-traffic'));
 /** At most this many device cards, the rest are one "Zobrazit vše" away. */
 const DEVICE_CARDS = 8;
 
+/** The states of the "Stavy monitorů" card, in the order of its bar. */
+const STATES: readonly StatusKey[] = ['up', 'warning', 'down', 'paused', 'maintenance', 'unknown_stale', 'unknown_new'];
+
 /** The dashboard made of panels, in the order and the size each user can set. */
 export function DashboardPanels({ data }: { data: DashboardData }) {
   const { t, lang } = useLanguage();
@@ -72,31 +75,42 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
   // configures something.
   const [layoutOpen, setLayoutOpen] = React.useState(false);
   const [tiles, setTiles] = React.useState<DashboardTile[]>([]);
+  // A layout that did not arrive is no "never configured": the page says so
+  // over the default one.
+  const [layoutFailed, setLayoutFailed] = React.useState(false);
+  const [layoutAttempt, setLayoutAttempt] = React.useState(0);
   React.useEffect(() => {
     let active = true;
     fetch('/status/api.php?action=dashboard_layout', { credentials: 'include' })
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((d) => {
-        if (active && Array.isArray(d?.tiles) && d.tiles.length > 0)
-          setTiles(withNewTiles(d.tiles, Array.isArray(d.catalog) ? d.catalog : []));
+        if (!active) return;
+        if (!Array.isArray(d?.tiles)) throw new Error('invalid response');
+        setTiles(d.tiles.length > 0 ? withNewTiles(d.tiles, Array.isArray(d.catalog) ? d.catalog : []) : []);
+        setLayoutFailed(false);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setLayoutFailed(true);
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [layoutAttempt]);
 
   const daily = useDailyUptime(historyKey);
   // The network score and every device's own, on the same minute clock.
   const fleetHealth = useFleetHealth(lang, refreshTick);
 
+  // The same counts in the words of lib/status: a new monitor waits for data, a silent agent is a problem.
+  const byState = React.useMemo(() => statusCounts(monitors), [monitors]);
   const totalMonitors = monitors.length > 0 ? monitors.length : (live?.totalMonitors ?? 0);
   const downMonitors = counts.down;
   // Healthy = actually UP. "Total minus down" counted warnings, paused
   // checks and silent agents as healthy, so the tile said 100 % with a
   // degraded service on the list.
   const healthyCount = counts.up;
-  const healthyPct = monitors.length > 0 ? (healthyCount / monitors.length) * 100 : null;
+  // While every monitor waits for its first data there is no share to tell.
+  const healthyPct = monitors.length > (byState.unknown_new ?? 0) ? (healthyCount / monitors.length) * 100 : null;
   // null/missing means nobody measured a 30-day uptime (new install, dead
   // cron, unreachable API) - that state renders as "no data". Falling back
   // to a number here would fabricate an SLA, which already happened once
@@ -126,7 +140,7 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
         alertsList.push({
           id: m.id,
           title: m.name,
-          source: `${m.status === 'down' ? t('common.offline', 'Offline') : t('common.warning', 'Varování')} · ${m.type} · ${m.target}`,
+          source: `${m.status === 'down' ? t('common.offline', 'Offline') : t('common.warning', 'Varování')} · ${typeAndAddress(m)}`,
           severity: m.status,
           at: m.lastStatusChange ?? null,
         });
@@ -180,13 +194,13 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
   // The fleet's states in one sentence over the ring ("1 výpadek, 2 varování"),
   // in the shared status vocabulary. The attention list beside it names the
   // devices, and what only the server finds counts too, as under the bell.
-  const verdict = React.useMemo(() => {
-    const byState = statusCounts(monitors);
-    return {
+  const verdict = React.useMemo(
+    () => ({
       text: verdictSentence(byState, lang, t, alerts, unverified),
       worst: worstNamedState(byState) ?? (alerts ? 'warning' : null),
-    };
-  }, [monitors, lang, t, alerts, unverified]);
+    }),
+    [byState, lang, t, alerts, unverified]
+  );
 
   // Every machine with an agent gets a card with its own readings, the worst
   // state first so a failing device is never the ninth card.
@@ -285,7 +299,9 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
               ? t('dashboard.ongoing_outage', 'Probíhající výpadek')
               : unverified
                 ? t('public.unverified', 'Stav služeb nelze ověřit')
-                : t('dashboard.no_outages', 'Všechny systémy bez výpadku')
+                : counts.unknown > 0
+                  ? t('incidents.some_unknown', { n: counts.unknown }, `Stav neznámý: ${counts.unknown}`)
+                  : t('dashboard.no_outages', 'Všechny systémy bez výpadku')
         }
       />
       <StatBlock
@@ -302,7 +318,7 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
             : !uptimeKnown
               ? t('dashboard.uptime_pending', 'Zatím žádná data za 30 dní')
               : live && live.avgLatencyMs != null
-                ? `${t('dashboard.avg_response', 'Průměrná odezva')} ${formatMs(live.avgLatencyMs)}`
+                ? `${t('dashboard.avg_response', 'Průměrná odezva')} ${formatMs(live.avgLatencyMs, lang)}`
                 : t('dashboard.whole_infra', 'Celá infrastruktura')
         }
       />
@@ -359,15 +375,7 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
           {t('dashboard.refresh_failed', 'Obnovení selhalo, data mohou být zastaralá')}
         </p>
       ) : needsAttention.length === 0 && alerts ? (
-        <ListRows>
-          <ListRow
-            to="/insights"
-            icon={TriangleAlert}
-            iconTone="warning"
-            highlight="warning"
-            title={t('header.bell_count', { count: alerts }, `Upozornění k řešení: ${alerts}`)}
-          />
-        </ListRows>
+        <BellRow alerts={alerts} />
       ) : needsAttention.length === 0 ? (
         <p className="text-muted-foreground flex items-center gap-2 px-3 py-3 text-sm">
           <StatusDot variant={unverified ? 'neutral' : 'up'} />
@@ -425,7 +433,9 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
       viewAll={{ to: '/incidents', label: t('nav.incidents', 'Incidenty') }}
       padding="sm"
     >
-      {realAlerts.length === 0 ? (
+      {realAlerts.length === 0 && !monitorsLoading && !monitorsError && alerts ? (
+        <BellRow alerts={alerts} />
+      ) : realAlerts.length === 0 ? (
         <p className="text-muted-foreground flex items-center gap-2 px-3 py-4 text-sm">
           {monitorsLoading ? (
             t('dashboard.loading_monitors', 'Načítám monitory…')
@@ -449,7 +459,11 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
           ) : (
             <>
               <StatusDot variant="up" />
-              {t('dashboard.no_active_alerts', 'Žádné aktivní výstrahy — všechny sledované služby jsou online.')}
+              {alerts !== 0
+                ? t('dashboard.verdict_no_outage', 'Žádný výpadek')
+                : counts.up === monitors.length
+                  ? t('dashboard.no_active_alerts', 'Žádné aktivní výstrahy — všechny sledované služby jsou online.')
+                  : t('dashboard.verdict_clear', 'Žádný výpadek ani varování')}
             </>
           )}
         </p>
@@ -494,15 +508,8 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
           }}
           // Each status leads to the device list narrowed to it - the ring
           // named a problem and offered no way to reach it.
-          hrefFor={(segment) => `/infrastructure?status=${segment.variant}`}
-          segments={[
-            { label: t('common.online', 'Online'), value: counts.up, variant: 'up' },
-            { label: t('common.warning', 'Varování'), value: counts.warning, variant: 'warning' },
-            { label: t('common.offline', 'Offline'), value: counts.down, variant: 'down' },
-            { label: t('common.paused', 'Pozastaveno'), value: counts.paused, variant: 'paused' },
-            { label: t('common.maintenance', 'Údržba'), value: counts.maintenance, variant: 'maintenance' },
-            { label: t('status.unknown', 'Neznámý'), value: counts.unknown, variant: 'unknown' },
-          ]}
+          hrefFor={(segment) => `/infrastructure?status=${statusFilterParam(segment.variant)}`}
+          segments={STATES.map((key) => ({ label: statusLabel(key, t), value: byState[key] ?? 0, variant: key }))}
         />
       )}
     </Panel>
@@ -510,11 +517,12 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
 
   // The few worst findings (C-12) from the one server feed. The attention
   // list above already names outages, certificates, metrics and agents, so
-  // this row keeps to what only the feed knows - trends and router advice -
-  // and takes no room when there is none. Lazy: most visits never scroll here.
+  // this row keeps to what only the feed knows - services, disks, domains,
+  // trends and router advice - and takes no room when there is none. Lazy:
+  // most visits never scroll here.
   const insightsSection = (
     <React.Suspense key="insights" fallback={null}>
-      <FindingsList density="top" sources={['insight', 'router']} refreshKey={historyKey} />
+      <FindingsList density="top" refreshKey={historyKey} />
     </React.Suspense>
   );
 
@@ -522,8 +530,7 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
     devices.length > 0 ? (
       <DevicesSection
         key="devices"
-        devices={devices.slice(0, DEVICE_CARDS)}
-        total={devices.length}
+        devices={devices}
         health={fleetHealth.data?.assets ?? null}
         healthLoading={fleetHealth.status === 'loading'}
         refreshKey={historyKey}
@@ -648,8 +655,22 @@ export function DashboardPanels({ data }: { data: DashboardData }) {
     <>
       {layoutOpen && (
         <React.Suspense fallback={null}>
-          <DashboardLayoutEditor open onClose={() => setLayoutOpen(false)} onSaved={(next) => setTiles(next)} />
+          <DashboardLayoutEditor
+            open
+            onClose={() => setLayoutOpen(false)}
+            onSaved={(next) => {
+              setTiles(next);
+              setLayoutFailed(false);
+            }}
+          />
         </React.Suspense>
+      )}
+      {layoutFailed && (
+        <ErrorState
+          tone="warning"
+          message={t('layout.load_error', 'Rozložení se nepodařilo načíst.')}
+          onRetry={() => setLayoutAttempt((n) => n + 1)}
+        />
       )}
       {kpiFailed && (
         <ErrorState
@@ -829,60 +850,47 @@ const PILL: Record<ReturnType<typeof statusMeta>['variant'], PillTone> = {
   neutral: 'neutral',
 };
 
-/** How bad a state is, for the order of the section's state chips: the worst one first. */
-const CHIP_RANK: Record<StatusKey, number> = {
-  down: 0,
-  unknown_stale: 1,
-  warning: 2,
-  maintenance: 3,
-  paused: 4,
-  unknown_new: 5,
-  up: 6,
-};
+/** The order of the section's state chips: the worst one first. */
+const CHIPS: readonly StatusKey[] = ['down', 'unknown_stale', 'warning', 'maintenance', 'paused', 'unknown_new', 'up'];
 
 /**
  * "Routery a servery": the routers and servers as cards under a heading whose
  * chips count them by state - the state's icon and the number, worst first,
- * the state's name for a screen reader and on hover.
+ * the state's name for a screen reader and on hover. The heading speaks of all
+ * of them, also of those that did not get a card.
  */
 function DevicesSection({
   devices,
-  total,
   health,
   healthLoading,
   refreshKey,
 }: {
   devices: ApiMonitor[];
-  total: number;
   health: Parameters<typeof DeviceCards>[0]['health'];
   healthLoading: boolean;
   refreshKey: number;
 }) {
   const { t } = useLanguage();
   const headingId = React.useId();
-  const byKey = new Map<StatusKey, number>();
-  for (const m of devices) {
-    const key = monitorStatusKey(m);
-    byKey.set(key, (byKey.get(key) ?? 0) + 1);
-  }
-  const keys = [...byKey.keys()].sort((a, b) => CHIP_RANK[a] - CHIP_RANK[b]);
+  const byState = statusCounts(devices);
+  const keys = CHIPS.filter((key) => byState[key]);
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-3">
       <SectionTitle
         headingId={headingId}
         title={t('dashboard.devices_title', 'Routery a servery')}
-        count={total}
+        count={devices.length}
         chip={
           keys.length > 0 ? (
             <span data-testid="devices-state-counts" className="flex flex-wrap items-center gap-1.5">
               {keys.map((k) => {
                 const meta = statusMeta(k);
                 const Icon = meta.icon;
-                const label = `${statusLabel(k, t)}: ${byKey.get(k)}`;
+                const label = `${statusLabel(k, t)}: ${byState[k]}`;
                 return (
                   <Pill key={k} tone={PILL[meta.variant]} title={label} className={cn(meta.dashed && 'border-dashed')}>
                     <Icon aria-hidden="true" className="size-3 shrink-0" />
-                    <span aria-hidden="true">{byKey.get(k)}</span>
+                    <span aria-hidden="true">{byState[k]}</span>
                     <span className="sr-only">{label}</span>
                   </Pill>
                 );
@@ -892,7 +900,12 @@ function DevicesSection({
         }
         viewAll={{ to: '/infrastructure' }}
       />
-      <DeviceCards devices={devices} health={health} healthLoading={healthLoading} refreshKey={refreshKey} />
+      <DeviceCards
+        devices={devices.slice(0, DEVICE_CARDS)}
+        health={health}
+        healthLoading={healthLoading}
+        refreshKey={refreshKey}
+      />
     </section>
   );
 }
@@ -936,5 +949,21 @@ function HistoryFootnote({
         </Link>
       )}
     </p>
+  );
+}
+
+/** Where a card has nothing of its own to list, but the bell counts something the monitors' states do not say. */
+function BellRow({ alerts }: { alerts: number }) {
+  const { t } = useLanguage();
+  return (
+    <ListRows>
+      <ListRow
+        to="/insights"
+        icon={TriangleAlert}
+        iconTone="warning"
+        highlight="warning"
+        title={t('header.bell_count', { count: alerts }, `Upozornění k řešení: ${alerts}`)}
+      />
+    </ListRows>
   );
 }

@@ -164,7 +164,7 @@ describe('Metrika: heatmapa, události, korelace, odhad (W2-4)', () => {
     };
     renderMetric();
     expect((await screen.findByTestId('heatmap-since')).textContent).toBe(
-      'Měří se od 20. 9.; dny před tím v mřížce nejsou.'
+      'Měří se od 20. 9., dny před tím v mřížce nejsou.'
     );
     expect(handed.heatmap?.days.map((d) => d.day)).toEqual([`${year}-09-20`, `${year}-09-21`]);
   });
@@ -209,6 +209,19 @@ describe('Metrika: heatmapa, události, korelace, odhad (W2-4)', () => {
     expect(end && end.v !== null && end.v < 100).toBe(true);
   });
 
+  it('věta o obvyklé hodnotě ji píše s desetinnou čárkou jako dlaždice nad ní', async () => {
+    metricKey = 'cpu';
+    detailOver = { metric: { key: 'cpu', label: 'CPU', unit: '%', counter: false } };
+    series = {
+      label: 'CPU',
+      unit: '%',
+      points: minutes([18.2, 19.1, 18.2, 20.3, 21.4, 20.3, 22.5, 21.4, 20.3]),
+      distinctValues: 5,
+    };
+    renderMetric();
+    expect(await screen.findByText('Porovnáno se zvoleným obdobím, kde obvyklá hodnota je 20,3 %.')).toBeTruthy();
+  });
+
   it('souvislé metriky: nejbližších 8 a „Všechny metriky"', async () => {
     metricKey = 'cpu';
     const related = [
@@ -230,7 +243,7 @@ describe('Metrika: heatmapa, události, korelace, odhad (W2-4)', () => {
     const all = await screen.findByRole('button', { name: 'Všechny metriky (11)' });
     // The system metrics of the CPU come first, then the rest in the server's order.
     const chips = screen.getAllByRole('link').filter((a) => a.getAttribute('href')?.includes('/metric/6/'));
-    expect(chips.map((a) => a.getAttribute('href')?.split('/').pop())).toEqual([
+    expect(chips.map((a) => a.getAttribute('href')?.split('/').pop()?.replace('?range=24h', ''))).toEqual([
       'load1',
       'load5',
       'temperature_c',

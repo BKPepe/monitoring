@@ -131,6 +131,20 @@ function bk_quiet_until(?int $now = null): ?int {
 }
 
 /**
+ * Is it the time for a message that waits for the hour of the daily reminder
+ * and for the end of the quiet hours? $last_sent is bk_daily_reminder_due()'s.
+ *
+ * With the reminder in the quiet hours it goes when they end. At 22, with quiet
+ * hours from 22 to 7, the two never met and nothing went out on any day.
+ */
+function bk_daily_notice_due(string $last_sent, int $now): bool {
+    $hour = bk_setting_hour((string)get_setting('daily_reminder_hour', '8')) ?? 8;
+    $quiet = bk_quiet_until((int)strtotime(date('Y-m-d', $now) . " {$hour}:00"));
+    return bk_quiet_until($now) === null
+        && bk_daily_reminder_due($last_sent, $quiet === null ? $hour : (int)date('G', $quiet), $now);
+}
+
+/**
  * The state of a monitor has changed: opens or closes its incident and tells
  * everybody who is to hear about it.
  *
@@ -345,7 +359,7 @@ function bk_alert_subject(string $status, array $alerts): string {
  * Outlook and most webmails strip <style> and <head> on delivery, and the mail
  * would arrive unformatted. render_email_wrapper() (the digest) does the same.
  *
- * @param list<array{monitor: array<string, mixed>, status: string, reason: string, time: string}> $alerts
+ * @param list<array{monitor: array<string, mixed>, status: string, reason: string, time: string, advice?: array<string, mixed>}> $alerts
  * @param array<int, string> $still_down names of other monitors that are down
  * @return array{0: string, 1: string} subject and HTML
  */
@@ -363,11 +377,11 @@ function bk_alert_email(string $status, array $alerts, array $still_down = []): 
             : ($many ? sprintf(t('alert_group_intro'), count(bk_alert_monitor_ids($alerts))) : t('alert_email_intro')))
         . ($still_down === [] ? '' : $line(sprintf(t('alert_group_still_down'), bk_alert_names($still_down, 400))));
     // Gmail cuts a mail at about 100 kB, a box has one.
-    foreach (array_slice($alerts, 0, 50) as ['monitor' => $monitor, 'status' => $own, 'reason' => $reason, 'time' => $time]) {
+    foreach (array_slice($alerts, 0, 50) as $alert) {
+        ['monitor' => $monitor, 'status' => $own, 'reason' => $reason, 'time' => $time] = $alert;
         // A return has no error to describe.
         $reason_label = t(bk_alert_color_class($own) === 'good' ? 'alert_email_label_note' : 'alert_email_label_error');
-        // The check of a website goes by its address alone.
-        $port = str_contains((string)$monitor['target'], '://') ? null : $monitor['port'];
+        $address = bk_monitor_address((string)$monitor['type'], (string)$monitor['target'], $monitor['port'] === null ? null : (int)$monitor['port']);
         $content .= '
                                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#12121a; margin:20px 0;">
                                     <tr>
@@ -375,9 +389,10 @@ function bk_alert_email(string $status, array $alerts, array $still_down = []): 
                                             <strong>' . htmlspecialchars(t('alert_email_label_name')) . '</strong> ' . htmlspecialchars($monitor['name']) . '<br>
                                             ' . ($quiet ? '<strong>' . htmlspecialchars(t('alert_email_label_status')) . '</strong> ' . $label($own) . '<br>
                                             ' : '') . '<strong>' . htmlspecialchars(t('alert_email_label_type')) . '</strong> ' . htmlspecialchars(strtoupper($monitor['type'])) . '<br>
-                                            <strong>' . htmlspecialchars(t('alert_email_label_target')) . '</strong> ' . htmlspecialchars($monitor['target']) . ($port ? ':'.$port : '') . '<br>
+                                            <strong>' . htmlspecialchars(t('alert_email_label_target')) . '</strong> ' . htmlspecialchars($address) . '<br>
                                             <strong>' . htmlspecialchars(t('alert_email_label_changed_at')) . '</strong> ' . $time . '<br>
-                                            ' . (!empty($reason) ? '<strong>' . htmlspecialchars($reason_label) . '</strong> ' . htmlspecialchars($reason) . '<br>' : '') . '
+                                            ' . (!empty($reason) ? '<strong>' . htmlspecialchars($reason_label) . '</strong> ' . htmlspecialchars($reason) . '<br>' : '')
+                                            . (isset($alert['advice']) ? '<strong>' . htmlspecialchars(t('alert_email_label_advice')) . '</strong> ' . htmlspecialchars(bk_server_advice_line($alert['advice'])) . '<br>' : '') . '
                                         </td>
                                     </tr>
                                 </table>';
@@ -486,6 +501,47 @@ function bk_alert_text(string $channel, string $status, array $alerts, array $st
     return $text;
 }
 
+/**
+ * An alert for the chat of one person, as plain text in the language set when
+ * it is called. The first line is the subject of the e-mail, because a locked
+ * phone shows little more. The last one leads to the monitor, or to the
+ * overview when there are more of them.
+ *
+ * @param non-empty-list<array{monitor: array<string, mixed>, status: string, reason: string, time: string, advice?: array<string, mixed>}> $alerts
+ * @param array<int, string> $still_down names of other monitors that are down
+ */
+function bk_alert_own_text(string $status, array $alerts, array $still_down = []): string {
+    $text = bk_alert_subject($status, $alerts);
+    $many = count($alerts) > 1;
+    $quiet = $status === 'quiet_hours';
+    foreach ($alerts as $i => $alert) {
+        ['monitor' => $monitor, 'status' => $own, 'reason' => $reason, 'time' => $time] = $alert;
+        $line = match (true) {
+            $quiet => BK_ALERT_STATUSES[$own][0] . ' ' . substr($time, 11, 5) . " {$monitor['name']}: " . t(BK_ALERT_STATUSES[$own][2]) . ($reason === '' ? '' : ". $reason"),
+            $many => "• {$monitor['name']}" . ($reason === '' ? '' : ": $reason"),
+            default => $reason,
+        };
+        $line = mb_strimwidth($line, 0, $many ? 300 : 1500, '…', 'UTF-8');
+        if (isset($alert['advice'])) {
+            $line = ltrim("$line\n" . bk_server_advice_line($alert['advice']));
+        }
+        if (mb_strlen($text . $line, 'UTF-8') > 3000) {
+            $text .= "\n" . sprintf(t('own_text_more'), count($alerts) - $i);
+            break;
+        }
+        $text .= $line === '' ? '' : "\n$line";
+    }
+    if ($still_down !== []) {
+        $text .= "\n" . sprintf(t('alert_group_still_down'), bk_alert_names($still_down, 200));
+    }
+    // What the quiet hours held back happened at more than one time.
+    $first = $alerts[0]['time'];
+    $text .= "\n" . ($quiet ? implode(' – ', array_unique([substr($first, 0, 16), substr($alerts[count($alerts) - 1]['time'], 0, 16)])) : $first);
+    $app = bk_site_origin((string)get_setting('site_url', ''));
+    $ids = bk_alert_monitor_ids($alerts);
+    return $text . ($app === '' ? '' : "\n$app/app/" . (count($ids) === 1 ? "infrastructure/{$ids[0]}" : ''));
+}
+
 /** Slack reads these three as its own markup, a name with a "<" would vanish. */
 function bk_slack_text(string $text): string {
     return strtr($text, ['&' => '&amp;', '<' => '&lt;', '>' => '&gt;']);
@@ -496,8 +552,11 @@ function bk_slack_text(string $text): string {
  * and logs each attempt. With the status 'quiet_hours' each alert has its own,
  * and who hears only one of them gets it as if nothing had held it.
  *
- * The e-mail speaks the language of its reader. SMS, WhatsApp, the chats,
- * Pushover and PagerDuty speak Czech.
+ * The e-mail and the own chat of an account in Telegram speak the language of
+ * their reader, and they alone say what to do on the server of a service that
+ * is down (bk_server_advice()). SMS, WhatsApp, the shared chats, Pushover and
+ * PagerDuty speak Czech. One chat in Telegram hears of an alert once: what the
+ * own one was told is not repeated when a shared one is the same chat.
  *
  * @param list<array{monitor: array<string, mixed>, status: string, reason: string, time: string}> $alerts
  * @param bool $whole_run every monitor of the run has been checked. A message
@@ -509,6 +568,11 @@ function bk_alert_send(PDO $pdo, string $status, array $alerts, bool $whole_run 
     if ($whole_run && $status === 'up' && count($ids) > 1) {
         $down = $pdo->query("SELECT id, name, discord_webhook_url, slack_webhook_url, telegram_bot_token, telegram_chat_id FROM monitors
             WHERE status = 'down' AND archived_at IS NULL AND id NOT IN (" . implode(',', $ids) . ') ORDER BY name')->fetchAll(PDO::FETCH_ASSOC);
+    }
+    $advice = [];
+    if ($status === 'down') {
+        require_once __DIR__ . '/monitor_server.php';
+        $advice = bk_server_advice($pdo, $ids);
     }
     // The messages for a receiver that hears what $hears says of a monitor and
     // a status: the alerts, the names of those that are still down and the
@@ -526,18 +590,31 @@ function bk_alert_send(PDO $pdo, string $status, array $alerts, bool $whole_run 
     $admins_only = get_setting('agent_notify_admin_only', '1') === '1';
     $for_all = fn (string $status, array $monitor): bool => !($admins_only
         && (in_array($status, ['agent_offline', 'agent_online'], true) || bk_alert_from_agent($status, $monitor)));
-    $recipients = bk_alert_audience($pdo, [...$ids, ...array_column($down, 'id')],
+    $recipients = bk_alert_audience($pdo, [...$ids, ...array_column($down, 'id'), ...array_column($advice, 'serverId')],
         array_filter($alerts, fn (array $alert): bool => $for_all($alert['status'], $alert['monitor'])) === []);
     // Once per language, not once per recipient.
-    $mails = [];
+    $mails = $own_texts = [];
+    // What the own chats were told, by the bot and the chat.
+    $told = [];
+    $key = fn (array $monitor, string $status): string => ($monitor['id'] ?? 0) . " $status";
+    // Where a chat hears about a monitor: at its own address, or at the shared one.
+    $at = fn (array $monitor, string ...$keys): array => array_map(
+        fn (string $key): string => (string)(!empty($monitor[$key]) ? $monitor[$key] : get_setting($key)), $keys);
+    $bot = (string)get_setting('telegram_bot_token', '');
 
     foreach ($recipients as $rec) {
         // No channels for a monitor: the account hears nothing about it.
-        $on = fn (string $channel): array => $messages(
+        $on = fn (string $channel, ?callable $also = null): array => $messages(
             fn (array $monitor, string $status): bool => !empty($rec['monitors'][(int)($monitor['id'] ?? 0)][$channel])
-                && ($rec['role'] === 'admin' || $for_all($status, $monitor)));
+                && ($rec['role'] === 'admin' || $for_all($status, $monitor)) && ($also === null || $also($monitor, $status)));
+        // The server has its name only for who hears about it as well.
+        $advised = fn (array $message): array => array_map(function (array $alert) use ($advice, $rec): array {
+            $what = $advice[(int)($alert['monitor']['id'] ?? 0)] ?? null;
+            return $what === null ? $alert : $alert + ['advice' => isset($rec['monitors'][$what['serverId']]) ? $what : ['server' => null] + $what];
+        }, $message);
         if (!empty($rec['email'])) {
             foreach ($on('email') as [$message, $still, $as]) {
+                $message = $advised($message);
                 $mail = $mails[serialize([$message, $still])] ??= bk_render_per_lang(fn (): array => bk_alert_email($as, $message, $still));
                 [$subject, $html] = $mail(bk_recipient_lang($rec));
                 // send_email() writes the row of the log itself.
@@ -560,6 +637,19 @@ function bk_alert_send(PDO $pdo, string $status, array $alerts, bool $whole_run 
             $wa = bk_send_whatsapp((string)$rec['phone'], bk_alert_text('whatsapp', $as, $message, $still), (string)$rec['whatsapp_apikey']);
             $log($message, $as, 'whatsapp', $rec['phone'], $wa['delivery'] !== 'failed', $wa['reason'], $wa['delivery'], $wa['reply']);
         }
+
+        // The account's own chat in Telegram. Two accounts may have the same one.
+        $chat_id = (string)$rec['telegram_chat_id'];
+        $here = "$bot\n$chat_id";
+        foreach ($on('telegram', fn (array $monitor, string $status): bool => !isset($told[$here][$key($monitor, $status)])) as [$message, $still, $as]) {
+            $message = $advised($message);
+            $own_text = $own_texts[serialize([$message, $still])] ??= bk_render_per_lang(fn (): string => bk_alert_own_text($as, $message, $still));
+            $said = bk_telegram_tell($bot, $chat_id, $own_text(bk_recipient_lang($rec)));
+            $log($message, $as, 'telegram', $chat_id, $said['delivery'] !== 'failed', $said['reason'], $said['delivery']);
+            foreach ($said['delivery'] === 'failed' ? [] : $message as $alert) {
+                $told[$here][$key($alert['monitor'], $alert['status'])] = true;
+            }
+        }
     }
 
     // Public subscribers (no accounts): outage and recovery only. Agent
@@ -573,41 +663,41 @@ function bk_alert_send(PDO $pdo, string $status, array $alerts, bool $whole_run 
     // The chats get one message per event, at the monitor's own address when
     // it has one and at the shared one otherwise. Nothing is sent to an address
     // that is not complete.
-    $chat = function (string ...$keys) use ($alerts, $messages): array {
-        $at = fn (array $monitor): array => array_map(
-            fn (string $key): string => (string)(!empty($monitor[$key]) ? $monitor[$key] : get_setting($key)), $keys);
+    $chat = function (string ...$keys) use ($alerts, $messages, $at, $told, $key): array {
         $addresses = [];
         foreach ($alerts as $alert) {
-            $address = $at($alert['monitor']);
+            $address = $at($alert['monitor'], ...$keys);
             if (!in_array('', $address, true)) {
                 $addresses[implode("\n", $address)] = $address;
             }
         }
         $found = [];
-        foreach ($addresses as $address) {
-            foreach ($messages(fn (array $monitor): bool => $at($monitor) === $address) as $message) {
+        foreach ($addresses as $here => $address) {
+            foreach ($messages(fn (array $monitor, string $status): bool => $at($monitor, ...$keys) === $address
+                && !isset($told[$here][$key($monitor, $status)])) as $message) {
                 $found[] = [$address, ...$message];
             }
         }
         return $found;
     };
-    $post = function (array $message, string $as, string $channel, ?string $recipient, string $url, array $payload) use ($log): void {
+    $post = function (array $message, string $as, string $channel, string $url, array $payload) use ($log): void {
         $ok = send_webhook_post($url, json_encode($payload));
-        $log($message, $as, $channel, $recipient, $ok, $ok ? null : ($GLOBALS['last_webhook_error'] ?? null), bk_webhook_logged_delivery($ok));
+        $log($message, $as, $channel, null, $ok, $ok ? null : ($GLOBALS['last_webhook_error'] ?? null), bk_webhook_logged_delivery($ok));
     };
     foreach ($chat('discord_webhook_url') as [[$url], $message, $still, $as]) {
-        $post($message, $as, 'discord', null, $url, ['embeds' => [[
+        $post($message, $as, 'discord', $url, ['embeds' => [[
             'title' => 'Blood Kings Status Alert',
             'description' => bk_alert_text('discord', $as, $message, $still),
             'color' => ['good' => 3066993, 'warn' => 15965202, 'bad' => 15073280][bk_alert_color_class($as)],
         ]]]);
     }
     foreach ($chat('slack_webhook_url') as [[$url], $message, $still, $as]) {
-        $post($message, $as, 'slack', null, $url, ['text' => bk_alert_text('slack', $as, $message, $still)]);
+        $post($message, $as, 'slack', $url, ['text' => bk_alert_text('slack', $as, $message, $still)]);
     }
     foreach ($chat('telegram_bot_token', 'telegram_chat_id') as [[$token, $chat_id], $message, $still, $as]) {
-        $post($message, $as, 'telegram', $chat_id, "https://api.telegram.org/bot{$token}/sendMessage",
+        $said = bk_telegram_call($token, 'sendMessage',
             ['chat_id' => $chat_id, 'text' => bk_alert_text('telegram', $as, $message, $still), 'parse_mode' => 'Markdown']);
+        $log($message, $as, 'telegram', $chat_id, $said['delivery'] === 'sent', $said['reason'], $said['delivery']);
     }
 
     // Pushover: only an outage is loud.

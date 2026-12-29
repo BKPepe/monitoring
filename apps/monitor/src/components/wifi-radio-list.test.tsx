@@ -50,17 +50,23 @@ describe('WifiRadioList', () => {
     expect(screen.getByText('Přihlášení klientů: 4× WPA3 · 0× WPA2')).toBeTruthy();
   });
 
+  it('a signal with a fraction is written with a decimal comma', () => {
+    renderRadios([{ ...radio5g, signal_median: -54.5, signal_min: -75.5 }]);
+    expect(screen.getByText('-54,5 dBm')).toBeTruthy();
+    expect(screen.getByText('-75,5 dBm')).toBeTruthy();
+  });
+
   it('noise and airtime link to the history of the metric of THIS band', () => {
     renderRadios([radio5g]);
     const noise = screen.getByText('-92 dBm').closest('a');
-    const busy = screen.getByText('3.5 %').closest('a');
+    const busy = screen.getByText('3,5 %').closest('a');
     expect(noise?.getAttribute('href')).toBe('/infrastructure/omnia/metric/6/wifi_noise_5g');
     expect(busy?.getAttribute('href')).toBe('/infrastructure/omnia/metric/6/wifi_busy_5g');
   });
 
   it('the foreign part of the airtime is a sub-line of the airtime itself', () => {
     renderRadios([radio5g]);
-    expect(screen.getByText('z toho cizí provoz: 1.2 %')).toBeTruthy();
+    expect(screen.getByText('z toho cizí provoz: 1,2 %')).toBeTruthy();
   });
 
   it('an airtime that could not be measured names its reason instead of a dash', () => {
@@ -73,6 +79,17 @@ describe('WifiRadioList', () => {
     const off: WifiRadio = { radio: 'phy1-ap0', ssid: null, band: null, channel: null, clients: null };
     renderRadios([off]);
     expect(screen.getByText('Rádio je vypnuté')).toBeTruthy();
+  });
+
+  it('a radio whose driver did not answer is not called switched off, and no package is blamed', () => {
+    const asked: WifiRadio = { radio: 'phy1-ap0', ssid: null, band: null, channel: null, clients: 0 };
+    renderRadios([
+      { ...asked, phy: null, clients: null, clients_gen: null },
+      { ...asked, radio: 'phy2-ap0', phy: 'phy2' },
+    ]);
+    expect(screen.getByText('Rádio v posledním hlášení neodpovědělo')).toBeTruthy();
+    expect(screen.getAllByText('Rádio je vypnuté')).toHaveLength(1);
+    expect(screen.queryByText(/hostapd-utils/)).toBeNull();
   });
 
   it('an agent before 0.1.7 gets fewer lines, never a missing-package claim', () => {

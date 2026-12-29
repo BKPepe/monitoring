@@ -276,3 +276,54 @@ describe('Weby: stav a kód se čtou spolu', () => {
     expect([asked('monitors'), asked('websites_overview'), asked('domains')]).toEqual([3, 3, 3]);
   });
 });
+
+describe('Weby: nový web a veřejná stránka', () => {
+  /** Opens the form, fills it in and gives the body of the request that saves it. */
+  async function saveSite(hide: boolean) {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('action=session'))
+          return Promise.resolve(
+            json({ authenticated: true, user: { id: 1, username: 'a', role: 'admin' }, csrfToken: 't' })
+          );
+        if (url.includes('action=save_monitor')) {
+          bodies.push(JSON.parse(String(init?.body)));
+          return Promise.resolve(json({ success: true, id: 9 }));
+        }
+        if (url.includes('action=monitors')) return Promise.resolve(json({ monitors: WEBS }));
+        return Promise.resolve(json({}));
+      })
+    );
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Přidat nový web' }));
+    fireEvent.change(screen.getByLabelText('Název webu / služby'), { target: { value: 'Obchod' } });
+    fireEvent.change(screen.getByLabelText('URL Adresa (HTTP/HTTPS)'), { target: { value: 'obchod.example.test' } });
+    // Everybody sees a new website, so the form says it before the save.
+    const shown = screen.getByRole('checkbox', { name: 'Zobrazit na veřejné stavové stránce' }) as HTMLInputElement;
+    expect(shown.checked).toBe(true);
+    if (hide) fireEvent.click(shown);
+    fireEvent.click(screen.getByRole('button', { name: 'Uložit a spustit monitoring' }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    return bodies[0];
+  }
+
+  it('bez zásahu platí výchozí volba typu', async () => {
+    expect(await saveSite(false)).toEqual({
+      id: 0,
+      name: 'Obchod',
+      type: 'web',
+      target: 'https://obchod.example.test',
+    });
+  });
+
+  it('odškrtnutý se na veřejnou stránku nedostane', async () => {
+    expect(await saveSite(true)).toMatchObject({ name: 'Obchod', is_public: false });
+    // The choice was about that one, the next one starts as every other.
+    await waitFor(() => expect(screen.queryByLabelText('Název webu / služby')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Přidat nový web' }));
+    expect((screen.getByRole('checkbox', { name: /veřejné stavové/ }) as HTMLInputElement).checked).toBe(true);
+  });
+});

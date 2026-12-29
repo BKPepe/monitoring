@@ -20,6 +20,7 @@ Allow: /status/api.php?action=uptime_windows
 Allow: /status/api.php?action=regions
 Allow: /status/api.php?action=events
 Allow: /status/api.php?action=incidents
+Allow: /status/api.php?action=health
 Disallow: /status/api.php
 Disallow: /status/agent_api.php
 Disallow: /status/heartbeat.php

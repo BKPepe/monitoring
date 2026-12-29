@@ -76,7 +76,13 @@ const linkTraffic = {
     '30d': null,
     total: null,
   },
-  backup: { iface: 'wwan0', today: null, '7d': { rx_bytes: 1048576, tx_bytes: 1048576 }, '30d': null, total: null },
+  backup: {
+    iface: 'wwan0',
+    today: null,
+    '7d': { rx_bytes: 1.4 * 1048576, tx_bytes: 1.1 * 1048576 },
+    '30d': null,
+    total: null,
+  },
   days: 30,
   wan_down_periods: [],
   wan_down_seconds: 0,
@@ -158,6 +164,18 @@ describe('Router: záložka Síť (W2-3)', () => {
     }
   });
 
+  it('historie řádku se otevře za zvolené období', async () => {
+    const history = () =>
+      [...(document.getElementById('net-wan')?.querySelectorAll('a') ?? [])].map((a) => a.getAttribute('href'));
+    renderDetail();
+    await openTab('Síť');
+    await waitFor(() => expect(history()).toContain('/infrastructure/6/metric/6/wan_uptime?range=24h'), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole('button', { name: '7d' }));
+    await waitFor(() => expect(history()).toContain('/infrastructure/6/metric/6/wan_uptime?range=7d'));
+  });
+
   it('ztichlý router: stavy linek jsou „naposledy“ a uptime pomlčka', async () => {
     const rows = (section: string) =>
       Object.fromEntries(
@@ -186,13 +204,37 @@ describe('Router: záložka Síť (W2-3)', () => {
     expect(rows('net-lte')['Stav zálohy']).toMatch(/^Naposledy: Funkční/);
   });
 
+  it('naměřené hodnoty mají desetinnou čárku a oddělené tisíce', async () => {
+    const MB = 1048576;
+    served = {
+      ...monitor,
+      details: {
+        ...details,
+        ...{ wan_latency_ms: 12.4, wan_reconnect_count: 1234, conntrack_pct: 81.2, conntrack_count: 13312 },
+        ...{ lte_rsrp: -95.5, lte_rsrq: -10.5, lte_sinr: 7.2, lte_rssi: -65.5 },
+        wireguard_peers: [{ ...details.wireguard_peers[0], rx_bytes: 1372.16 * MB, tx_bytes: 45.6 * MB }],
+        interfaces: [{ name: 'eth2', up: true, rx_bytes: 2304 * MB, tx_bytes: 1536 }],
+      },
+    };
+    renderDetail();
+    await openTab('Síť');
+    await screen.findByRole('img', { name: /^Provoz podle linky · Dnes/ }, { timeout: 5000 });
+    const text = screen.getByRole('tabpanel').textContent!.replace(/\s/g, ' ');
+    for (const shown of ['12,4 ms', '1 234', '81,2 % (13 312)', '-95,5 dBm', '-10,5 dB', '7,2 dB', '-65,5 dBm']) {
+      expect(text).toContain(shown);
+    }
+    for (const shown of ['↓ 1,34 GB · ↑ 45,6 MB', '↓2,25 GB ↑1,5 kB', '2,5 MB']) expect(text).toContain(shown);
+    // The band of a radio is a name, not a measurement.
+    expect(text.replace(/2\.4\s?GHz/g, '')).not.toMatch(/\d\.\d/);
+  });
+
   it('SQM patří k WAN, LTE má vlastní kartu a tunely jednu kartu VPN', async () => {
     renderDetail();
     await openTab('Síť');
     await waitFor(() => expect(document.getElementById('net-wan')).not.toBeNull(), { timeout: 5000 });
     const wan = document.getElementById('net-wan') as HTMLElement;
     expect(within(wan).getByText('SQM')).toBeTruthy();
-    expect(within(wan).getByText('2500 Mbit/s')).toBeTruthy();
+    expect(within(wan).getByText('2 500 Mbit/s')).toBeTruthy();
     const lte = document.getElementById('net-lte') as HTMLElement;
     expect(within(lte).getByText('SIM')).toBeTruthy();
     expect(within(lte).getByText('připravená')).toBeTruthy();
@@ -221,8 +263,34 @@ describe('Router: záložka Síť (W2-3)', () => {
     await openTab('Síť');
     expect(await screen.findByRole('heading', { name: /Rychlost linky/ }, { timeout: 5000 })).toBeTruthy();
     expect(screen.queryByText('Kde končí rychlost linky')).toBeNull();
-    await openTab('Úložiště');
+    // This router has sent nothing about its disks.
+    expect(screen.queryByRole('tab', { name: 'Úložiště' })).toBeNull();
     expect(screen.queryByText('Síťové služby routeru')).toBeNull();
+  });
+
+  it('časy a počty jsou celými slovy, česky i anglicky', async () => {
+    const ago = (secs: number) => Math.floor(Date.now() / 1000) - secs;
+    served = {
+      ...monitor,
+      details: {
+        ...details,
+        wan_last_reconnect: ago(3 * 3600),
+        wireguard_peers: [{ interface: 'wg0', public_key: 'peer-a', latest_handshake: ago(42 * 60) }],
+        zerotier_networks: 2,
+      },
+    };
+    const value = (label: string) => screen.getByText(label).closest('div.border-b')?.textContent;
+    renderDetail();
+    await openTab('Síť');
+    expect(await screen.findByText('handshake před 42 min')).toBeTruthy();
+    expect(value('Poslední reconnect')).toContain('před 3 h');
+    expect([value('ZeroTier'), value('OpenVPN')]).toEqual(['ZeroTiersítě: 2', 'OpenVPNtunely: 1']);
+    cleanup();
+    vi.stubGlobal('localStorage', { getItem: () => 'en', setItem: () => {}, removeItem: () => {} });
+    renderDetail();
+    await openTab('Network');
+    expect(await screen.findByText('handshake 42 min ago')).toBeTruthy();
+    expect([value('ZeroTier'), value('OpenVPN')]).toEqual(['ZeroTiernetworks: 2', 'OpenVPNtunnels: 1']);
   });
 
   it('Události: protokol kontrol je odkaz na společný protokol, ne druhá kopie (W2-6)', async () => {

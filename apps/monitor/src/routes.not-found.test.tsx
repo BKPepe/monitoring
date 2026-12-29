@@ -126,13 +126,13 @@ describe('Chybová obrazovka aplikace (W1-F4)', () => {
     return (to: string) => act(() => go(to));
   }
 
-  it('jiná chyba ukáže, co se stalo - ne „Platforma byla aktualizována“', async () => {
+  it('jiná chyba ukáže, co se stalo, a neříká, že se stránka nenačetla', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     await renderBoundary(() => new TypeError("Cannot read properties of undefined (reading 'map')"));
 
     expect(await screen.findByText('Stránku se nepodařilo zobrazit')).toBeTruthy();
     expect(screen.getByText("Cannot read properties of undefined (reading 'map')")).toBeTruthy();
-    expect(screen.queryByText('Byla zjištěna aktualizace aplikace')).toBeNull();
+    expect(screen.queryByText('Stránku se nepodařilo načíst')).toBeNull();
   });
 
   it('chyba nezůstane viset: další stránka se zobrazí normálně', async () => {
@@ -143,15 +143,5 @@ describe('Chybová obrazovka aplikace (W1-F4)', () => {
     await navigate('/jina');
     expect(await screen.findByText('JINÁ STRÁNKA')).toBeTruthy();
     expect(screen.queryByText('Stránku se nepodařilo zobrazit')).toBeNull();
-  });
-
-  it('chybějící soubor starého buildu (Firefox i Safari): obrazovka aktualizace, když už se jednou obnovilo', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    await renderBoundary(() => new TypeError('error loading dynamically imported module: /app/assets/x-1.js'));
-    expect(await screen.findByText('Byla zjištěna aktualizace aplikace')).toBeTruthy();
-    cleanup();
-
-    await renderBoundary(() => new TypeError('Importing a module script failed.'));
-    expect(await screen.findByText('Byla zjištěna aktualizace aplikace')).toBeTruthy();
   });
 });

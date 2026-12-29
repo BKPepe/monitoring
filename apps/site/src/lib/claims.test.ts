@@ -61,6 +61,7 @@ const ASKED_OUTSIDE: Record<string, string | [string, string] | null> = {
   'ip-api.com': 'ip-api.com',
   'ipapi.co': 'ipapi.co',
   'oauth2.googleapis.com': 'Google',
+  't.me': null, // the link that opens a bot, only a person's browser goes there
   'www.googleapis.com': 'Google',
   'www.w3.org': null, // the namespace of an SVG and of a feed
 };

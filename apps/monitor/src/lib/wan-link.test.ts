@@ -30,6 +30,22 @@ describe('wanLinkState', () => {
     expect(wanLinkState({ wan_up: true })).toEqual({ ok: true, reason: null });
   });
 
+  it('counts a lost echo only where one has come back before', () => {
+    expect(wanLinkState({ wan_up: true, wan_internet: false, wan_internet_seen: false })).toEqual({
+      ok: true,
+      reason: null,
+    });
+    expect(wanLinkState({ wan_up: true, wan_internet: false, wan_internet_seen: true })).toEqual({
+      ok: false,
+      reason: 'no_internet',
+    });
+    expect(wanLinkState({ wan_up: false, wan_internet: false, wan_internet_seen: false, wan_proto: 'dhcp' })).toEqual({
+      ok: false,
+      reason: 'interface_down',
+    });
+    expect(wanLinkState({ wan_internet: false, wan_internet_seen: false })).toEqual({ ok: null, reason: null });
+  });
+
   it('takes no interface for the end of a failed echo', () => {
     expect(wanLinkState({ wan_up: true, wan_internet: null, wan_bad_reason: 'no_internet' })).toEqual({
       ok: null,

@@ -14,10 +14,10 @@
     "build:worker": "npm run build -w apps/worker",
     "build:monitor": "npm run build -w apps/monitor",
     "build": "npm run build -w apps/site && npm run build -w apps/worker && npm run build -w apps/monitor",
-    "lint": "eslint apps/monitor/src apps/worker/src",
+    "lint": "eslint apps/monitor/src apps/worker/src apps/site/src",
     "format:check": "prettier --check \"apps/{monitor,worker,site}/src/**/*.{ts,tsx,js,json,css}\"",
     "format": "prettier --write \"apps/{monitor,worker,site}/src/**/*.{ts,tsx,js,json,css}\"",
-    "typecheck": "tsc --noEmit -p apps/monitor/tsconfig.json && tsc --noEmit -p apps/worker/tsconfig.json",
+    "typecheck": "tsc --noEmit -p apps/monitor/tsconfig.json && tsc --noEmit -p apps/worker/tsconfig.json && tsc --noEmit -p apps/site/tsconfig.json",
     "test:php": "php apps/status/tests/run_all.php",
     "perf": "php apps/status/tests/run_perf_check.php",
     "test:react": "npm run test -w apps/monitor",
@@ -25,7 +25,8 @@
     "check:lock": "node scripts/check-lock-sync.mjs",
     "check:exports": "node scripts/check-dead-exports.mjs",
     "check:i18n-dead": "node scripts/check-dead-i18n.mjs",
-    "check:palette": "node scripts/check-raw-palette.mjs"
+    "check:palette": "node scripts/check-raw-palette.mjs",
+    "check:domain": "node scripts/check-own-domain.mjs apps/monitor/dist"
   },
   "//overrides": "undici 7.0.0-7.28.0 je high (desync odpovedi mezi uzivateli); miniflare ho ma zamcene na 7.28.0 a wrangler opravenou verzi zatim nevydal. Po KAZDE zmene tohoto bloku je nutne pregenerovat package-lock.json - `npm ci` odmita bezet, kdyz override neni promitnuty v locku, a v CI to spadne az pri instalaci. Verze jsou PRESNE, ne rozsahy: npm 10 v CI porovnava rozsahovy override s registrem, takze cizi patch (undici 7.29.1, 4. 9. 2026) shodil build bez jedine zmeny v repozitari. Hlida to scripts/check-lock-sync.mjs. sharp sleduje spodni hranici astro (7.3.3 uz chce ^0.35.4), takze s kazdou aktualizaci astro se tahle verze zvedne - neni to strop, ale pripnuty bod.",
   "overrides": {
@@ -34,11 +35,11 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.15.0",
+    "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
-    "prettier": "^3.9.6",
-    "semver": "^7.8.5",
-    "typescript-eslint": "^8.73.0",
-    "vitest": "^4.1.10"
+    "prettier": "^3.10.3",
+    "semver": "^7.8.6",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
   }
 }

@@ -7,6 +7,19 @@ import { IncidentsPage } from './incidents';
 
 const json = (body: unknown) => ({ ok: true, status: 200, json: () => Promise.resolve(body) }) as Response;
 
+const DOWN = {
+  id: 900,
+  incidentId: null,
+  monitor_id: 7,
+  monitor_name: 'Databáze',
+  status: 'open',
+  severity: 'down',
+  reason: 'Port neodpovídá',
+  started_at: '15.09.2026 08:41:06',
+  duration_secs: 7200,
+  acknowledgedBy: null,
+};
+
 /** One router down, and the incident the outage lifecycle opened for it. */
 const api = (url: string): Response => {
   if (url.includes('action=session')) {
@@ -155,6 +168,31 @@ describe('IncidentsPage', () => {
     expect(JSON.parse(String(posted?.[1]?.body))).toEqual({ monitorId: 7, reopen: true });
   });
 
+  it.each([
+    ['port je v seznamu monitorů', { target: 'db.example.test', port: 3306 }, 'Cíl: db.example.test:3306'],
+    ['bez adresy není ani prázdný „Cíl“', { target: '', port: null }, undefined],
+    ['monitor, který v seznamu není', null, 'Cíl: db.example.test'],
+  ])('adresa u výpadku: %s', async (_, listed, line) => {
+    const outage = { ...DOWN, target: listed ? listed.target : 'db.example.test', type: 'PORT' };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('action=incidents')) return json({ incidents: [outage], manualIncidents: [] });
+        if (!url.includes('action=monitors')) return api(url);
+        return json({ monitors: listed ? [{ id: 7, name: 'Databáze', type: 'port', status: 'down', ...listed }] : [] });
+      })
+    );
+    render(
+      <LanguageProvider>
+        <MemoryRouter>
+          <IncidentsPage />
+        </MemoryRouter>
+      </LanguageProvider>
+    );
+    await screen.findByRole('link', { name: 'Detail výpadku' });
+    await waitFor(() => expect(screen.queryByText(/^Cíl:/)?.textContent).toBe(line));
+  });
+
   describe('nový incident a zasažená služba', () => {
     const report = async (scope: string | null) => {
       const fetchMock = vi.fn((url: string) => Promise.resolve(api(String(url))));
@@ -168,7 +206,8 @@ describe('IncidentsPage', () => {
       );
       fireEvent.click(await screen.findByRole('button', { name: /Nahlásit nový incident|Report a new incident/ }));
       const form = document.querySelector('form') as HTMLFormElement;
-      await within(form).findByRole('option', { name: /Router - Praha/ });
+      // A router has no address, and the bracket ended with a dash.
+      await within(form).findByRole('option', { name: 'Router - Praha (openwrt)' });
       fireEvent.change(form.querySelector('input[type="text"]') as HTMLInputElement, { target: { value: 'Porucha' } });
       if (scope !== null)
         fireEvent.change(form.querySelector('select') as HTMLSelectElement, { target: { value: scope } });
@@ -190,10 +229,17 @@ describe('IncidentsPage', () => {
     });
   });
 
-  it('dlaždice počítají z vypsaných seznamů: probíhá, nepřevzato, vyřešeno', async () => {
+  it.each([
+    ['server počet neposílá', undefined, '1', '(1)'],
+    ['poslal všechny', 1, '1', '(1)'],
+    ['poslal jen nejnovější', 132, '132', '(nejnovějších 1 z 132)'],
+  ])('dlaždice: probíhá, nepřevzato, vyřešeno (%s)', async (_, resolvedTotal, resolved, heading) => {
     vi.stubGlobal(
       'fetch',
-      vi.fn((url: string) => Promise.resolve(apiClosedIncident(String(url))))
+      vi.fn(async (url: string) => {
+        const res = apiClosedIncident(String(url));
+        return String(url).includes('action=incidents') ? json({ ...(await res.json()), resolvedTotal }) : res;
+      })
     );
     render(
       <LanguageProvider>
@@ -209,6 +255,7 @@ describe('IncidentsPage', () => {
     // One outage still running, nobody took it, and one closed record in the history.
     expect(tile('Probíhá').querySelector('.figure')?.textContent).toBe('1');
     expect(tile('Nepřevzato').querySelector('.figure')?.textContent).toBe('1');
-    expect(tile('Vyřešeno').querySelector('.figure')?.textContent).toBe('1');
+    expect(tile('Vyřešeno').querySelector('.figure')?.textContent).toBe(resolved);
+    expect(screen.getByRole('heading', { name: /Historie výpadků/ }).textContent).toBe(`Historie výpadků ${heading}`);
   });
 });

@@ -6,8 +6,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as React from 'react';
 import { LanguageProvider } from '@/context/language-context';
+import { applyAccent } from '@/lib/accent-color';
 import { ADMIN_NAV, PRIMARY_NAV, isActivePath, routeMeta } from './nav-config';
 import { attentionCount, knownAttention, readFindingsSummary } from './use-shell-counts';
+import { Header } from './header';
 import { TabBar } from './tab-bar';
 import { Sidebar } from './sidebar';
 import { ShellProvider, usePageChrome, useShellChrome } from './shell-context';
@@ -33,6 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -195,6 +198,26 @@ describe('Postranní panel', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Přepnout na tmavý motiv' })[1]);
     expect(screen.getAllByRole('button', { name: 'Přepnout na světlý motiv' })).toHaveLength(2);
   });
+
+  it('barva a odkazy instalace: odmítnutý dotaz nic nesmaže a za minutu se zkusí znovu', async () => {
+    vi.useFakeTimers();
+    const asked = vi.fn(() => Promise.resolve({ ...json({ error: 'x' }), ok: false, status: 500 }));
+    vi.stubGlobal('fetch', asked);
+    applyAccent('#0ea5e9');
+    at('/', <Sidebar collapsed={false} onToggle={() => {}} isAdmin />);
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    await pass(0);
+    expect(document.getElementById('bk-accent')).toBeTruthy();
+
+    const wiki = { name: 'Wiki', url: 'https://wiki.example.test' };
+    asked.mockResolvedValue(json({ customNavLinks: [wiki], accentColor: null }));
+    await pass(60_000);
+    expect(screen.getByRole('link', { name: /Wiki/ })).toBeTruthy();
+    // The answer is there: the owner's colour is off and nobody asks again.
+    expect(document.getElementById('bk-accent')).toBeNull();
+    await pass(600_000);
+    expect(asked).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('Stránka mluví s hlavičkou (usePageChrome)', () => {
@@ -253,6 +276,28 @@ describe('Stránka mluví s hlavičkou (usePageChrome)', () => {
     });
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledOnce();
+  });
+
+  it('šipka zpět vede, kam řekne stránka, a po odchodu zase podle adresy', () => {
+    function Metric() {
+      usePageChrome({ parent: '/infrastructure/42?range=30d' });
+      return null;
+    }
+    const shell = (page: React.ReactNode) => (
+      <LanguageProvider>
+        <MemoryRouter initialEntries={['/infrastructure/42/metric/42/cpu?range=90d']}>
+          <ShellProvider>
+            <Header />
+            {page}
+          </ShellProvider>
+        </MemoryRouter>
+      </LanguageProvider>
+    );
+    const back = () => screen.getByRole('link', { name: 'Zpět' }).getAttribute('href');
+    const { rerender } = render(shell(<Metric />));
+    expect(back()).toBe('/infrastructure/42?range=30d');
+    rerender(shell(null));
+    expect(back()).toBe('/infrastructure/42');
   });
 
   it('mimo shell (veřejná stránka, testy) nedělá nic', () => {

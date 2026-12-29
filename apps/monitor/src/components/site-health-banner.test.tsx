@@ -75,7 +75,8 @@ describe('SiteHealthBanner', () => {
   });
 
   it('čistý config.php a procházející kontrola API: mlčí', async () => {
-    serve({ configOutput: null, selfCheck: selfCheck({ state: 'ok', failures: 0, since: null, reason: null }) });
+    const ok = selfCheck({ state: 'ok', failures: 0, since: null, reason: null });
+    serve({ configOutput: null, selfCheck: ok, missingFiles: [] });
     renderBanner();
     await vi.waitFor(() => expect(urls.length).toBe(1));
     expect(screen.queryByRole('alert')).toBeNull();
@@ -117,13 +118,24 @@ describe('SiteHealthBanner', () => {
   });
 
   it('bez adresy webu kontrola neběží, a to se řekne', async () => {
-    serve({ configOutput: null, selfCheck: selfCheck({ state: 'unconfigured', url: null, failures: 0 }) });
+    const off = selfCheck({ state: 'unconfigured', url: null, failures: 0 });
+    serve({ configOutput: null, selfCheck: off, missingFiles: [] });
     renderBanner();
 
     const banner = await screen.findByRole('alert');
     expect(banner.className).toContain('border-warning');
     expect(banner.textContent).toContain('Kontrola vlastního API neběží');
     expect(banner.textContent).toContain('site_url');
+  });
+
+  it('skryté soubory, které na serveru chybí, vyjmenuje', async () => {
+    serve({ configOutput: null, selfCheck: null, missingFiles: ['.htaccess', '.user.ini'] });
+    renderBanner();
+
+    const banner = await screen.findByRole('alert');
+    expect(banner.className).toContain('border-warning');
+    expect(banner.textContent).toContain('Na serveru chybí skryté soubory');
+    expect(banner.textContent).toContain('Ve složce status/ chybí: .htaccess, .user.ini.');
   });
 
   it('nepovedená kontrola se ohlásí, nemlčí', async () => {

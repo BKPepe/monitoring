@@ -286,6 +286,47 @@ describe('Odchozí zprávy', () => {
     expect(table.getByText('admin@example.com')).toBeTruthy();
   });
 
+  it('nepovedená starší stránka nechá tabulku a řekne to pod ní', async () => {
+    let broken = true;
+    serve((url) => {
+      if (!url.includes('before_id=1')) return json(page({ nextCursor: 1 }));
+      return broken
+        ? ({ ok: false, status: 500, json: () => Promise.resolve({ error: 'DB je pryč' }) } as Response)
+        : json(page({ entries: [row({ id: 0, recipient: 'druhy@example.com' })], nextCursor: null }));
+    });
+    renderPage();
+    await screen.findByRole('table');
+    fireEvent.click(screen.getByRole('button', { name: 'Načíst starší' }));
+
+    const said = await screen.findByRole('alert');
+    expect(said.textContent).toMatch(/Starší zprávy.*DB je pryč/);
+    const table = within(screen.getByRole('table'));
+    expect(table.getByText('admin@example.com')).toBeTruthy();
+    expect(screen.getByRole('table').compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    broken = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Načíst starší' }));
+    expect(await table.findByText('druhy@example.com')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('s novým filtrem chyba starší stránky zmizí', async () => {
+    serve((url) =>
+      url.includes('before_id=1')
+        ? ({ ok: false, status: 500, json: () => Promise.resolve({ error: 'DB je pryč' }) } as Response)
+        : json(page({ nextCursor: 1 }))
+    );
+    renderPage();
+    await screen.findByRole('table');
+    fireEvent.click(screen.getByRole('button', { name: 'Načíst starší' }));
+    await screen.findByRole('alert');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jen neodeslané a nepotvrzené' }));
+    await waitFor(() => expect(screen.queryByRole('table')).toBeNull());
+    expect(await screen.findByRole('table')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('selhání načtení se ukáže a tabulka nepředstírá prázdný protokol', async () => {
     serve(() => ({ ok: false, status: 500, json: () => Promise.resolve({ error: 'DB je pryč' }) }) as Response);
     renderPage();
@@ -409,7 +450,7 @@ describe('Odchozí zprávy', () => {
   it('nepotvrzená zpráva není odeslaná: jantarový štítek a důvod', async () => {
     // The owner's case: mail() took the message and CallMeBot answered 2xx, the
     // log said "Odesláno", and nothing arrived.
-    const why = "Handed to the hosting's mail(); nothing confirmed delivery. SMTP not configured: missing smtp_host.";
+    const why = "Handed to the hosting's mail(), nothing confirmed delivery. SMTP not configured: missing smtp_host.";
     serve(() =>
       json(
         page({
@@ -476,7 +517,7 @@ describe('Odchozí zprávy', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('ODPOVĚĎ POSKYTOVATELE');
     expect(dialog.textContent).toContain('250 queued as 4ABC123');
-    expect(dialog.textContent).toContain('doručení do telefonu či schránky nepotvrzuje');
+    expect(dialog.textContent).toContain('Doručení do telefonu či schránky nepotvrzuje');
     // A recorded row is not the legacy one.
     expect(dialog.textContent).not.toContain('odvozený');
   });

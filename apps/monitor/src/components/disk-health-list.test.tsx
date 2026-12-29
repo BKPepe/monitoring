@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { LanguageProvider } from '@/context/language-context';
-import type { AgentTools, StorageDisk } from '@/api/types';
+import type { AgentTools, StorageDisk, StorageHistoryDay } from '@/api/types';
 import omnia from '@/api/omnia-router.fixture';
 import { DiskHealthList } from './disk-health-list';
 
@@ -14,6 +14,8 @@ function renderList(props: {
   tools?: AgentTools | null;
   writeRates?: Record<string, number | null>;
   monitorId?: number | null;
+  limit?: number;
+  mounts?: boolean;
 }) {
   return render(
     <LanguageProvider>
@@ -23,6 +25,29 @@ function renderList(props: {
 }
 
 const sda = omnia.diskSda;
+
+/** A day of the reader's calendar as the history writes it, `ago` days before today. */
+function dayAgo(ago: number): string {
+  const day = new Date();
+  day.setDate(day.getDate() - ago);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+}
+
+/** Opens the history of the Omnia's disk, with these days in it. */
+function openHistory(daily: Partial<StorageHistoryDay>[]) {
+  const history = structuredClone(omnia.storageHistory);
+  const day = history.disks[0].daily[0];
+  history.disks[0].daily = daily.map((d) => ({ ...day, ...d }));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => Promise.resolve(json(history)))
+  );
+  renderList({ disks: [sda], monitorId: 6 });
+  fireEvent.click(screen.getByText('Historie disku'));
+}
+
+const GIB = 1073741824;
 
 describe('DiskHealthList', () => {
   afterEach(() => {
@@ -40,7 +65,24 @@ describe('DiskHealthList', () => {
   it('the power cycles say how many of them ended uncleanly', () => {
     renderList({ disks: [sda] });
     expect(screen.getByText('230')).toBeTruthy();
-    expect(screen.getByText('z toho 227 nečistých vypnutí')).toBeTruthy();
+    expect(screen.getByText('z toho 227 nečistých vypnutí').className).toContain('text-warning');
+    cleanup();
+    // One in four is no router without a shutdown.
+    renderList({ disks: [{ ...sda, smart: { ...sda.smart!, unsafe_shutdowns: 58 } }] });
+    expect(screen.getByText('z toho 58 nečistých vypnutí').className).not.toContain('text-warning');
+  });
+
+  it('the wear of a disk is coloured from the level the weekly report warns at', () => {
+    for (const [wear, colour] of [
+      [40, null],
+      [85, 'text-warning'],
+      [95, 'text-down'],
+    ] as const) {
+      renderList({ disks: [{ ...sda, smart: { ...sda.smart!, wear_pct: wear, wear_source: null } }] });
+      const shown = screen.getByText(new RegExp(`${wear} %`));
+      expect(/text-(warning|down)/.exec(shown.className)?.[0] ?? null).toBe(colour);
+      cleanup();
+    }
   });
 
   it('a counter the disk reports is listed with its value', () => {
@@ -115,7 +157,10 @@ describe('DiskHealthList', () => {
 
   it('the current write rate comes from disk_devices, matched by device name', () => {
     renderList({ disks: [sda], writeRates: { sda: 2048 } });
-    expect(screen.getByText('2.0 MB/s')).toBeTruthy();
+    expect(screen.getByText('2 MB/s')).toBeTruthy();
+    cleanup();
+    renderList({ disks: [sda], writeRates: { sda: 1536 } });
+    expect(screen.getByText('1,5 MB/s')).toBeTruthy();
   });
 
   it('an eMMC shows both life codes as ranges and the reserve-block state', () => {
@@ -127,7 +172,14 @@ describe('DiskHealthList', () => {
       smart: { state: 'not_applicable' },
     };
     renderList({ disks: [emmc] });
-    expect(screen.getByText('Opotřebení eMMC: 10–20 % (typ A), 0–10 % (typ B) · rezervní bloky v normě')).toBeTruthy();
+    const line = screen.getByText('Opotřebení eMMC: 10–20 % (typ A), 0–10 % (typ B) · rezervní bloky v normě');
+    expect(line.className).toContain('text-muted-foreground');
+    cleanup();
+    renderList({ disks: [{ ...emmc, emmc: { life_a: 11, life_b: 1, pre_eol: 1 } }] });
+    expect(screen.getByText(/^Opotřebení eMMC/).className).toContain('text-down');
+    cleanup();
+    renderList({ disks: [{ ...emmc, emmc: { life_a: 2, life_b: 1, pre_eol: 3 } }] });
+    expect(screen.getByText(/rezervní bloky téměř vyčerpané/).className).toContain('text-down');
   });
 
   it('the history is asked for only when a reader opens it', async () => {
@@ -168,20 +220,27 @@ describe('DiskHealthList', () => {
   });
 
   it('a counter that has not moved for days says so once the history is loaded', async () => {
-    const history = structuredClone(omnia.storageHistory);
-    const day = history.disks[0].daily[0];
-    history.disks[0].daily = ['2026-09-21', '2026-09-20', '2026-09-19', '2026-09-18'].map((d) => ({ ...day, day: d }));
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => Promise.resolve(json(history)))
-    );
-
-    renderList({ disks: [sda], monitorId: 6 });
-    fireEvent.click(screen.getByText('Historie disku'));
+    openHistory(['2026-09-21', '2026-09-20', '2026-09-19', '2026-09-18'].map((day) => ({ day })));
     // runtime_bad_blocks is 3 on every one of the four days.
     await waitFor(() => expect(screen.getByText('beze změny 4 dny')).toBeTruthy());
     // A counter at zero gets no such note: it never had anything to hold.
     expect(screen.queryAllByText('beze změny 4 dny')).toHaveLength(1);
+  });
+
+  it('the days a counter holds are those of the calendar, also over a silent router', async () => {
+    openHistory([
+      { day: '2026-09-21' },
+      { day: '2026-09-20' },
+      { day: '2026-09-02' },
+      { day: '2026-09-01', runtimeBadBlocks: 2 },
+    ]);
+    // Three days were stored, twenty have passed since it moved.
+    await waitFor(() => expect(screen.getByText('beze změny 20 dní')).toBeTruthy());
+  });
+
+  it('a history without a single value says so instead of opening into nothing', async () => {
+    openHistory([{ tempMax: null, hostWrittenBytes: null, wearPct: null }]);
+    await waitFor(() => expect(screen.getByText('Zatím žádné měření.')).toBeTruthy());
   });
 
   it('the daily writes chart is named for a day, not for the disk`s life (R299)', async () => {
@@ -197,48 +256,71 @@ describe('DiskHealthList', () => {
   });
 
   it('the 7-day write average marks a day a router restart cut short', async () => {
-    const history = structuredClone(omnia.storageHistory);
-    const day = history.disks[0].daily[0];
-    history.disks[0].daily = [
-      { ...day, day: '2026-09-21', hostWrittenBytes: 1073741824, hostWrittenPartial: true },
-      { ...day, day: '2026-09-20', hostWrittenBytes: 3221225472, hostWrittenPartial: false },
-    ];
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => Promise.resolve(json(history)))
-    );
-
-    renderList({ disks: [sda], monitorId: 6 });
-    fireEvent.click(screen.getByText('Historie disku'));
-    await waitFor(() => expect(screen.getByText(/za 7 dní průměrně 2\.0 GB denně/)).toBeTruthy());
+    openHistory([
+      { day: dayAgo(1), hostWrittenBytes: GIB, hostWrittenPartial: true },
+      { day: dayAgo(2), hostWrittenBytes: 3 * GIB, hostWrittenPartial: false },
+    ]);
+    await waitFor(() => expect(screen.getByText(/za 7 dní průměrně 2 GB denně/)).toBeTruthy());
     expect(screen.getByText(/den neúplný \(restart routeru\)/)).toBeTruthy();
   });
 
-  it('the 7-day write average leaves out today, which is not over yet', async () => {
+  it('the 7-day write average takes the last seven days, and not the one that is not over yet', async () => {
+    openHistory([
+      // Early in the day.
+      { day: dayAgo(0), hostWrittenBytes: GIB / 4 },
+      { day: dayAgo(1), hostWrittenBytes: GIB },
+      { day: dayAgo(7), hostWrittenBytes: 3 * GIB },
+      // From before the router fell silent for a while.
+      { day: dayAgo(8), hostWrittenBytes: 90 * GIB },
+      { day: dayAgo(30), hostWrittenBytes: 90 * GIB },
+    ]);
+    await waitFor(() => expect(screen.getByText(/za 7 dní průměrně 2 GB denně/)).toBeTruthy());
+  });
+
+  it('sizes, writes and shares are written with a decimal comma', async () => {
+    const partitions = [{ ...sda.partitions![0], size_bytes: 7.25 * GIB, used_pct: 19.4 }];
+    const smart = { ...sda.smart!, written_bytes: 1.5 * 1024 * GIB, power_on_hours: 24 * 1000 };
     const history = structuredClone(omnia.storageHistory);
-    const day = history.disks[0].daily[0];
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    // Early in the day: 256 MB so far today, 2 GB on each of the two days before.
-    history.disks[0].daily = [
-      { ...day, day: today, hostWrittenBytes: 268435456, hostWrittenPartial: false },
-      { ...day, day: '2026-09-20', hostWrittenBytes: 2147483648, hostWrittenPartial: false },
-      { ...day, day: '2026-09-19', hostWrittenBytes: 2147483648, hostWrittenPartial: false },
-    ];
+    history.disks[0].daily = [{ ...history.disks[0].daily[0], day: dayAgo(1), hostWrittenBytes: 1.7 * GIB }];
     vi.stubGlobal(
       'fetch',
       vi.fn(() => Promise.resolve(json(history)))
     );
-
-    renderList({ disks: [sda], monitorId: 6 });
+    const { container } = renderList({ disks: [{ ...sda, size_bytes: 14.5 * GIB, partitions, smart }], monitorId: 6 });
     fireEvent.click(screen.getByText('Historie disku'));
-    await waitFor(() => expect(screen.getByText(/za 7 dní průměrně 2\.0 GB denně/)).toBeTruthy());
+    expect(await screen.findByText(/^za 7 dní průměrně 1,7 GB denně/)).toBeTruthy();
+    const text = container.textContent!.replace(/\s/g, ' ');
+    for (const shown of ['14,5 GB', '1,5 TB', 'průměrně 1,54 GB denně', '7,25 GB', '19,4 %'])
+      expect(text).toContain(shown);
   });
 
   it('the partitions of the disk are listed with how full they are', () => {
     renderList({ disks: [sda] });
     expect(screen.getByText('/')).toBeTruthy();
     expect(screen.getByText('19 %')).toBeTruthy();
+  });
+
+  it('a partition says how full it is by its monitor`s limit, and nothing it does not know', () => {
+    const part = { name: 'sda1', size_bytes: 120033075200, mount: '/srv', fstype: 'ext4', used_pct: 92 };
+    const show = (partition: Partial<typeof part> & { mount?: string | null }, more = {}) => {
+      renderList({ disks: [{ ...sda, partitions: [{ ...part, ...partition } as typeof part] }], ...more });
+      const text = document.body.textContent ?? '';
+      const meter = screen.queryByRole('meter');
+      const colour = /bg-(warning|down)/.exec(meter?.innerHTML ?? '')?.[1] ?? null;
+      cleanup();
+      return { text, meter: meter !== null, colour };
+    };
+    expect(show({})).toMatchObject({ meter: true, colour: 'down' });
+    expect(show({}, { limit: 98 })).toMatchObject({ meter: true, colour: 'warning' });
+    // Full by construction, so it has no meter and no colour.
+    const image = show({ mount: '/rom', fstype: 'squashfs', used_pct: 100 });
+    expect(image).toMatchObject({ meter: false });
+    expect(image.text).toContain('jen pro čtení');
+    expect(image.text).not.toContain('100 %');
+    // Without the list of what is mounted nobody knows that this one is not.
+    const loose = { mount: null, used_pct: null } as unknown as Partial<typeof part>;
+    expect(show(loose).text).toContain('nepřipojený');
+    expect(show(loose, { mounts: false }).text).toContain('neměřeno');
+    expect(show(loose, { mounts: false }).text).not.toContain('nepřipojený');
   });
 });

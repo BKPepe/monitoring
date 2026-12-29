@@ -29,7 +29,7 @@ export function UnsubscribePage() {
       setState('done');
     } catch (err) {
       setState('error');
-      setError(err instanceof Error ? err.message : t('pubsub.failed', 'Odhlášení se nepodařilo.'));
+      setError(err instanceof Error ? err.message : t('common.failed', 'Odhlášení se nepodařilo.'));
     }
   };
 

@@ -70,11 +70,11 @@ describe('i18n slovník', () => {
   });
 
   it('nenechává anglický titulek na české straně', () => {
-    // Four headings shipped with English on BOTH sides, so a Czech admin read
-    // "Status Overview", "Executive Summary", "System Insights" and
-    // "AI Insights" in an otherwise Czech page. The keys below must differ -
-    // a translation identical to the English one is what the bug looked like.
-    const bilingual = ['dashboard.title', 'asset.summary_title', 'dashboard.insights_title', 'nav.insights'];
+    // Headings shipped with English on BOTH sides, so a Czech admin read
+    // "Status Overview", "Executive Summary" and "AI Insights" in an otherwise
+    // Czech page. The keys below must differ - a translation identical to the
+    // English one is what the bug looked like.
+    const bilingual = ['dashboard.title', 'asset.summary_title', 'nav.insights'];
     const sameOnBothSides: string[] = [];
 
     for (const key of bilingual) {
@@ -124,5 +124,52 @@ describe('i18n slovník', () => {
     }
 
     expect(incomplete).toEqual([]);
+  });
+
+  it('píše věty bez středníků', () => {
+    // House style: two sentences, or a comma with a conjunction. The texts come
+    // from the source without its comments, so only what people read counts.
+    const start = dictionarySource.indexOf('const translations');
+    const help = readFileSync(join(SRC, 'lib/metric-help.ts'), 'utf8');
+    const texts = [dictionarySource.slice(start, dictionarySource.indexOf('\n};', start)), help].map((source) =>
+      Array.from(
+        source
+          .replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')
+          .matchAll(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`[^`]*`/g),
+        (m) => m[0]
+      )
+    );
+
+    // An empty read would pass every rule.
+    expect(texts[0].length).toBeGreaterThan(5000);
+    expect(texts[1].length).toBeGreaterThan(100);
+    expect(texts.flat().filter((text) => text.includes(';'))).toEqual([]);
+  });
+
+  it('desetinné místo píše česky čárkou a anglicky tečkou', () => {
+    const said = (lang: string) =>
+      Array.from(
+        dictionarySource.matchAll(new RegExp(`\\b${lang}:\\s*('(?:[^'\\\\]|\\\\.)*'|"[^"]*")`, 'g')),
+        (m) => m[1]
+      );
+    const unit = '\\s?(?:%|GHz|MHz|[kKMGT]B|[kMG]bit|ms|°C|dBm?|V|W)(?![A-Za-z])';
+
+    expect([said('cs').length, said('en').length].every((n) => n > 2900)).toBe(true);
+    expect(said('cs').filter((text) => new RegExp(`\\d\\.\\d+${unit}`).test(text))).toEqual([]);
+    expect(said('en').filter((text) => new RegExp(`\\d,\\d{1,2}${unit}`).test(text))).toEqual([]);
+  });
+
+  it('čísla na obrazovku nepíše přes toFixed', () => {
+    // It writes a decimal point whatever the language is. These four draw a
+    // shape, round, or fill a CSV. Everything else goes through metric-format.
+    const own = [
+      'components/public/country-flag.tsx',
+      'components/sparkline.tsx',
+      'lib/percent.ts',
+      'pages/reports.tsx',
+    ];
+    const files = walk(SRC).filter((file) => readFileSync(file, 'utf8').includes('.toFixed('));
+
+    expect(files.map((file) => file.slice(SRC.length + 1)).sort()).toEqual(own);
   });
 });

@@ -1,4 +1,5 @@
 import type { TimelineEvent } from '@/data/model';
+import { stampText, windowText } from './public-time';
 
 /**
  * Turning an event log into something a person reads (C-10).
@@ -98,9 +99,10 @@ export function collapseRuns(events: readonly TimelineEvent[], minRun = 2): Time
 /**
  * When a run happened, as briefly as it can be said: "19:03–19:22" within
  * one day, the dates too across midnight, and the server's own texts when
- * the times cannot be read.
+ * the times cannot be read. A visitor of the public page (`visitorNow`) reads
+ * it the way that page writes every other time.
  */
-export function runSpan(events: readonly TimelineEvent[], lang: string): string {
+export function runSpan(events: readonly TimelineEvent[], lang: string, visitorNow: number | null = null): string {
   if (events.length === 0) return '';
   const times = events.map(timeOf);
   if (times.some((t) => Number.isNaN(t))) {
@@ -110,13 +112,14 @@ export function runSpan(events: readonly TimelineEvent[], lang: string): string 
   }
   const from = new Date(Math.min(...times));
   const to = new Date(Math.max(...times));
+  const oneMoment = from.getTime() === to.getTime();
+  if (visitorNow !== null)
+    return oneMoment ? stampText(from, visitorNow, lang) : windowText(from, to, visitorNow, lang);
   const locale = lang === 'en' ? 'en-GB' : 'cs-CZ';
   const clock = (d: Date) => d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
   const date = (d: Date) => d.toLocaleDateString(locale, { day: 'numeric', month: 'numeric' });
   if (from.toDateString() === to.toDateString()) {
-    return from.getTime() === to.getTime()
-      ? `${date(from)} ${clock(from)}`
-      : `${date(from)} ${clock(from)}–${clock(to)}`;
+    return oneMoment ? `${date(from)} ${clock(from)}` : `${date(from)} ${clock(from)}–${clock(to)}`;
   }
   return `${date(from)} ${clock(from)} – ${date(to)} ${clock(to)}`;
 }

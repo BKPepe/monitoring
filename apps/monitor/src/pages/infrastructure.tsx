@@ -8,7 +8,7 @@ import {
   type AssetStatus,
 } from '@/lib/asset-filter';
 import { servicesOn } from '@/lib/monitor-server';
-import { monitorTypeLabel, normalizeMonitorType } from '@/lib/monitor-type';
+import { monitorAddress, monitorTypeLabel, normalizeMonitorType, ownCategory } from '@/lib/monitor-type';
 import { monitorStatusKey, statusKeyOf, statusLabel, type StatusKey } from '@/lib/status';
 import {
   Boxes,
@@ -40,6 +40,7 @@ import { Panel } from '@/components/ui/panel';
 import { Pill } from '@/components/ui/pill';
 import { IconTile } from '@/components/ui/icon-tile';
 import { FilterPills, type FilterOption, type FilterTone } from '@/components/filter-pills';
+import { ConvertToAgent } from '@/components/infrastructure/convert-to-agent';
 import { DeviceCard } from '@/components/infrastructure/device-card';
 import {
   MonitorEditDialog,
@@ -50,13 +51,13 @@ import { useFleetHealth } from '@/api/use-fleet-health';
 import { usePageChrome } from '@/components/layout/shell-context';
 import { Button, tapArea } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { apiBody, appApi, type ApiAsset, type ApiMonitor } from '@/api/app-api';
+import { apiAnswer, appApi, type ApiAsset, type ApiMonitor } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { CollectionIssuesBanner } from '@/components/collection-issues-banner';
 import { everyWhileVisible } from '@/lib/every-while-visible';
 import { settingsCame } from '@/lib/monitor-form';
-import { ask, confirmed, tell } from '@/lib/ask';
+import { confirmed, tell } from '@/lib/ask';
 import { cn, formatRelative } from '@/lib/utils';
 import { LoadingState, ErrorState, EmptyState } from '@/components/ui/states';
 
@@ -117,15 +118,18 @@ export function InfrastructurePage() {
   // The tab outlives the dialog, as it always has, and ?tab=advanced sets it.
   const [editor, setEditor] = React.useState<{ monitor: ApiMonitor | null } | null>(null);
   const [activeTab, setActiveTab] = React.useState<MonitorEditTab>('general');
-  const [presets, setPresets] = React.useState<MonitorPreset[]>([]);
+  // Null until they come. An editor that opens without them asks again.
+  const [presets, setPresets] = React.useState<MonitorPreset[] | null>(null);
+  const presetsWanted = presets === null && editor !== null;
   React.useEffect(() => {
+    if (!presetsWanted) return;
     fetch('/status/api.php?action=presets', { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (Array.isArray(d?.presets)) setPresets(d.presets);
       })
       .catch(() => {});
-  }, []);
+  }, [presetsWanted]);
 
   const [rawMonitors, setRawMonitors] = React.useState<ApiMonitor[]>([]);
   const [monitorsError, setMonitorsError] = React.useState<string | null>(null);
@@ -252,32 +256,32 @@ export function InfrastructurePage() {
     if (editDeepLinkDone.current || !monitorsLoaded || sessionLoading) return;
     editDeepLinkDone.current = true;
     const params = new URLSearchParams(window.location.search);
-    // ?add=1 from the dashboard's first-run card: the empty add form, once.
-    // The parameter goes, so a reload or the back button does not reopen it.
+    if (!params.has('add') && !params.has('edit')) return;
+    // The dialog opens once. Left in the address, the parameters opened it
+    // again with every reload and with the back button.
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        for (const key of ['add', 'edit', 'tab']) next.delete(key);
+        return next;
+      },
+      { replace: true }
+    );
+    if (!isAdmin) return;
+    // ?add=1 from the dashboard's first-run card: the empty add form.
     if (params.get('add') === '1') {
-      if (isAdmin) handleStartAddRef.current();
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          next.delete('add');
-          return next;
-        },
-        { replace: true }
-      );
+      handleStartAddRef.current();
       return;
     }
-    const editIdStr = params.get('edit');
-    if (editIdStr && isAdmin) {
-      const editId = parseInt(editIdStr, 10);
-      if (!isNaN(editId)) {
-        // ?tab=advanced opens the agent tab straight away - the device detail links
-        // there to switch Remote Actions on.
-        const openAdvanced = params.get('tab') === 'advanced';
-        setTimeout(() => {
-          handleStartEditRef.current(editId);
-          if (openAdvanced) setActiveTab('advanced');
-        }, 200);
-      }
+    const editId = parseInt(params.get('edit') ?? '', 10);
+    if (!isNaN(editId)) {
+      // ?tab=advanced opens the agent tab straight away - the device detail links
+      // there to switch Remote Actions on.
+      const openAdvanced = params.get('tab') === 'advanced';
+      setTimeout(() => {
+        handleStartEditRef.current(editId);
+        if (openAdvanced) setActiveTab('advanced');
+      }, 200);
     }
   }, [monitorsLoaded, sessionLoading, isAdmin, setSearchParams]);
 
@@ -333,7 +337,7 @@ export function InfrastructurePage() {
     const groupOrder: string[] = [];
     const groups = new Map<string, AssetNode[]>();
     for (const m of rawMonitors) {
-      const catName = m.category || 'Ostatní';
+      const catName = ownCategory(m.category) || t('common.other', 'Ostatní');
       const node: AssetNode = {
         // The node key MUST be the monitor id: several monitors can share an
         // asset (agent-side checks run under their router's asset), and with
@@ -346,7 +350,7 @@ export function InfrastructurePage() {
         icon: null,
         status: m.status,
         monitorCount: 1,
-        hostname: m.hostname ?? m.target,
+        hostname: m.hostname ?? monitorAddress(m),
         // Only evidence of an agent counts - the type alone used to be enough,
         // so a VPS whose agent never ran was shown with an agent.
         hasAgent: m.agentLastSeen != null || Boolean(m.details?.agent_version),
@@ -363,7 +367,7 @@ export function InfrastructurePage() {
     }
 
     return groupOrder.map((name) => ({ name, assets: groups.get(name)! }));
-  }, [rawMonitors]);
+  }, [rawMonitors, t]);
 
   // A fresh form for a new monitor. A function of its own, because the
   // dashboard's first-run card opens it too (?add=1).
@@ -419,13 +423,13 @@ export function InfrastructurePage() {
   // for every state, "Neznámý" for the agent-side 'unknown' the filter
   // matches as one (never reported and gone quiet alike).
   const statusWord = (status: AssetStatus) =>
-    status === 'unknown' ? t('status.unknown', 'Neznámý') : statusLabel(statusKeyOf(status), t);
+    status === 'unknown' ? t('common.unknown', 'Neznámý') : statusLabel(statusKeyOf(status), t);
   // Counts of what the list holds right now, per state - after the type
   // filter, so "Výpadek 1" is what a click on it will show.
   const statusCounts = new Map<AssetStatus, number>();
   for (const a of typedAssets) statusCounts.set(a.status, (statusCounts.get(a.status) ?? 0) + 1);
   const statusOptions: FilterOption<AssetStatus | 'all'>[] = [
-    { value: 'all', label: t('infra.filter_all', 'Vše'), count: typedAssets.length },
+    { value: 'all', label: t('common.all', 'Vše'), count: typedAssets.length },
     ...STATUS_ORDER.filter((s) => (statusCounts.get(s) ?? 0) > 0 || s === activeStatus).map((s) => ({
       value: s,
       label: statusWord(s),
@@ -438,7 +442,7 @@ export function InfrastructurePage() {
     if (parseTypeFilter(a.type)) typeCounts.set(a.type, (typeCounts.get(a.type) ?? 0) + 1);
   }
   const typeOptions: FilterOption<string>[] = [
-    { value: 'all', label: t('infra.filter_all', 'Vše'), count: allAssets.length },
+    { value: 'all', label: t('common.all', 'Vše'), count: allAssets.length },
     ...[...typeCounts.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([type, count]) => ({ value: type, label: monitorTypeLabel(type, t), count, icon: typeIcon(type) })),
@@ -472,7 +476,7 @@ export function InfrastructurePage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={t('infra.title', 'Infrastruktura')}
+        title={t('nav.infrastructure', 'Infrastruktura')}
         subtitle={
           summary ?? t('infra.subtitle', 'Servery, routery, weby, herní a hlasové služby - každé sledované zařízení.')
         }
@@ -522,58 +526,7 @@ export function InfrastructurePage() {
                 <Link to={`/infrastructure/${m.id}`} className="min-w-0 flex-1 truncate font-semibold hover:underline">
                   {m.name}
                 </Link>
-                {isAdmin && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="text-xs font-semibold"
-                    onClick={async () => {
-                      const guess =
-                        (m.monitoredProcesses ?? '').split(',')[0]?.trim() ||
-                        GAME_PROCESS[m.type] ||
-                        m.name.toLowerCase().split(' ')[0];
-                      const convert = t('infra.unreachable_convert', 'Převést na kontrolu agentem');
-                      const proc = await ask({
-                        text: convert,
-                        action: convert,
-                        field: {
-                          label: t(
-                            'infra.unreachable_prompt',
-                            'Název procesu, který má agent kontrolovat (např. kresd, openvpn, mosquitto):'
-                          ),
-                          value: guess,
-                          required: true,
-                        },
-                      });
-                      if (!proc) return;
-                      const res = await fetch('/status/api.php?action=convert_to_agent_check', {
-                        method: 'POST',
-                        credentials: 'include',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ id: m.id, process: proc.trim() }),
-                      }).catch(() => null);
-                      // No try around this click handler: an unreadable answer
-                      // becomes the text of the message instead of a silent rejection.
-                      const data = res
-                        ? await apiBody(res).catch((e: unknown) => ({
-                            error: e instanceof Error ? e.message : String(e),
-                          }))
-                        : {};
-                      if (!res || !res.ok || data.error) {
-                        await tell(
-                          data.error ||
-                            (res
-                              ? `HTTP ${res.status}`
-                              : t('infra.save_failed_network', 'Uložení selhalo - zkontrolujte připojení.'))
-                        );
-                        return;
-                      }
-                      loadMonitors();
-                    }}
-                  >
-                    {t('infra.unreachable_convert', 'Převést na kontrolu agentem')}
-                  </Button>
-                )}
+                {isAdmin && <ConvertToAgent monitor={m} onConverted={loadMonitors} />}
               </li>
             ))}
           </ul>
@@ -601,7 +554,7 @@ export function InfrastructurePage() {
               />
             </div>
             <FilterPills
-              label={t('infra.filter_status', 'Stav')}
+              label={t('common.state', 'Stav')}
               value={activeStatus ?? 'all'}
               options={statusOptions}
               onChange={(value) => setParam('status', value === 'all' ? null : value)}
@@ -809,9 +762,6 @@ function FilterChip({
   );
 }
 
-/** What the server of a game is called among the processes (BK_DISCOVERED_PROCESSES in functions.php). */
-const GAME_PROCESS: Record<string, string> = { teamspeak: 'ts3server', minecraft: 'java' };
-
 interface DiscoveredService {
   sourceMonitorId: number;
   sourceMonitorName: string;
@@ -853,9 +803,8 @@ function ServiceDiscoveryPanel({ onImported }: { onImported: () => void }) {
   const load = React.useCallback(() => {
     fetch('/status/api.php?action=discovered_services', { credentials: 'include' })
       .then(async (res) => {
-        const data = await apiBody(res);
         // A failed read used to look exactly like "the agents found nothing".
-        if (!res.ok || data.error) throw new Error(data.message || data.error || `HTTP ${res.status}`);
+        const data = await apiAnswer(res);
         setServices(Array.isArray(data.services) ? data.services : []);
         setLoadError(null);
       })
@@ -890,8 +839,7 @@ function ServiceDiscoveryPanel({ onImported }: { onImported: () => void }) {
           sourceMonitorId: svc.sourceMonitorId,
         }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await apiAnswer(res);
       setServices((prev) => prev.filter((s) => `${s.sourceMonitorId}:${s.name}:${s.port ?? ''}` !== key));
       onImported();
       // The button offered a check from outside, the monitor got the other one.

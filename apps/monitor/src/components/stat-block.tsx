@@ -56,8 +56,9 @@ export function StatBlock({
   icon?: LucideIcon;
   label: React.ReactNode;
   /**
-   * The headline value. `null` is "not measured" and draws as a dash. Leave
-   * the prop out for a block that has no headline, only children.
+   * The headline value. `null` is "not measured" and draws as a dash, a bare
+   * number is written the way the language of the page writes it. Leave the
+   * prop out for a block that has no headline, only children.
    */
   value?: React.ReactNode;
   /** A quieter suffix after a measured value - a unit, a maximum. */
@@ -93,6 +94,7 @@ export function StatBlock({
   className?: string;
   children?: React.ReactNode;
 }) {
+  const { lang } = useLanguage();
   return (
     <div
       data-slot="stat-block"
@@ -129,7 +131,7 @@ export function StatBlock({
                 tone === 'warning' && 'text-warning'
               )}
             >
-              {value == null ? '—' : value}
+              {value == null ? '—' : typeof value === 'number' ? formatNumber(value, lang) : value}
               {value != null && secondary != null && (
                 <span className="text-muted-foreground font-sans text-sm font-medium"> {secondary}</span>
               )}

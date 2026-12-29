@@ -307,8 +307,8 @@ foreach ($error_pages as $path => [$label, $status, $server_rule]) {
         $problem = 'požadavek selhal';
     } elseif ($code !== $status) {
         $problem = "neočekávaný stav (čekáno {$status})";
-    } elseif (strpos($body, 'href="/status/"') === false || strpos($body, 'href="/app/public"') === false) {
-        $problem = 'tlačítka nevedou na /status/ a /app/public';
+    } elseif (strpos($body, 'href="/app/public"') === false) {
+        $problem = 'tlačítko nevede na /app/public';
     } elseif (preg_match('/href="(index|admin)\.php"/', $body)) {
         $problem = 'stránka má relativní odkaz nebo odkaz na administraci';
     } elseif (stripos($body, '<meta name="robots" content="noindex">') === false) {

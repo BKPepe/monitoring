@@ -86,6 +86,9 @@ describe('Protokol kontrol (W2-6)', () => {
     expect(screen.getAllByText('Wiki: Kontrola v pořádku').length).toBeGreaterThan(0);
     expect(eventsCalls()[0]).toContain('limit=200');
     expect(eventsCalls()[0]).not.toContain('monitor_id');
+    // The server puts older failures among the newest checks, so the sentence
+    // may not promise the newest records only.
+    expect(screen.getByText(/Nejnovější kontroly a starší selhání, celkem 6\./)).toBeTruthy();
   });
 
   it('?monitor= zúží protokol na zařízení a odkáže na jeho detail', async () => {

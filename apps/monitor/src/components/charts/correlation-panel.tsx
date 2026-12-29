@@ -1,7 +1,9 @@
 import { Link } from 'react-router';
-import type { MetricCorrelationsResponse } from '@/api/types';
+import type { MetricCorrelationsResponse, MetricRange } from '@/api/types';
 import { useLanguage } from '@/context/language-context';
 import { MetricHelpIcon } from '@/components/metric-help-icon';
+import { localeFor } from '@/lib/metric-format';
+import { metricPath } from '@/lib/metric-path';
 import { cn } from '@/lib/utils';
 
 /**
@@ -24,6 +26,7 @@ export function CorrelationPanel({
   data,
   detailId,
   monitorId,
+  range,
   onShowAll,
   showingAll,
 }: {
@@ -31,11 +34,13 @@ export function CorrelationPanel({
   /** The monitors.id of the detail page the metric sits under (/infrastructure/:id). */
   detailId: string | number | undefined;
   monitorId: number;
+  /** The period the metrics were compared over, it opens with them. */
+  range?: MetricRange;
   /** Loads every comparison, not only the strongest few. */
   onShowAll?: () => void;
   showingAll?: boolean;
 }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   // The page of a year is compared over the last 30 days: older values are
   // kept as daily averages only.
   const days = data.cappedDays ?? null;
@@ -66,8 +71,8 @@ export function CorrelationPanel({
         {strongest
           ? t(
               'corr.summary',
-              { label: strongest.label, value: formatR(strongest.r as number), total: data.total },
-              `Nejsilnější souběh má ${strongest.label} (${formatR(strongest.r as number)}), porovnáno ${data.total} metrik.`
+              { label: strongest.label, value: formatR(strongest.r as number, lang), total: data.total },
+              `Nejsilnější souběh má ${strongest.label} (${formatR(strongest.r as number, lang)}), porovnáno ${data.total} metrik.`
             )
           : t('corr.summary_none', 'Žádná z porovnávaných metrik nemá spočitatelný souběh.')}
       </p>
@@ -89,7 +94,7 @@ export function CorrelationPanel({
                   c.r === null && 'text-muted-foreground'
                 )}
               >
-                {c.r === null ? '—' : formatR(c.r)}
+                {c.r === null ? '—' : formatR(c.r, lang)}
               </span>
             </>
           );
@@ -98,7 +103,7 @@ export function CorrelationPanel({
             <li key={c.key} className="border-border/40 border-b last:border-0">
               {detailId !== undefined ? (
                 <Link
-                  to={`/infrastructure/${detailId}/metric/${monitorId}/${c.key}`}
+                  to={metricPath(detailId, monitorId, c.key, range)}
                   className="hover:bg-secondary/50 focus-visible:ring-ring -mx-2 flex items-center gap-3 rounded-md px-2 py-1.5 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none"
                 >
                   {row}
@@ -169,7 +174,7 @@ export function CorrelationPanel({
  * the centre is indistinguishable from a measured zero.
  */
 function CorrelationBar({ r }: { r: number | null }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
 
   if (r === null) {
     return (
@@ -185,7 +190,7 @@ function CorrelationBar({ r }: { r: number | null }) {
   return (
     <span
       className="relative h-3 w-28 shrink-0"
-      title={t('corr.bar_title', { value: formatR(r) }, `Míra souběhu ${formatR(r)}`)}
+      title={t('corr.bar_title', { value: formatR(r, lang) }, `Míra souběhu ${formatR(r, lang)}`)}
     >
       <span className="bg-secondary absolute inset-0 rounded-sm" />
       {/* Rounded at the data end only: the square end sits on the zero line
@@ -206,6 +211,8 @@ function CorrelationBar({ r }: { r: number | null }) {
 }
 
 /** Always signed: "+0.87" reads as a direction, "0.87" only as a size. */
-function formatR(r: number): string {
-  return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toFixed(2)}`;
+function formatR(r: number, lang: string): string {
+  const two = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+  const size = new Intl.NumberFormat(localeFor(lang), two).format(Math.abs(r));
+  return `${r > 0 ? '+' : r < 0 ? '−' : ''}${size}`;
 }

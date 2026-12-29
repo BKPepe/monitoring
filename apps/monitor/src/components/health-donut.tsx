@@ -24,12 +24,8 @@ import { cn, formatPercent } from '@/lib/utils';
 export interface HealthSegment {
   label: string;
   value: number;
-  /**
-   * A key of the one status vocabulary (lib/status.ts, C-11). The plain
-   * 'unknown' of an older count reads as the silent agent - the same rule as
-   * the server, because assuming "new" would hide a real silence.
-   */
-  variant: StatusKey | 'unknown';
+  /** A key of the one status vocabulary (lib/status.ts, C-11). */
+  variant: StatusKey;
 }
 
 // Colours from lib/status, the map the badges, the table and the server
@@ -43,8 +39,7 @@ const FILL: Record<ReturnType<typeof statusMeta>['variant'], string> = {
   paused: 'bg-paused',
   neutral: 'bg-muted border border-dashed border-muted-foreground',
 };
-const keyOf = (variant: HealthSegment['variant']): StatusKey => (variant === 'unknown' ? 'unknown_stale' : variant);
-const fillOf = (variant: HealthSegment['variant']) => FILL[statusMeta(keyOf(variant)).variant];
+const fillOf = (key: StatusKey) => FILL[statusMeta(key).variant];
 
 export function HealthDonut({
   segments,

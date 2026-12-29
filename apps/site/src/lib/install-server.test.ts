@@ -61,6 +61,24 @@ describe('jeden návod k instalaci serveru', () => {
     });
   }
 
+  // Everything works without them, so nobody notices that an FTP program left them out.
+  it('návod jmenuje každý skrytý soubor z balíčku', () => {
+    const hidden = (dir: string, as: string) =>
+      readdirSync(dir, { withFileTypes: true })
+        .filter((f) => f.isFile() && /^\.(?!gitignore$|DS_Store$|ftp-deploy-sync-state\.json$)/.test(f.name))
+        .map((f) => as + f.name);
+    const files = [
+      ...hidden(fileURLToPath(new URL('../../../monitor/public/', import.meta.url)), 'app/'),
+      ...hidden(STATUS, 'status/'),
+      ...hidden(`${STATUS}uploads/`, 'status/uploads/'),
+    ];
+    expect(files).toHaveLength(4);
+    for (const lang of ['en', 'cs'] as const) {
+      const { text } = dicts[lang].install.server.upload;
+      expect(files.filter((file) => !text.includes(`\`${file}\``))).toEqual([]);
+    }
+  });
+
   it('příkazy jsou v obou jazycích stejné a kompletní', async () => {
     const enCode = codeBlocks(await render('en'));
     expect(codeBlocks(await render('cs'))).toEqual(enCode);
@@ -171,14 +189,14 @@ describe('jeden návod k instalaci serveru', () => {
       .map((name) => read(`${pages}${name}`))
       .join('\n');
     expect(existsSync(`${pages}setup.tsx`)).toBe(true);
-    expect(setup).toMatch(/install_cron/);
+    const cron = read(`${pages}cron-job.tsx`);
+    expect(cron).toMatch(/install_cron/);
+    expect(cron).toMatch(/cron\.urlPath/);
     // "The installer shows all of it with the key, and later the app does under
     // Settings → General", which is the settings' first tab.
-    expect(setup).toMatch(/cron\.urlPath/);
+    expect(setup).toMatch(/<CronJob \/>/);
     const settings = read(`${pages}settings.tsx`);
-    expect(settings).toMatch(
-      /activeTab === 'obecne'[\s\S]*?\/status\/cron\.php\?key=[\s\S]*?activeTab === 'notifikace'/
-    );
+    expect(settings).toMatch(/activeTab === 'obecne'[\s\S]*?<CronJob [\s\S]*?activeTab === 'notifikace'/);
     expect(read(`${MONITOR}context/language-context.tsx`)).toContain(
       "'settings.tab_general': { cs: 'Obecné', en: 'General' }"
     );

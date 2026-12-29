@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { ApiMonitor } from '@/api/app-api';
 import type { Finding, FindingsResponse } from '@/api/types';
-import { devicesWithoutFindings, findingsFrom, groupByDevice } from './findings';
+import type { AttentionItem } from './attention';
+import { devicesWithoutFindings, findingsFrom, groupByDevice, withServerFindings } from './findings';
 
 const f = (key: string, monitorId: number, severity: Finding['severity'], source: Finding['source']): Finding => ({
   key,
@@ -54,6 +56,68 @@ describe('findingsFrom', () => {
 
   it('bez odpovědi vrátí prázdný seznam, ne chybu', () => {
     expect(findingsFrom(null)).toEqual([]);
+  });
+});
+
+describe('withServerFindings', () => {
+  const NOW = Date.UTC(2026, 11, 28, 10, 0, 0);
+  const monitor = (id: number, over: Partial<ApiMonitor> = {}) =>
+    ({ id, name: `Zařízení ${id}`, type: 'vps', status: 'up', target: 'x', ...over }) as ApiMonitor;
+  const item = (key: string, monitorId: number, severity: AttentionItem['severity']): AttentionItem => ({
+    key,
+    monitorId,
+    name: `Zařízení ${monitorId}`,
+    severity,
+    text: key,
+  });
+  const merged = (items: AttentionItem[], findings: Finding[], monitors = [1, 2, 3].map((id) => monitor(id))) =>
+    withServerFindings(items, findings, monitors, NOW).map((i) => i.key);
+
+  it('přidá, co zná jen server, a nejhorší je první', () => {
+    const list = withServerFindings(
+      [item('Disk-1', 1, 'warning')],
+      [f('smart', 1, 'critical', 'tip'), f('wan', 2, 'warning', 'insight'), f('doména', 3, 'critical', 'domain')],
+      [1, 2, 3].map((id) => monitor(id)),
+      NOW
+    );
+    expect(list.map((i) => [i.key, i.monitorId, i.severity])).toEqual([
+      ['smart', 1, 'down'],
+      ['doména', 3, 'down'],
+      ['Disk-1', 1, 'warning'],
+      ['wan', 2, 'warning'],
+    ]);
+  });
+
+  it('co říká už seznam v prohlížeči, neřekne podruhé, a informaci nepočítá', () => {
+    const findings = [
+      f('stav', 1, 'critical', 'status'),
+      f('certifikát', 1, 'warning', 'certificate'),
+      f('zátěž', 1, 'warning', 'metric'),
+      f('balíčky', 1, 'info', 'router'),
+      { ...f('cíl', 1, 'warning', 'check'), kind: 'unreachable' },
+      { ...f('služba', 1, 'warning', 'check'), kind: 'service_restart_broken' },
+    ];
+    expect(merged([], findings)).toEqual(['služba']);
+  });
+
+  it('stáří hlášení agenta řekne, jen když o něm nestojí, že mlčí', () => {
+    const old = { ...f('staré', 1, 'warning', 'tip'), kind: 'knowledge_tip_agent_old' };
+    expect(merged([], [old])).toEqual(['staré']);
+    expect(merged([item('agent-silent-1', 1, 'warning')], [old])).toEqual(['agent-silent-1']);
+  });
+
+  it('koho někdo vypnul nebo má v údržbě, toho nechá být', () => {
+    const findings = [1, 2, 3].map((id) => f(`disk ${id}`, id, 'critical', 'tip'));
+    const monitors = [
+      monitor(1, { status: 'paused' }),
+      monitor(2, { maintenance: true, maintenanceStart: new Date(NOW - 60_000).toISOString() }),
+      monitor(3),
+    ];
+    expect(merged([], findings, monitors)).toEqual(['disk 3']);
+  });
+
+  it('bez odpovědi serveru zůstane seznam, jaký byl', () => {
+    expect(merged([item('down-2', 2, 'down'), item('RAM-1', 1, 'warning')], [])).toEqual(['down-2', 'RAM-1']);
   });
 });
 

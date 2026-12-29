@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useLanguage } from '@/context/language-context';
+import { useCopy } from '@/lib/use-copy';
 import { configWithPassword, InstallError, postInstall, readInstallAnswer, type InstallStatus } from './setup-api';
 import { SetupField, SetupNotice } from './setup-ui';
 
@@ -45,8 +46,8 @@ export function DatabaseStep({ status, lang, onDone }: { status: InstallStatus; 
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [tested, setTested] = React.useState<{ key: string; answer: TestAnswer } | null>(null);
-  const [copy, setCopy] = React.useState<CopyAnswer | null>(null);
-  const [copied, setCopied] = React.useState<boolean | null>(null);
+  const [byHand, setByHand] = React.useState<CopyAnswer | null>(null);
+  const { copy, copyFailed, copyLabel } = useCopy();
 
   const body = () => ({
     host: form.host.trim(),
@@ -73,7 +74,7 @@ export function DatabaseStep({ status, lang, onDone }: { status: InstallStatus; 
         const res = await postInstall(`/status/api.php?action=install_write_config&lang=${lang}`, csrf, body());
         const answer = await readInstallAnswer<{ written: true } | CopyAnswer>(res);
         if (answer.written) onDone();
-        else setCopy(answer);
+        else setByHand(answer);
       }
     } catch (err) {
       // Somebody finished the install meanwhile: the status call leads to the login.
@@ -84,48 +85,42 @@ export function DatabaseStep({ status, lang, onDone }: { status: InstallStatus; 
     }
   };
 
-  const copyConfig = async () => {
-    if (!copy) return;
-    try {
-      await navigator.clipboard.writeText(configWithPassword(copy.configText, copy.passwordPlaceholder, form.password));
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  };
-
-  if (copy) {
+  if (byHand) {
     return (
       <div className="space-y-4">
         <SetupNotice tone="warning">
-          <p>{copy.message}</p>
+          <p>{byHand.message}</p>
           <p className="text-foreground text-xs">
             {t(
               'install.copy_where',
-              { file: copy.fileName, dir: copy.directory },
-              `Uložte ho jako ${copy.fileName} do ${copy.directory}.`
+              { file: byHand.fileName, dir: byHand.directory },
+              `Uložte ho jako ${byHand.fileName} do ${byHand.directory}.`
             )}
           </p>
         </SetupNotice>
         <pre className="bg-inset border-border max-h-64 overflow-auto rounded-md border p-3 font-mono text-xs">
-          {copy.configText}
+          {byHand.configText}
         </pre>
         <p className="text-muted-foreground text-xs">
           {t(
             'install.copy_placeholder',
-            { placeholder: copy.passwordPlaceholder },
-            `Místo ${copy.passwordPlaceholder} vloží tlačítko Kopírovat vaše heslo.`
+            { placeholder: byHand.passwordPlaceholder },
+            `Místo ${byHand.passwordPlaceholder} vloží tlačítko Kopírovat vaše heslo.`
           )}
         </p>
-        {copied === false && (
+        {copyFailed() && (
           <SetupNotice tone="error">
             {t('install.copy_failed', 'Schránka není dostupná. Zkopírujte text ručně a heslo doplňte sami.')}
           </SetupNotice>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" onClick={copyConfig}>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void copy(configWithPassword(byHand.configText, byHand.passwordPlaceholder, form.password))}
+          >
             <Copy aria-hidden="true" />
-            {copied ? t('install.copied', 'Zkopírováno') : t('install.copy', 'Kopírovat s heslem')}
+            {copyLabel(t('install.copy', 'Kopírovat s heslem'))}
           </Button>
           <Button type="button" variant="primary" onClick={onDone}>
             {t('install.saved_it', 'config.php je nahraný, pokračovat')}
@@ -165,6 +160,15 @@ export function DatabaseStep({ status, lang, onDone }: { status: InstallStatus; 
           )}
         </SetupNotice>
       )}
+      {!!req?.missingFiles?.length && (
+        <SetupNotice tone="warning">
+          {t(
+            'sitehealth.hidden_files',
+            { files: req.missingFiles.join(', ') },
+            `Ve složce status/ chybí: ${req.missingFiles.join(', ')}.`
+          )}
+        </SetupNotice>
+      )}
       <div className="grid grid-cols-3 gap-3">
         <SetupField
           className="col-span-2"
@@ -174,7 +178,7 @@ export function DatabaseStep({ status, lang, onDone }: { status: InstallStatus; 
           onChange={set('host')}
         />
         <SetupField
-          label={t('install.db_port', 'Port')}
+          label={t('infra.port_label', 'Port')}
           required
           inputMode="numeric"
           value={form.port}
@@ -194,10 +198,10 @@ export function DatabaseStep({ status, lang, onDone }: { status: InstallStatus; 
         value={form.user}
         onChange={set('user')}
       />
+      {/* Not required: a database of one's own machine may have none, and the test says when it is wrong. */}
       <SetupField
         label={t('install.db_password', 'Heslo databáze')}
         type="password"
-        required
         autoComplete="new-password"
         value={form.password}
         onChange={set('password')}

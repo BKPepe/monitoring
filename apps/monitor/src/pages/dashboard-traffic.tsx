@@ -59,7 +59,7 @@ export default function DashboardTraffic({
   const [answer, setAnswer] = React.useState<Answer | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const traffic = source.metric === 'net';
-  const title = traffic ? t('dashboard.traffic_title', 'Síťový provoz na WAN') : t('dashboard.latency_title', 'Odezva');
+  const title = traffic ? t('dashboard.traffic_title', 'Síťový provoz na WAN') : t('common.response', 'Odezva');
   const key = `${source.id}|${source.metric}|${range}`;
   const state: State = answer && answer.key === key ? answer : { status: 'loading' };
   // Asked once, the card said "no fresh sample" about a router that reports

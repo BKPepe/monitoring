@@ -1,11 +1,15 @@
 import * as React from 'react';
 import { BellRing, Check, Save } from 'lucide-react';
 import { Panel } from '@/components/ui/panel';
+import { useUnsaved } from '@/components/layout/shell-context';
 import { useLanguage } from '@/context/language-context';
 import { LoadingState, ErrorState } from '@/components/ui/states';
 import { tapArea } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { apiBody } from '@/api/app-api';
+import { apiAnswer } from '@/api/app-api';
+
+const CHANNELS = { email: 'E-mail', sms: 'SMS', whatsapp: 'WhatsApp', telegram: 'Telegram' } as const;
+type Channel = keyof typeof CHANNELS;
 
 interface SubEntry {
   id: number;
@@ -13,12 +17,20 @@ interface SubEntry {
   email: number;
   sms: number;
   whatsapp: number;
+  /** Sent only to an account with a chat of its own in Telegram. */
+  telegram?: number;
 }
 
-type Shown = Pick<SubEntry, 'email' | 'sms' | 'whatsapp'>;
+type Shown = Pick<SubEntry, Channel>;
 
 const shownOf = (list: SubEntry[]) =>
-  new Map<number, Shown>(list.map((s) => [s.id, { email: s.email, sms: s.sms, whatsapp: s.whatsapp }]));
+  new Map<number, Shown>(
+    list.map(({ id, email, sms, whatsapp, telegram }) => [id, { email, sms, whatsapp, telegram }])
+  );
+
+/** The channels the server offers this account. */
+const channelsOf = (list: SubEntry[]) =>
+  (Object.keys(CHANNELS) as Channel[]).filter((channel) => list.some((s) => s[channel] !== undefined));
 
 /**
  * Per-monitor notification subscriptions for the logged-in account.
@@ -27,10 +39,11 @@ const shownOf = (list: SubEntry[]) =>
  * not the system - so it moved to the profile page with the rest of the
  * user-level settings.
  *
- * `profileSwitches` stands for the profile's SMS and WhatsApp switches. A
- * monitor without a stored choice follows them, so after a profile save that
- * flips one of them the card loads again; with boxes changed and not saved yet
- * it says so instead and loads again after its own save.
+ * `profileSwitches` stands for the profile's switches and, with `telegram` in
+ * it, for a linked chat. A monitor without a stored choice follows the SMS and
+ * WhatsApp ones and a chat brings a column, so when it changes the card loads
+ * again. With boxes changed and not saved yet it says so instead and loads
+ * again after its own save.
  */
 export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: string }) {
   const { t } = useLanguage();
@@ -54,8 +67,9 @@ export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: 
   const [saves, setSaves] = React.useState(0);
   const unsaved = (subs ?? []).some((s) => {
     const was = shown.get(s.id);
-    return !was || was.email !== s.email || was.sms !== s.sms || was.whatsapp !== s.whatsapp;
+    return !was || channelsOf([s]).some((channel) => was[channel] !== s[channel]);
   });
+  useUnsaved(unsaved);
 
   React.useEffect(() => {
     // Loaded under these switches already, or boxes changed here and not
@@ -83,7 +97,7 @@ export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: 
     };
   }, [loadedFor, profileSwitches, unsaved, saves, retries]);
 
-  const toggle = (id: number, field: 'email' | 'sms' | 'whatsapp') => {
+  const toggle = (id: number, field: Channel) => {
     setSubs((prev) => (prev ?? []).map((s) => (s.id === id ? { ...s, [field]: s[field] ? 0 : 1 } : s)));
   };
 
@@ -97,8 +111,7 @@ export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ subscriptions: posted.map((s) => ({ ...s, shown: shown.get(s.id) })) }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
       // A box changed again after this save is a new change.
       setShown(shownOf(posted));
       setSaves((n) => n + 1);
@@ -110,14 +123,17 @@ export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: 
     }
   };
 
+  const channels = channelsOf(subs ?? []);
+  // On a phone the name takes a line of its own, or four boxes leave it no room.
+  const columns = channels.includes('telegram')
+    ? 'grid-cols-[minmax(0,1fr)_60px_60px_70px_70px] max-sm:grid-cols-4'
+    : 'grid-cols-[minmax(0,1fr)_60px_60px_70px] max-sm:grid-cols-3';
+
   return (
     <Panel
       icon={BellRing}
       title={t('settings.subs_title', 'Odběr notifikací pro můj účet')}
-      hint={t(
-        'settings.subs_desc',
-        'Zvolte, pro které monitory chcete dostávat e-mailové, SMS nebo WhatsApp notifikace při výpadku.'
-      )}
+      hint={t('settings.subs_desc', 'Zvolte, o kterých monitorech a kudy vám mají chodit upozornění.')}
       bodyClassName="space-y-5"
     >
       {error && <ErrorState size="inline" message={error} />}
@@ -126,7 +142,7 @@ export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: 
           size="inline"
           message={t(
             'settings.subs_reload_error',
-            'Odběry se po změně profilu nepodařilo znovu načíst; zaškrtnutí mohou ukazovat stav před ní.'
+            'Odběry se po změně profilu nepodařilo znovu načíst. Zaškrtnutí mohou ukazovat stav před ní.'
           )}
         />
       )}
@@ -136,7 +152,7 @@ export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: 
           tone="warning"
           message={t(
             'settings.subs_profile_changed',
-            'Profil změnil přepínač SMS nebo WhatsApp. Zaškrtnutí mohou ukazovat stav před touto změnou; po uložení odběrů se načtou znovu.'
+            'Profil se mezitím změnil. Zaškrtnutí mohou ukazovat stav před touto změnou. Po uložení odběrů se načtou znovu.'
           )}
         />
       )}
@@ -163,26 +179,42 @@ export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: 
               )}
             </p>
           )}
-          <div className="text-muted-foreground grid grid-cols-[1fr_60px_60px_70px] gap-2 px-1 text-3xs font-bold tracking-wider uppercase">
-            <span>{t('settings.subs_col_monitor', 'Monitor')}</span>
-            <span className="text-center">E-mail</span>
-            <span className="text-center">SMS</span>
-            <span className="text-center">WhatsApp</span>
+          {/telegram:0(?:\s|$)/.test(profileSwitches) && (
+            <p className="text-muted-foreground text-xs">
+              {t(
+                'settings.subs_telegram_off',
+                'Telegram máte v profilu vypnutý: nic do něj nepřijde, ať je tu u monitoru zaškrtnutý jakkoli.'
+              )}
+            </p>
+          )}
+          <div
+            className={cn('text-muted-foreground grid gap-2 px-2 text-3xs font-bold tracking-wider uppercase', columns)}
+          >
+            <span className="max-sm:hidden">{t('common.monitor', 'Monitor')}</span>
+            {channels.map((channel) => (
+              <span key={channel} className="text-center">
+                {CHANNELS[channel]}
+              </span>
+            ))}
           </div>
           {subs.map((s) => (
             <div
               key={s.id}
-              className="bg-secondary/30 grid grid-cols-[1fr_60px_60px_70px] items-center gap-2 rounded-lg border border-border/50 p-2 text-xs"
+              className={cn(
+                'bg-secondary/30 grid items-center gap-2 rounded-lg border border-border/50 p-2 text-xs max-sm:gap-y-0 max-sm:pb-0',
+                columns
+              )}
             >
-              <span className="truncate font-medium" title={s.name}>
+              <span className="truncate font-medium max-sm:col-span-full" title={s.name}>
                 {s.name}
               </span>
-              {(['email', 'sms', 'whatsapp'] as const).map((field) => (
-                <label key={field} className="flex cursor-pointer justify-center">
+              {channels.map((field) => (
+                <label key={field} className="flex cursor-pointer items-center justify-center max-sm:min-h-11">
                   <input
                     type="checkbox"
                     checked={s[field] === 1}
                     onChange={() => toggle(s.id, field)}
+                    aria-label={`${s.name}: ${CHANNELS[field]}`}
                     className="rounded border-border"
                   />
                 </label>
@@ -199,7 +231,7 @@ export function SubscriptionsCard({ profileSwitches = '' }: { profileSwitches?: 
               )}
             >
               {saved ? <Check className="size-3.5" /> : <Save className="size-3.5" />}
-              {saved ? t('settings.subs_saved', 'Uloženo!') : t('settings.subs_save', 'Uložit odběry')}
+              {saved ? t('settings.saved', 'Uloženo!') : t('settings.subs_save', 'Uložit odběry')}
             </button>
           </div>
         </div>

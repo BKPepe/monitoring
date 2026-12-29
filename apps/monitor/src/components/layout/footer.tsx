@@ -90,7 +90,7 @@ export function Footer({
           near-black box over a white page, no focus trap and no Escape. The
           Dialog primitive gives them the page's own surface and the keyboard. */}
       <Dialog open={showDocsModal} onOpenChange={setShowDocsModal}>
-        <DialogContent className="max-h-[85dvh] max-w-2xl">
+        <DialogContent holdsInput={false} className="max-h-[85dvh] max-w-2xl">
           <DialogHeader className="flex-row items-center gap-3 border-b border-border">
             <FileText aria-hidden="true" className="size-6 shrink-0 text-primary" />
             <div>
@@ -157,7 +157,7 @@ export function Footer({
       </Dialog>
 
       <Dialog open={showSupportModal} onOpenChange={setShowSupportModal}>
-        <DialogContent className="max-w-md">
+        <DialogContent holdsInput={false} className="max-w-md">
           <DialogHeader className="flex-row items-center gap-3 border-b border-border">
             <HelpCircle aria-hidden="true" className="size-6 shrink-0 text-primary" />
             <div>

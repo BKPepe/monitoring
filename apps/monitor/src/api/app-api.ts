@@ -2,7 +2,7 @@ import type { AnnouncementKind } from '@/lib/announcements';
 import { parseFleetHealth, type FleetHealth } from '@/lib/health';
 import { STATUS_API } from './http-source';
 import { requestSessionRecheck } from './session-recheck';
-import { uiText } from './ui-text';
+import { uiText, unreadableText } from './ui-text';
 import type {
   DomainsResponse,
   FindingsResponse,
@@ -13,6 +13,7 @@ import type {
   RouterRecommendationMuteResponse,
   RouterRecommendationsResponse,
   StorageHistoryResponse,
+  TelegramAnswer,
   WanBottleneckResponse,
   WanSettingsSaveRequest,
   WanSettingsSaveResponse,
@@ -100,14 +101,16 @@ export interface ApiMonitor {
   downWithServer?: boolean;
   /**
    * What an outage is about, from what is known of the server: it is down too
-   * (`out`), it runs and the service does not (`runs`), only something else on
-   * it answers (`likely`, or `agent` when its agent is silent), or nobody knows
-   * yet (`unheard`). Of a server itself: it misses a process (`process`), only
+   * (`out`), it runs and the service does not (`runs`), the agent sees the
+   * service run there and only the way from outside is closed (`closed`), the
+   * hosting never gets to the monitor's address (`reach`), only something else
+   * on it answers (`likely`, or `agent` when its agent is silent), or nobody
+   * knows yet (`unheard`). Of a server itself: it misses a process (`process`), only
    * its agent went silent (`agent`), or nothing is heard from it (`silent`).
    * The sentence for it comes with action=monitor_insights, in the language of
    * the page.
    */
-  advice?: 'out' | 'runs' | 'likely' | 'process' | 'agent' | 'silent' | 'unheard' | null;
+  advice?: 'out' | 'reach' | 'runs' | 'closed' | 'likely' | 'process' | 'agent' | 'silent' | 'unheard' | null;
   /** The signed-in user may switch the rented server it runs on on (getServerPower). Left out when not. */
   canStartServer?: boolean;
   hostname: string | null;
@@ -118,6 +121,14 @@ export interface ApiMonitor {
    *  dropping/hiding missing data is forbidden. The server sends them ONLY
    *  to the administrator - operational diagnostics, not public service status. */
   collectionIssues?: { type: string; message: string; hint?: string | null; since: string | null }[];
+  /**
+   * The limits that actually decide: the preset when one is assigned, then the
+   * monitor's own value, then null for "nobody set one". The three raw fields
+   * below are what the edit form writes back and carry a server-side default,
+   * so they cannot answer whether anything was configured. Missing in the
+   * public view, and for a user on an older server.
+   */
+  effectiveThresholds?: { cpu: number | null; ram: number | null; hdd: number | null };
   // Configuration fields - present only in the logged-in administrator's response
   // (see api.php action=monitors, the $is_admin block). Passwords never travel back,
   // only a flag that they are set.
@@ -136,14 +147,7 @@ export interface ApiMonitor {
   /** A heartbeat's interval and grace in seconds; null = not set. Admin view only, absent on an older server. */
   heartbeatIntervalSecs?: number | null;
   heartbeatGraceSecs?: number | null;
-  /**
-   * The limits that actually decide: the preset when one is assigned, then the
-   * monitor's own value, then null for "nobody set one". The three raw fields
-   * below are what the edit form writes back and carry a server-side default,
-   * so they cannot answer whether anything was configured.
-   */
-  effectiveThresholds?: { cpu: number | null; ram: number | null; hdd: number | null };
-  /** Per-monitor notification channels; null = use the global one. */
+  /** Per-monitor notification channels, null = use the global one. */
   discordWebhookUrl?: string | null;
   slackWebhookUrl?: string | null;
   telegramBotToken?: string | null;
@@ -152,6 +156,8 @@ export interface ApiMonitor {
   ramThreshold?: number;
   hddThreshold?: number;
   bodyKeyword?: string | null;
+  /** The text a website's page must not hold. Missing when the server could not read it. */
+  bodyForbidden?: string | null;
   cpanelStatsUrl?: string | null;
   sqUsername?: string | null;
   sqPasswordSet?: boolean;
@@ -243,13 +249,7 @@ async function request<T>(action: string, init?: RequestInit): Promise<T> {
   // api.php) that read as an empty list, "0 monitors", or a save that worked.
   const data = await res.json().catch(() => undefined);
   if (data === undefined && res.ok) {
-    throw new ApiError(
-      uiText(
-        `Server neposlal čitelnou odpověď (HTTP ${res.status}).`,
-        `The server sent no readable answer (HTTP ${res.status}).`
-      ),
-      res.status
-    );
+    throw new ApiError(unreadableText(res.status), res.status);
   }
 
   if (!res.ok) {
@@ -279,16 +279,27 @@ export async function apiBody(res: Response): Promise<any> {
   const data: unknown = await res.json().catch(() => undefined);
   if (data !== null && typeof data === 'object') return data;
   if (!res.ok) return {};
-  throw new ApiError(
-    uiText(
-      `Server neposlal čitelnou odpověď (HTTP ${res.status}).`,
-      `The server sent no readable answer (HTTP ${res.status}).`
-    ),
-    res.status
-  );
+  throw new ApiError(unreadableText(res.status), res.status);
 }
 
-function mutate<T>(action: string, body: unknown): Promise<T> {
+/**
+ * The answer to a component's own fetch(), or an error with the server's reason.
+ *
+ * A server that failed sends a code in `error` and a sentence for people in
+ * `message`, a refusal has its sentence in `error`. A form that read `error`
+ * alone said "upload_logo_failed" in place of what is wrong with the folder.
+ */
+export async function apiAnswer(res: Response): Promise<any> {
+  const data = await apiBody(res);
+  if (!res.ok || data.error) {
+    throw new ApiError(data.message || data.error || `HTTP ${res.status}`, res.status, data.invalidKeys);
+  }
+  return data;
+}
+
+// async, so that a missing token is a rejected promise too: thrown at once, it
+// went past every caller's catch() and the button did nothing.
+async function mutate<T>(action: string, body: unknown): Promise<T> {
   if (!csrfToken) {
     // Without a token the server would return 403 — better to fail intelligibly here.
     throw new ApiError(
@@ -362,16 +373,29 @@ export const appApi = {
   },
 
   /**
-   * Switches maintenance for one or more monitors. Off also clears the window,
-   * so a leftover end date cannot expire the next maintenance immediately.
+   * Puts a monitor into maintenance, and the services that go down with it. A
+   * service that has a window of its own keeps it: those are the answer.
    */
-  async toggleMaintenance(monitorIds: number[], maintenance: boolean, description = ''): Promise<void> {
-    await mutate<{ success: boolean }>('toggle_maintenance', {
-      monitor_ids: monitorIds,
-      maintenance,
+  async startMaintenance(
+    monitorId: number,
+    description: string,
+    endsAt: Date | null,
+    services: number[]
+  ): Promise<number[]> {
+    const { kept } = await mutate<{ kept?: number[] }>('toggle_maintenance', {
+      monitor_ids: [monitorId],
+      services,
+      maintenance: true,
       description,
+      // A moment with its zone: the server may stand in another one.
+      maintenance_end: endsAt?.toISOString() ?? '',
     });
+    return kept ?? [];
   },
+
+  /** Ends the maintenance of these monitors, and with it their windows. */
+  endMaintenance: (monitorIds: number[]) =>
+    mutate<{ success: true }>('toggle_maintenance', { monitor_ids: monitorIds, maintenance: false }),
 
   /**
    * Wipes a monitor's measured history. Irreversible, so the server asks for
@@ -569,6 +593,21 @@ export const appApi = {
   /** The service to restart by itself when this monitor is down, '' for none. */
   setServiceRestartRule: (monitorId: number, service: string) =>
     mutate<ServiceRestarts>('service_restart_rule', { monitor_id: monitorId, service }),
+
+  /** Starts linking the account's own chat in Telegram. */
+  startTelegramLink: () => mutate<TelegramAnswer>('telegram_link_start', {}),
+
+  /** Reads whether Start was pressed. */
+  checkTelegramLink: () => mutate<TelegramAnswer>('telegram_link_check', {}),
+
+  /** The account's own switch of the messages to its chat. */
+  setTelegramSwitch: (enabled: boolean) => mutate<TelegramAnswer>('telegram_switch', { enabled }),
+
+  /** Sends one message to the chat. */
+  testTelegram: () => mutate<TelegramAnswer>('telegram_test', {}),
+
+  /** Forgets the chat. */
+  unlinkTelegram: () => mutate<TelegramAnswer>('telegram_unlink', {}),
 
   /** When the registrations of the websites' domains end. */
   getDomains: () => request<DomainsResponse>('domains'),

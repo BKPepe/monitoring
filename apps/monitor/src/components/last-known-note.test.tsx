@@ -27,6 +27,12 @@ describe('karty ze sebraných údajů během výpadku', () => {
     expect(screen.getByRole('note').textContent).toBe('Poslední známé údaje, teď se neměří.');
   });
 
+  it('server, který ještě nikdy neodpověděl, žádné poslední známé údaje nemá', () => {
+    show(<MinecraftCard d={{}} status="down" since="2026-11-04T08:25:15+01:00" />);
+    show(<DiscordCard d={{}} status="down" since="2026-11-04T08:25:15+01:00" />);
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
   it('zhoršený Minecraft pořád odpovídá, poznámka tam nepatří', () => {
     show(<MinecraftCard d={{ players_online: 3, players_max: 32 }} status="warning" />);
     expect(screen.queryByRole('note')).toBeNull();

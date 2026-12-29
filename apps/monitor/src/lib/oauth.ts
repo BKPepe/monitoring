@@ -1,5 +1,5 @@
 import { STATUS_API } from '@/api/http-source';
-import { apiBody } from '@/api/app-api';
+import { apiAnswer } from '@/api/app-api';
 
 /**
  * OAuth sign-in and account linking, as the app sees them.
@@ -23,10 +23,13 @@ export const OAUTH_LABELS: Record<string, string> = {
 
 /**
  * Where a sign-in starts: the API the build points at (VITE_STATUS_API), like
- * every other call.
+ * every other call. `next` is the page of the app to open after it: the way
+ * leads through another site, so only the server can keep it.
  */
-export function oauthStartUrl(provider: string): string {
-  return `${STATUS_API}/api.php?action=oauth_start&provider=${encodeURIComponent(provider)}`;
+export function oauthStartUrl(provider: string, next: string | null = null): string {
+  const query = new URLSearchParams({ action: 'oauth_start', provider });
+  if (next !== null) query.set('next', next);
+  return `${STATUS_API}/api.php?${query}`;
 }
 
 /**
@@ -41,13 +44,13 @@ export async function oauthLinkUrl(provider: string, password: string): Promise<
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ provider, password }),
   });
-  const data = await apiBody(res);
-  if (!res.ok || typeof data.url !== 'string') throw new Error(data.error || `HTTP ${res.status}`);
+  const data = await apiAnswer(res);
+  if (typeof data.url !== 'string') throw new Error(`HTTP ${res.status}`);
   return data.url;
 }
 
 /** Why a round trip did not sign in or link, as the server names it. */
-export type OauthProblem = 'state' | 'unavailable' | 'denied' | 'provider' | 'not_linked' | 'link_session';
+export type OauthProblem = 'state' | 'unavailable' | 'denied' | 'provider' | 'not_linked' | 'link_session' | 'taken';
 
 const PROBLEMS: ReadonlySet<string> = new Set([
   'state',
@@ -56,6 +59,7 @@ const PROBLEMS: ReadonlySet<string> = new Set([
   'provider',
   'not_linked',
   'link_session',
+  'taken',
 ]);
 
 export interface OauthOutcome {
@@ -102,7 +106,7 @@ export function oauthProblemText(problem: OauthProblem, provider: string | null,
   if (problem === 'link_session') {
     return t(
       'oauth.error_link_session',
-      'Propojení začal účet, který tu už není přihlášený. Nic se nepropojilo; přihlaste se a začněte znovu v Profilu.'
+      'Propojení začal účet, který tu už není přihlášený. Nic se nepropojilo. Přihlaste se a začněte znovu v Profilu.'
     );
   }
   if (provider === null) {
@@ -118,6 +122,12 @@ export function oauthProblemText(problem: OauthProblem, provider: string | null,
         'oauth.error_not_linked',
         { provider },
         `Tenhle účet ${provider} není propojený s žádným uživatelem. Přihlaste se heslem a propojte ho v Profilu.`
+      );
+    case 'taken':
+      return t(
+        'oauth.error_taken',
+        { provider },
+        `Tenhle účet ${provider} už má propojený jiný uživatel. Nic se nepropojilo.`
       );
     case 'provider':
       return t(

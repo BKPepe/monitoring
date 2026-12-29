@@ -200,17 +200,6 @@ if (!headers_sent()) {
       background: #d30027;
       transform: translateY(-2px);
     }
-
-    .btn-outline {
-      background: transparent;
-      border: 1px solid var(--border-color);
-      color: var(--text-main);
-    }
-
-    .btn-outline:hover {
-      background: rgba(255, 255, 255, 0.05);
-      border-color: rgba(255, 255, 255, 0.2);
-    }
   </style>
 </head>
 <body>
@@ -220,7 +209,6 @@ if (!headers_sent()) {
     <p class="error-message"><?php echo htmlspecialchars($message); ?></p>
     <div class="error-actions">
       <a href="/app/public" class="btn btn-primary"><?php echo htmlspecialchars((string)$err_strings['error_page_link_public']); ?></a>
-      <a href="/status/" class="btn btn-outline"><?php echo htmlspecialchars((string)$err_strings['error_page_link_status']); ?></a>
     </div>
   </div>
 </body>

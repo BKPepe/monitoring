@@ -46,6 +46,7 @@
             ],
             'related' => $related,
             'events' => $events,
+            'wanDown' => $wan_down,
         ], JSON_UNESCAPED_UNICODE)]]></code>
       <code><![CDATA[json_encode([
             'monitorId' => $rr_monitor_id,
@@ -124,6 +125,7 @@
             ],
             'related' => $related,
             'events' => $events,
+            'wanDown' => $wan_down,
         ], JSON_UNESCAPED_UNICODE)]]></code>
       <code><![CDATA[json_encode([
             'monitorId' => $rr_monitor_id,

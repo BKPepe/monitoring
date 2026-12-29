@@ -79,4 +79,46 @@ describe('Provoz po dnech: sloupce a mezery (W2-3, charts-15)', () => {
     // The refused side has no bar - never a zero, never the artefact itself.
     expect(drawn[0].days).toEqual([2, null]);
   });
+
+  it('jeden den vyřazený u tří rozhraní je pořád jeden den', async () => {
+    const days = [
+      { date: '2026-09-20', rxBytes: 2 * GB, txBytes: GB },
+      { date: '2026-09-21', rxBytes: null, txBytes: GB, rejected: ['rx'] },
+    ];
+    renderPanel({ interfaces: ['eth0', 'eth1', 'eth2'].map((iface) => ({ iface, total: 3 * GB, days })) });
+    expect((await screen.findByTestId('iftraffic-rejected')).textContent).toContain('Vyřazené dny: 1.');
+  });
+
+  it('první den router svůj provoz ukáže, a dnešek průměr ani minimum nestahuje dolů', async () => {
+    const day = (ago: number) => {
+      const at = new Date();
+      at.setDate(at.getDate() - ago);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+    };
+    const received = () => {
+      const row = screen.getByRole('rowheader', { name: 'Staženo' }).closest('tr') as HTMLElement;
+      return [...row.querySelectorAll('td')].map((cell) => parseFloat(cell.textContent ?? ''));
+    };
+    const today = { date: day(0), rxBytes: GB, txBytes: GB };
+    renderPanel({ interfaces: [{ iface: 'eth2', total: 2 * GB, days: [today] }] });
+    await screen.findByTestId('chart');
+    expect(drawn[0].days).toEqual([1]);
+    expect(received()).toEqual([1, 1, 1]);
+    cleanup();
+
+    const before = [
+      { date: day(2), rxBytes: 20 * GB, txBytes: GB },
+      { date: day(1), rxBytes: 10 * GB, txBytes: GB },
+    ];
+    renderPanel({ interfaces: [{ iface: 'eth2', total: 40 * GB, days: [...before, today] }] });
+    await screen.findByTestId('chart');
+    expect(received()).toEqual([20, 15, 10]);
+    cleanup();
+
+    // It may already be the busiest one.
+    renderPanel({ interfaces: [{ iface: 'eth2', total: 90 * GB, days: [...before, { ...today, rxBytes: 60 * GB }] }] });
+    await screen.findByTestId('chart');
+    expect(received()).toEqual([60, 15, 10]);
+  });
 });

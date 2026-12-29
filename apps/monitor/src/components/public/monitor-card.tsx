@@ -7,9 +7,11 @@ import { Sparkline } from '@/components/sparkline';
 import { StatBlock, StatRow } from '@/components/stat-block';
 import { UptimeStrip, type RunningState, type UptimeDay } from './uptime-strip';
 import { useLanguage } from '@/context/language-context';
+import { hostingLabel, hostingUsage } from '@/lib/hosting-usage';
 import { formatNumber } from '@/lib/metric-format';
+import { metricPath } from '@/lib/metric-path';
 import type { SparkSample } from '@/lib/sparkline-segments';
-import { monitorStatusKey, statusLabel, statusMeta, type StatusKey } from '@/lib/status';
+import { monitorStatusKey, statusLabel, statusMeta } from '@/lib/status';
 import { cn, formatPercent } from '@/lib/utils';
 import { lastsText, serverDay, serverStamp, stampText } from '@/lib/public-time';
 import { coverageStart, formatCoverageDay } from '@/lib/window-coverage';
@@ -36,8 +38,6 @@ export interface PublicMonitor {
   maintenanceDescription?: string | null;
   maintenanceStart?: string | null;
   maintenanceEnd?: string | null;
-  /** true = the agent has been silent past agent_offline_timeout; null = no verdict. */
-  agentSilent?: boolean | null;
   /** How long the present state has lasted, counted by the server. */
   sinceStatusChangeSeconds?: number | null;
 }
@@ -97,7 +97,7 @@ export function PublicMonitorCard({
   const d = (monitor.details ?? {}) as Record<string, any>;
 
   const rows = buildRows(monitor, d, t, lang);
-  const statusKey = publicStatusKey(monitor);
+  const statusKey = monitorStatusKey(monitor);
   const meta = statusMeta(statusKey);
   // The row's figure follows the period on screen: "99,98 %" beside a 90-day
   // strip must be the 90-day share, not the 30-day one.
@@ -162,7 +162,7 @@ export function PublicMonitorCard({
               see WHY and until when. */}
           {monitor.status === 'maintenance' && (monitor.maintenanceDescription || monitor.maintenanceEnd) && (
             <p className="text-muted-foreground text-sm">
-              {monitor.maintenanceDescription || t('public.maintenance', 'Údržba')}
+              {monitor.maintenanceDescription || t('common.maintenance', 'Údržba')}
               {until ? ' ' + t('public.maintenance_until', { until }, `(do ${until})`) : ''}
             </p>
           )}
@@ -214,9 +214,9 @@ export function PublicMonitorCard({
                 {(
                   [
                     ['d1', t('public.win_24h', '24 h')],
-                    ['d7', t('public.win_7d', '7 dní')],
-                    ['d30', t('public.win_30d', '30 dní')],
-                    ['d90', t('public.win_90d', '90 dní')],
+                    ['d7', t('common.days_7', '7 dní')],
+                    ['d30', t('common.days_30', '30 dní')],
+                    ['d90', t('common.days_90', '90 dní')],
                   ] as const
                 ).map(([key, label]) => (
                   <StatBlock
@@ -249,22 +249,27 @@ export function PublicMonitorCard({
             <div className="space-y-1.5">
               <UsageBar label="CPU" percent={monitor.cpu} />
               <UsageBar label="RAM" percent={monitor.ram} />
-              <UsageBar label={t('public.disk', 'Disk')} percent={monitor.hdd} />
+              <UsageBar label={t('common.disk', 'Disk')} percent={monitor.hdd} />
             </div>
           )}
-          {/* Hosting limits usage (cPanel) - with the formatted value
-              ("1.45 GB / 50 GB"), because with limits the percentage alone does not
+          {/* Hosting limits usage (cPanel) - with the value itself
+              ("1,45 GB / 50 GB"), because with limits the percentage alone does not
               say how much room actually remains. */}
           {(() => {
             const cp = d.cpanel_stats;
             if (!cp || typeof cp !== 'object') return null;
-            const bars = CPANEL_KEYS.filter(([k]) => cp[k] && typeof cp[k].percent === 'number');
+            const bars = HOSTING_BARS.filter((k) => cp[k] && typeof cp[k].percent === 'number');
             if (bars.length === 0) return null;
             return (
               <div className="space-y-1.5">
                 <p className="micro-label">{t('public.hosting_limits', 'Čerpání limitů hostingu')}</p>
-                {bars.map(([k, labelKey, fallback]) => (
-                  <UsageBar key={k} label={t(labelKey, fallback)} percent={cp[k].percent} detail={cp[k].formatted} />
+                {bars.map((k) => (
+                  <UsageBar
+                    key={k}
+                    label={hostingLabel(k, t)}
+                    percent={cp[k].percent}
+                    detail={hostingUsage(k, cp[k], lang, t)}
+                  />
                 ))}
               </div>
             );
@@ -276,7 +281,7 @@ export function PublicMonitorCard({
               no agent and get no link. */}
           {monitor.cpu !== null && signedIn && (
             <Link
-              to={`/infrastructure/${monitor.id}/metric/${monitor.id}/cpu`}
+              to={metricPath(monitor.id, monitor.id, 'cpu')}
               className="text-link inline-flex items-center gap-1.5 text-xs font-medium hover:underline"
             >
               <LineChart aria-hidden="true" className="size-3.5" />
@@ -362,17 +367,6 @@ function ResponseCurve({ samples, days }: { samples: ResponseSamples; days: 30 |
   );
 }
 
-/**
- * The card's status key. An agent past its offline timeout keeps the last
- * status it reported, which is no longer known: the verdict above already
- * counts it as "unknown state", and a green dot next to that verdict
- * contradicted it. A worse status (down, maintenance) stays - it says more.
- */
-export function publicStatusKey(monitor: PublicMonitor): StatusKey {
-  const key = monitorStatusKey(monitor);
-  return monitor.agentSilent === true && (key === 'up' || key === 'warning') ? 'unknown_stale' : key;
-}
-
 /** The one live number worth showing collapsed - players online, people in voice. Only while the service runs. */
 function liveCount(
   monitor: PublicMonitor,
@@ -434,19 +428,8 @@ function UsageBar({ label, percent, detail }: { label: string; percent: number |
   );
 }
 
-/**
- * cpanel_stats keys in the order the legacy page shows them, with the label's
- * translation key - the labels were Czech words on the English page too.
- */
-const CPANEL_KEYS: [string, string, string][] = [
-  ['disk', 'public.cp_disk', 'Disk'],
-  ['memory', 'public.cp_memory', 'RAM'],
-  ['database', 'public.cp_database', 'DB'],
-  ['bandwidth', 'public.cp_bandwidth', 'Přenos'],
-  ['inodes', 'public.cp_inodes', 'Inody'],
-  ['processes', 'public.cp_processes', 'Procesy'],
-  ['cpu', 'public.cp_cpu', 'CPU'],
-];
+/** The figures of cpanel_stats in the order the legacy page shows them. */
+const HOSTING_BARS = ['disk', 'memory', 'database', 'bandwidth', 'inodes', 'processes', 'cpu'] as const;
 
 function buildRows(
   monitor: PublicMonitor,

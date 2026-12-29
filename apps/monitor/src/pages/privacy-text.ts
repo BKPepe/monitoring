@@ -28,6 +28,9 @@ export interface PrivacyNotice {
     measurementDays: number;
     /** 0 = the operator turned the history of programs off. */
     programDays: number;
+    /** A server older than 0.1.6 sends neither of these two. */
+    speedtestDays?: number;
+    diskDays?: number;
     eventDays: number;
   };
 }
@@ -128,11 +131,10 @@ function czech(keeps: PrivacyNotice['keeps']): PrivacyText {
         text: ['Pokus o přihlášení se zaznamená i tomu, kdo účet nemá.'],
         items: [
           {
-            what: 'Jméno účtu, e-mail, otisk hesla a co si přidáte: telefon, klíč pro WhatsApp, propojený účet jiné služby, dvoufázové přihlášení',
+            what: 'Jméno účtu, e-mail, otisk hesla a co si přidáte: telefon, klíč pro WhatsApp, chat v Telegramu (jeho číslo a jak se tam jmenujete), propojený účet jiné služby, dvoufázové přihlášení',
             why: 'Aby účet fungoval a chodila vám upozornění, která si nastavíte.',
             ground: 'Plnění dohody o účtu.',
-            howLong:
-              'Do smazání účtu. U výpadků, které jste převzali, a u doporučení, která jste ztlumili, zůstane jméno účtu i potom.',
+            howLong: `Do smazání účtu, chat v Telegramu do odpojení. I potom zůstane jméno účtu u výpadků, které jste převzali, uzavřeli nebo k nim něco napsali, u doporučení, která jste ztlumili, a ${days(keeps.eventDays)} po skončení i u oznámení, která jste vydali.`,
           },
           {
             what: 'Záznam o přihlášeních, i nepovedených, o změnách a o příkazech k zapnutí serveru: jméno účtu, IP adresa, prohlížeč a čeho se týkaly. Když vám správce změní e-mail, i stará a nová adresa.',
@@ -147,7 +149,7 @@ function czech(keeps: PrivacyNotice['keeps']): PrivacyText {
             howLong: `Povolení: dokud ho správce nezruší nebo dokud k zařízení máte přístup. Příkazy: ${days(keeps.eventDays)}, po smazání účtu bez jeho jména.`,
           },
           {
-            what: 'Záznam o zprávách poslaných vám: e-mail nebo telefon, předmět a výsledek, ne text zprávy',
+            what: 'Záznam o zprávách poslaných vám: e-mail, telefon nebo číslo chatu, předmět a výsledek, ne text zprávy',
             why: 'Aby šlo zjistit, jestli zpráva opravdu odešla.',
             ground: 'Oprávněný zájem na spolehlivém odesílání.',
             howLong: `${days(keeps.logDays)}, i po smazání účtu.`,
@@ -177,8 +179,11 @@ function czech(keeps: PrivacyNotice['keeps']): PrivacyText {
               keeps.programDays > 0
                 ? `Názvy programů: ${days(keeps.programDays)}.`
                 : 'Názvy programů: do dalšího hlášení agenta.',
+              ...(keeps.speedtestDays ? [`Testy rychlosti: ${days(keeps.speedtestDays)}.`] : []),
+              ...(keeps.diskDays ? [`Stav disků po dnech: ${days(keeps.diskDays)}.`] : []),
               `Události, u změny IPv6 s oběma adresami: ${days(keeps.eventDays)}.`,
-              'Denní souhrny: do odebrání zařízení.',
+              'Denní souhrny a příkazy poslané agentovi: do odebrání zařízení.',
+              'Výpadky s důvodem: natrvalo, i po odebrání zařízení.',
             ].join('\n'),
           },
         ],
@@ -202,9 +207,9 @@ function czech(keeps: PrivacyNotice['keeps']): PrivacyText {
         list: [
           'Provozovatel a správci, kterým dal přístup.',
           'Hosting, na kterém aplikace běží, včetně jeho záloh, a poštovní server, přes který odcházejí e-maily.',
-          'U účtů také služby, přes které si necháte posílat SMS nebo WhatsApp, a služba, přes kterou se přihlašujete.',
+          'U účtů také služby, přes které si necháte posílat SMS, WhatsApp nebo zprávy do Telegramu, a služba, přes kterou se přihlašujete.',
           'Měřicí uzly, pokud je provozovatel zapojil (například na Cloudflare): jen adresy služeb a zařízení, které zkoušejí.',
-          'Kanály, kam si provozovatel nechává posílat upozornění (například Discord, Slack, Telegram, Pushover nebo PagerDuty): název služby nebo zařízení, co se stalo a kdy. Když někomu zprávy opakovaně nedocházejí, i jeho zkrácený e-mail nebo telefon.',
+          'Kanály, kam si provozovatel nechává posílat upozornění (například Discord, Slack, Telegram, Pushover nebo PagerDuty): název služby nebo zařízení, co se stalo a kdy. Když někomu zprávy opakovaně nedocházejí, i jeho zkrácený e-mail, telefon nebo číslo chatu.',
         ],
         after: ['Některé z těchto služeb mohou být mimo Evropskou unii. Nikomu dalšímu aplikace údaje neposílá.'],
       },
@@ -279,11 +284,10 @@ function english(keeps: PrivacyNotice['keeps']): PrivacyText {
         text: ['An attempt to sign in is recorded even for somebody without an account.'],
         items: [
           {
-            what: 'Account name, e-mail, a hash of the password and what you add: phone number, WhatsApp key, a linked account of another service, two-factor sign-in',
+            what: 'Account name, e-mail, a hash of the password and what you add: phone number, WhatsApp key, a chat in Telegram (its number and your name there), a linked account of another service, two-factor sign-in',
             why: 'To make the account work and to send you the alerts you set up.',
             ground: 'Performance of the agreement about the account.',
-            howLong:
-              'Until the account is deleted. The account name stays with the outages you took over and the recommendations you muted.',
+            howLong: `Until the account is deleted, a chat in Telegram until you unlink it. The account name stays with the outages you took over, closed or wrote about, with the recommendations you muted and, for ${days(keeps.eventDays)} after their end, with the announcements you published.`,
           },
           {
             what: 'A record of sign-ins, failed ones included, of changes and of commands to switch a server on: account name, IP address, browser and what they were about. When an administrator changes your e-mail, also the old and the new address.',
@@ -298,7 +302,7 @@ function english(keeps: PrivacyNotice['keeps']): PrivacyText {
             howLong: `The permission: until an administrator takes it back or until you lose access to the device. The commands: ${days(keeps.eventDays)}, without the account name once the account is deleted.`,
           },
           {
-            what: 'A record of the messages sent to you: e-mail or phone number, subject and result, not the text',
+            what: 'A record of the messages sent to you: e-mail, phone number or the number of the chat, subject and result, not the text',
             why: 'To find out whether the message really went out.',
             ground: 'Legitimate interest in reliable delivery.',
             howLong: `${days(keeps.logDays)}, also after the account is deleted.`,
@@ -328,8 +332,11 @@ function english(keeps: PrivacyNotice['keeps']): PrivacyText {
               keeps.programDays > 0
                 ? `Names of programs: ${days(keeps.programDays)}.`
                 : 'Names of programs: until the next report of the agent.',
+              ...(keeps.speedtestDays ? [`Speed tests: ${days(keeps.speedtestDays)}.`] : []),
+              ...(keeps.diskDays ? [`State of the disks by day: ${days(keeps.diskDays)}.`] : []),
               `Events, a changed IPv6 with both addresses: ${days(keeps.eventDays)}.`,
-              'Daily summaries: until the device is removed.',
+              'Daily summaries and commands sent to the agent: until the device is removed.',
+              'Outages with their reason: for good, also after the device is removed.',
             ].join('\n'),
           },
         ],
@@ -353,9 +360,9 @@ function english(keeps: PrivacyNotice['keeps']): PrivacyText {
         list: [
           'The operator and the administrators they gave access to.',
           'The hosting the app runs on, its backups included, and the mail server the e-mails go through.',
-          'For accounts also the services you have SMS or WhatsApp sent through, and the service you sign in with.',
+          'For accounts also the services you have SMS, WhatsApp or messages to Telegram sent through, and the service you sign in with.',
           'Check nodes, if the operator runs any (for example on Cloudflare): only the addresses of the services and devices they test.',
-          'The channels the operator has alerts sent to (for example Discord, Slack, Telegram, Pushover or PagerDuty): the name of the service or device, what happened and when. When messages to somebody keep failing, also their shortened e-mail or phone number.',
+          'The channels the operator has alerts sent to (for example Discord, Slack, Telegram, Pushover or PagerDuty): the name of the service or device, what happened and when. When messages to somebody keep failing, also their shortened e-mail, phone number or number of the chat.',
         ],
         after: ['Some of these services may be outside the European Union. The app sends the data to nobody else.'],
       },

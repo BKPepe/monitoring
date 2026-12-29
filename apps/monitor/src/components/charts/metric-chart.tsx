@@ -25,9 +25,10 @@ import {
   type ChartTheme,
 } from './chart-style';
 import { useChartTheme, useNow, usePrefersReducedMotion } from './use-chart-theme';
-import type { ChartData, ChartEvent } from '@/api/types';
+import type { ChartData, ChartEvent, MetricPoint } from '@/api/types';
 import { useLanguage } from '@/context/language-context';
-import { insertGaps, medianStep, onOneTimeline } from '@/lib/series-gaps';
+import { stampText } from '@/lib/public-time';
+import { holeAfter, insertGaps, isDaily, medianStep, onOneTimeline } from '@/lib/series-gaps';
 import { cn } from '@/lib/utils';
 
 type TranslateFn = (key: string, params?: Record<string, string | number> | string, fallback?: string) => string;
@@ -41,9 +42,9 @@ type TranslateFn = (key: string, params?: Record<string, string | number> | stri
  * line, wash, glow, axes, tooltip card - comes from chart-style.ts.
  *
  * What it says is held to the data: the time axis is pinned to the window,
- * with the silent end shaded "bez dat od HH:MM"; a sparse series gets a dot
- * per sample, a count or a state steps; the wash only sits on an axis that
- * starts at zero; throughput is in Mbit/s; numbers are in the page's language.
+ * with the silent end shaded "bez dat od …". A sparse series gets a dot per
+ * sample, a count or a state steps, and the wash only sits on an axis that
+ * starts at zero. Throughput is in Mbit/s, numbers in the page's language.
  *
  * There is no canvas toolbox. PNG, CSV and reset sit in a "⋯" menu: in the
  * card header when a ChartCard passes `actionsRef`, otherwise in the chart's
@@ -105,10 +106,19 @@ export function MetricChart({
   const fresh = !bars && isFresh(data.series[0]?.points ?? [], now);
   // Half a sample step: what the tooltip counts as "at this moment". Without
   // it an event three hours away would be attached to the hovered point.
-  const tooltipWindow = React.useMemo(() => {
-    const step = medianStep(data.series[0]?.points ?? []);
-    return step == null ? 60_000 : Math.max(step / 2, 30_000);
-  }, [data]);
+  const step = React.useMemo(() => medianStep(data.series[0]?.points ?? []), [data]);
+  const tooltipWindow = step == null ? 60_000 : Math.max(step / 2, 30_000);
+  const days = step != null && isDaily(step);
+  // For the tooltip: each series with its holes marked, and how far from the
+  // pointer a sample still speaks for the moment, which is half a hole.
+  const readings = React.useMemo<Reading[]>(
+    () =>
+      data.series.map((s) => {
+        const step = medianStep(s.points.filter((p) => p.v != null));
+        return { points: insertGaps(s.points), reach: step == null ? 0 : holeAfter(step) / 2 };
+      }),
+    [data]
+  );
   const totalPoints = React.useMemo(() => data.series.reduce((sum, s) => sum + s.points.length, 0), [data]);
   const reducedMotion = usePrefersReducedMotion();
 
@@ -160,7 +170,13 @@ export function MetricChart({
     const tail = silentTail(data);
     const points = data.series.map((s) => s.points);
     const drawn = data.stacked ? onOneTimeline(points) : points;
-    const clock = (ms: number) => new Date(ms).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+    // With its day when that is not the day the chart ends on: "od 14:19" was
+    // read as today under a device three days silent.
+    const since =
+      tail &&
+      (tail.daily
+        ? new Date(tail.from).toLocaleDateString(locale, { day: 'numeric', month: lang === 'en' ? 'short' : 'numeric' })
+        : stampText(new Date(tail.from), tail.to, lang));
 
     return {
       // The bezier and the entry animation are what makes thirteen 30-day
@@ -206,7 +222,18 @@ export function MetricChart({
         trigger: bars ? 'item' : 'axis',
         axisPointer: bars ? undefined : crosshair(theme, locale),
         formatter: (params: unknown) =>
-          tooltipHtml(params, { data, theme, locale, lang, unit, window: tooltipWindow, t, bars }),
+          tooltipHtml(params, {
+            data,
+            readings,
+            theme,
+            locale,
+            lang,
+            unit,
+            window: tooltipWindow,
+            t,
+            bars,
+            days: days || bars,
+          }),
       },
       xAxis: axes.xAxis,
       // A short chart gets fewer value labels: at 110 px the default five
@@ -215,7 +242,6 @@ export function MetricChart({
       series: bars
         ? data.series.map((s) => barSeries(theme, s.label, theme.series[s.tone], s.points))
         : [
-            ...buildRangeBand(data.range, seriesColor),
             ...data.series.map((s, i) => ({
               ...lineSeries(theme, {
                 name: s.label,
@@ -232,6 +258,7 @@ export function MetricChart({
                 endDot: i === 0 && fresh && !s.predicted && !s.past,
                 step: s.step === true || (!daily && isIntegerCount(s)),
                 symbols: measuredCount(s.points) < SYMBOL_BELOW,
+                window: minimap ? data.window : null,
               }),
               // Bands, periods, events, notes and the silent tail belong to the
               // first series only - drawn twice they darken.
@@ -240,18 +267,33 @@ export function MetricChart({
                     data,
                     theme,
                     locale,
-                    tail
-                      ? {
-                          ...tail,
-                          label: t('chart.no_data_since', { time: clock(tail.from) }, `bez dat od ${clock(tail.from)}`),
-                        }
+                    tail && since
+                      ? { ...tail, label: t('chart.no_data_since', { time: since }, `bez dat od ${since}`) }
                       : null
                   )
                 : {}),
             })),
+            // Under the lines (z), yet after them: the slider draws the first
+            // series, and the lowest value of each day says nothing there.
+            ...buildRangeBand(data.range, seriesColor),
           ],
     };
-  }, [data, theme, reducedMotion, minimap, t, locale, lang, tooltipWindow, totalPoints, fresh, bars, height]);
+  }, [
+    data,
+    readings,
+    theme,
+    reducedMotion,
+    minimap,
+    t,
+    locale,
+    lang,
+    tooltipWindow,
+    days,
+    totalPoints,
+    fresh,
+    bars,
+    height,
+  ]);
 
   const showLegend = legend && data.series.length > 1;
   const caption = actionsRef ? null : bandCaption(data, lang, t);
@@ -331,11 +373,35 @@ function barSeries(theme: ChartTheme, name: string, color: string, points: Chart
   };
 }
 
+/** One series as the tooltip asks it. */
+interface Reading {
+  /** Its samples in time, with a null in every hole. */
+  points: MetricPoint[];
+  /** How far from the pointer a sample may be, in ms. */
+  reach: number;
+}
+
+/** What the series measured at this moment: its nearest sample, null in a hole and beyond its ends. */
+function valueAt({ points, reach }: Reading, at: number): number | null {
+  // Halving, because the pointer asks on every move and a month has 43 000 samples.
+  let from = 0;
+  let to = points.length;
+  while (from < to) {
+    const mid = (from + to) >> 1;
+    if (points[mid].t < at) from = mid + 1;
+    else to = mid;
+  }
+  const [before, after] = [points[from - 1], points[from]];
+  const near = !before || (after && after.t - at <= at - before.t) ? after : before;
+  return near && Math.abs(near.t - at) <= reach ? near.v : null;
+}
+
 /** One tooltip for lines and columns alike: the moment, every series, then what happened there. */
 function tooltipHtml(
   params: unknown,
   ctx: {
     data: ChartData;
+    readings: Reading[];
     theme: ChartTheme;
     locale: string;
     lang: string;
@@ -343,38 +409,46 @@ function tooltipHtml(
     window: number;
     t: TranslateFn;
     bars: boolean;
+    /** Its points or columns are whole days, each at its midnight. */
+    days: boolean;
   }
 ): string {
   const { data, theme, locale, lang, unit, window, t } = ctx;
-  const all = (Array.isArray(params) ? params : [params]) as {
+  const hovered = (Array.isArray(params) ? params : [params]) as {
     seriesName?: string;
     value?: [number, number | null];
-    color?: unknown;
     axisValue?: number;
   }[];
-  const rows = all.filter((r) => !BAND_SERIES.has(String(r.seriesName ?? '')));
-  const first = rows[0];
+  const first = hovered[0];
   const at = Number(first?.axisValue ?? (Array.isArray(first?.value) ? first.value[0] : NaN));
-  // A per-day column is a day, not a minute; a column that stands for one
-  // moment (a single speed test) keeps its time.
-  const midnight = Number.isFinite(at) && new Date(at).getHours() === 0 && new Date(at).getMinutes() === 0;
+  // A per-day column is a day, not a minute, and so is a point of a daily
+  // average. A column that stands for one moment (a single speed test) keeps
+  // its time.
+  const day = ctx.days && new Date(at).getHours() === 0 && new Date(at).getMinutes() === 0;
   const header = Number.isFinite(at)
-    ? ctx.bars && midnight
+    ? day
       ? new Date(at).toLocaleDateString(locale, { dateStyle: 'medium' })
       : formatChartTime(at, locale)
     : '';
-  const colorOf = (name: string) =>
-    theme.series[data.series.find((s) => s.label === name)?.tone ?? 'latency'] ?? theme.textMuted;
-  const lines = rows.map((r) => {
-    const raw = Array.isArray(r.value) ? r.value[1] : null;
-    const name = String(r.seriesName ?? '');
-    return tooltipRow(theme, colorOf(name), name, formatChartValue(raw, unit, lang));
-  });
-  // Everything that HAPPENED within half a sample of this moment.
+  const row = (s: ChartData['series'][number], value: number | null) =>
+    tooltipRow(theme, theme.series[s.tone], s.label, formatChartValue(value, unit, lang));
+  // ECharts names only the series with a sample at exactly this moment. Two
+  // periods reported a few seconds apart took turns under the pointer, and
+  // both values at once are what the comparison is for. A forecast is no
+  // measurement, so it is named only where its line has a point.
+  const lines = ctx.bars
+    ? data.series.filter((s) => s.label === first?.seriesName).map((s) => row(s, first?.value?.[1] ?? null))
+    : data.series.flatMap((s, i) =>
+        s.predicted
+          ? s.points.filter((p) => p.t === at).map((p) => row(s, p.v))
+          : [row(s, valueAt(ctx.readings[i], at))]
+      );
+  // Everything that HAPPENED within half a sample of this moment, or on the
+  // day it stands for: an afternoon was half a day nearer to the next one.
   const near = [
     ...(data.events ?? []).map((e) => ({ ...e, kind: 'event' as const })),
     ...(data.annotations ?? []).map((a) => ({ ...a, kind: 'note' as const })),
-  ].filter((e) => Number.isFinite(at) && Math.abs(e.t - at) <= window);
+  ].filter((e) => (day ? e.t >= at && e.t < at + 86_400_000 : Math.abs(e.t - at) <= window));
   const marks = near.map((e) => {
     const color = e.kind === 'note' ? theme.annotation : theme.textMuted;
     return `<div style="color:${color};margin-top:2px">• ${escapeHtml(e.label)}</div>`;
@@ -393,14 +467,8 @@ function tooltipHtml(
 }
 
 /**
- * Names of the two helper series that draw the spread. They carry no readable
- * information of their own - the tooltip prints the range as one line instead
- * of listing "min" and "span" as if they were measurements.
- */
-const BAND_SERIES = new Set(['__range_floor', '__range_span']);
-
-/**
- * The day's min-max spread as a soft band under the average line.
+ * The day's min-max spread as a soft band under the average line. The tooltip
+ * prints it as one line of its own.
  *
  * ECharts draws a band as two stacked series: an invisible floor at the
  * minimum and a filled one the height of (max - min). Both are silent, out of
@@ -536,7 +604,9 @@ function decorations(
                         xAxis: tail.from,
                         itemStyle: { color: withAlpha(theme.textMuted, 0.12) },
                         name: tail.label,
-                        label: { show: true, position: 'insideTop' as const },
+                        // From the right edge: in the middle of a day or two
+                        // out of ninety the caption ran out of the chart.
+                        label: { show: true, position: 'insideTopRight' as const },
                       },
                       { xAxis: tail.to },
                     ],

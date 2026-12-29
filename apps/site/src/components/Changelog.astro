@@ -42,13 +42,14 @@ const r = t.releases;
         class="releases"
         id="release-list"
         data-lang={lang}
+        data-waiting={r.waiting}
         data-old={r.old}
         data-none={r.none}
         data-error={r.error}
         data-empty={r.empty}
         data-one={r.one}
       >
-        <p>{r.waiting}</p>
+        <noscript><p>{r.noScript}</p></noscript>
       </div>
       <a class="more" href={`${GITHUB_REPO_URL}/releases`} rel="noopener">{r.all}</a>
     </div>
@@ -61,7 +62,8 @@ const r = t.releases;
 
   const list = document.getElementById('release-list');
   if (list) {
-    const { lang, old = '', none = '', error = '', empty = '', one = '' } = list.dataset;
+    const { lang, waiting = '', old = '', none = '', error = '', empty = '', one = '' } = list.dataset;
+    list.replaceChildren(Object.assign(document.createElement('p'), { textContent: waiting }));
     // The releases come through the worker (token and cache), never from
     // api.github.com, so GitHub does not see the visitor.
     fetchReleases()
@@ -82,7 +84,8 @@ const r = t.releases;
     font-variant-numeric: tabular-nums;
   }
 
-  .releases > :global(p) {
+  .releases > :global(p),
+  .releases noscript p {
     color: var(--text-mid);
   }
 

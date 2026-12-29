@@ -35,8 +35,7 @@ const details = {
   dns_resolver_ok: false,
   agent_run_ms: 9470,
   agent_prev_total_ms: 12100,
-  runs_skipped_lock: 2,
-  runs_skipped_post: 0,
+  runs_lost: { day: { lock: 2, post: 0, killed: null }, rows: [] },
   reports_24h: { expected: 1440, received: 1298 },
   wan_proto: 'pppoe',
   entropy: 3900,
@@ -243,7 +242,7 @@ describe('router overview', () => {
     // Radix activates a tab on mouseDown, not on click.
     fireEvent.mouseDown(screen.getByText('Síť'));
 
-    expect(await screen.findByText('9.5 s (předchozí běh i s odesláním 12.1 s)')).toBeTruthy();
+    expect(await screen.findByText('9,5 s (předchozí běh i s odesláním 12,1 s)')).toBeTruthy();
     expect(screen.getByText('2× předchozí běh ještě běžel · 0× se nepodařilo odeslat')).toBeTruthy();
     expect(screen.getByText('1298 z 1440 minut (90 %)')).toBeTruthy();
   });
@@ -269,15 +268,15 @@ describe('router overview', () => {
   };
 
   it('agent 0.1.9: ukáže CPU předchozího běhu a ukončené běhy česky', async () => {
-    await agent019('cs', { agent_prev_cpu_ms: 1400, runs_skipped_killed: 1 });
-    expect(await screen.findByText('9.5 s (předchozí běh i s odesláním 12.1 s · CPU 1.4 s)')).toBeTruthy();
+    await agent019('cs', { agent_prev_cpu_ms: 1400, runs_lost: { day: { lock: 2, post: 0, killed: 1 } } });
+    expect(await screen.findByText('9,5 s (předchozí běh i s odesláním 12,1 s · CPU 1,4 s)')).toBeTruthy();
     expect(
       screen.getByText('2× předchozí běh ještě běžel · 0× se nepodařilo odeslat · 1× běh visel 5 min a byl ukončen')
     ).toBeTruthy();
   });
 
   it('agent 0.1.9: ukáže CPU předchozího běhu a ukončené běhy anglicky', async () => {
-    await agent019('en', { agent_prev_cpu_ms: 1400, runs_skipped_killed: 1 });
+    await agent019('en', { agent_prev_cpu_ms: 1400, runs_lost: { day: { lock: 2, post: 0, killed: 1 } } });
     expect(await screen.findByText('9.5 s (previous run incl. its upload 12.1 s · CPU 1.4 s)')).toBeTruthy();
     expect(
       screen.getByText(
@@ -287,14 +286,14 @@ describe('router overview', () => {
   });
 
   it('agent 0.1.9: naměřená nula je 0 v obou jazycích', async () => {
-    await agent019('cs', { agent_prev_cpu_ms: 0, runs_skipped_killed: 0 });
-    expect(await screen.findByText('9.5 s (předchozí běh i s odesláním 12.1 s · CPU 0 ms)')).toBeTruthy();
+    await agent019('cs', { agent_prev_cpu_ms: 0, runs_lost: { day: { lock: 2, post: 0, killed: 0 } } });
+    expect(await screen.findByText('9,5 s (předchozí běh i s odesláním 12,1 s · CPU 0 ms)')).toBeTruthy();
     expect(
       screen.getByText('2× předchozí běh ještě běžel · 0× se nepodařilo odeslat · 0× běh visel 5 min a byl ukončen')
     ).toBeTruthy();
     cleanup();
 
-    await agent019('en', { agent_prev_cpu_ms: 0, runs_skipped_killed: 0 });
+    await agent019('en', { agent_prev_cpu_ms: 0, runs_lost: { day: { lock: 2, post: 0, killed: 0 } } });
     expect(await screen.findByText('9.5 s (previous run incl. its upload 12.1 s · CPU 0 ms)')).toBeTruthy();
     expect(
       screen.getByText(
@@ -305,12 +304,12 @@ describe('router overview', () => {
 
   it('agent 0.1.9: null nepřidá nic, ani nulu, v obou jazycích', async () => {
     // null CPU: the first report after a reboot or an update, or a killed run.
-    await agent019('cs', { agent_prev_cpu_ms: null, runs_skipped_killed: null });
-    expect(await screen.findByText('9.5 s (předchozí běh i s odesláním 12.1 s)')).toBeTruthy();
+    await agent019('cs', { agent_prev_cpu_ms: null, runs_lost: { day: { lock: 2, post: 0, killed: null } } });
+    expect(await screen.findByText('9,5 s (předchozí běh i s odesláním 12,1 s)')).toBeTruthy();
     expect(screen.getByText('2× předchozí běh ještě běžel · 0× se nepodařilo odeslat')).toBeTruthy();
     cleanup();
 
-    await agent019('en', { agent_prev_cpu_ms: null, runs_skipped_killed: null });
+    await agent019('en', { agent_prev_cpu_ms: null, runs_lost: { day: { lock: 2, post: 0, killed: null } } });
     expect(await screen.findByText('9.5 s (previous run incl. its upload 12.1 s)')).toBeTruthy();
     expect(screen.getByText('2× the previous run was still going · 0× the upload failed')).toBeTruthy();
   });

@@ -47,11 +47,11 @@ export function DiscordCard({ d, status, since }: { d: Record<string, any>; stat
   const listed = typeof d.members_listed === 'number' ? d.members_listed : null;
 
   const statusLabel: Record<string, string> = {
-    online: t('discord.status_online', 'Online'),
+    online: t('common.online', 'Online'),
     idle: t('discord.status_idle', 'Nepřítomen'),
     dnd: t('discord.status_dnd', 'Nerušit'),
-    offline: t('discord.status_offline', 'Offline'),
-    unknown: t('discord.status_unknown', 'Neznámý'),
+    offline: t('common.offline', 'Offline'),
+    unknown: t('common.unknown', 'Neznámý'),
   };
 
   const statusDot: Record<string, string> = {
@@ -67,13 +67,14 @@ export function DiscordCard({ d, status, since }: { d: Record<string, any>; stat
       <div className="flex items-center gap-3 border-b border-border pb-3">
         <MessageSquare className="size-5" style={{ color: '#5865F2' }} />
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold">{d.name || t('discord.title', 'Discord server')}</h3>
+          <h3 className="text-sm font-semibold">{d.name || t('montype.discord', 'Discord server')}</h3>
           <p className="text-muted-foreground text-xs">
             {status === undefined || status === 'up' || status === 'warning'
               ? t('discord.subtitle', 'Živý stav ze serverového widgetu.')
               : t('discord.subtitle_stale', 'Stav ze serverového widgetu.')}
           </p>
-          <LastKnownNote status={status} at={since} />
+          {/* A server that has not answered once has no last known figures. */}
+          {(presence !== null || Boolean(d.name)) && <LastKnownNote status={status} at={since} />}
         </div>
         {d.instant_invite && (
           <a

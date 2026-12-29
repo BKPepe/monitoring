@@ -68,6 +68,14 @@ describe('ReauthDialog (R356)', () => {
     await waitFor(() => expect(screen.queryByText('Potvrďte heslo')).toBeNull());
   });
 
+  it('když heslo nejde ověřit, řekne to větou serveru a ne jeho kódem', async () => {
+    stubReauth(json({ error: 'reauth', message: 'Databáze teď neodpovídá.' }, 500));
+    const { password } = await openDialog();
+    fireEvent.change(password, { target: { value: 'moje-heslo' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Potvrdit' }));
+    expect(await screen.findByText('Databáze teď neodpovídá.')).toBeTruthy();
+  });
+
   it('zrušení požadavek zastaví a heslo nikam nejde', async () => {
     stubReauth();
     const { asked } = await openDialog();

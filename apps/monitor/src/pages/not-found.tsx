@@ -43,7 +43,7 @@ export function NotFoundPage({ variant = 'app' }: { variant?: 'app' | 'public' }
           <Pill tone="warning">{t('not_found.badge', 'CHYBA 404 — STRÁNKA NENALEZENA')}</Pill>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
             {isPublic
-              ? t('not_found.public_title', 'Stránka nenalezena')
+              ? t('public.page_not_found', 'Stránka nenalezena')
               : t('not_found.title', 'Požadovaná stránka neexistuje')}
           </h1>
           <p className="text-sm text-muted-foreground leading-relaxed max-w-md mx-auto">
@@ -64,7 +64,7 @@ export function NotFoundPage({ variant = 'app' }: { variant?: 'app' | 'public' }
               to="/public"
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-md bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow hover:bg-primary/90 transition-colors"
             >
-              <Activity className="size-4" /> {t('not_found.go_public', 'Stav služeb')}
+              <Activity className="size-4" /> {t('public.title', 'Stav služeb')}
             </Link>
           ) : (
             <Link

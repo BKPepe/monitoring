@@ -269,14 +269,20 @@ describe('Zapnutí serveru uživatelem', () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it('server, kterému nic není, se dál nesleduje a starý příkaz se neukazuje', async () => {
-    const asked = stubApi({ server_power: [says({ next: 'fine', starts: [sent({ at: minutesAgo(61) })] })] });
+  it('server, kterému nic není, se sleduje jen zvolna a starý příkaz se neukazuje', async () => {
+    const asked = stubApi({
+      server_power: [says({ next: 'fine', starts: [sent({ at: minutesAgo(61) })] }), says({ next: 'start' })],
+    });
     open();
     await settle();
-    await halfMinute();
+    for (let i = 0; i < 3; i++) await halfMinute();
     expect(asked).toHaveLength(1);
     expect(screen.queryByText('Poslední pokusy o zapnutí')).toBeNull();
     expect(onBack).not.toHaveBeenCalled();
+    // It has gone off meanwhile, and whoever sits over the page may switch it on.
+    await halfMinute();
+    expect(asked).toHaveLength(2);
+    expect(button()).not.toBeNull();
   });
 
   it('během kliknutí se na stav nikdo neptá', async () => {

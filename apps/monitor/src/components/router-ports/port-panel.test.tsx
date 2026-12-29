@@ -144,11 +144,32 @@ describe('RouterPortPanel', () => {
     expect(document.querySelector('.text-warning')).toBeNull();
   });
 
+  it('rychlost vedení má desetinnou čárku u portů i ve větě', () => {
+    renderLan({ ...omnia.lanPorts, conduits: [{ dev: 'eth1', link: true, speed_mbit: 2500, duplex: 'full' }] });
+    expect(screen.getByText(/^eth1 · 2,5 Gbit\/s/)).toBeTruthy();
+    expect(screen.getByText(/jedním spojem \(eth1, 2,5 Gbit\/s\)/)).toBeTruthy();
+  });
+
   it('bez známé rychlosti vedení se rychlost netvrdí', () => {
     renderLan({ ...omnia.lanPorts, conduits: [{ dev: 'eth1', link: true, speed_mbit: null, duplex: null }] });
     expect(
       screen.getByText('Všechny porty vedou do procesoru routeru jedním spojem (eth1) a kabelová zařízení si ho dělí.')
     ).toBeTruthy();
+  });
+
+  it('o dvou vedeních do procesoru se neříká, že jde všechno jedním', () => {
+    const conduit = { link: true, speed_mbit: 1000, duplex: 'full' as const };
+    renderLan({
+      ...omnia.lanPorts,
+      conduits: [
+        { ...conduit, dev: 'eth0' },
+        { ...conduit, dev: 'eth1' },
+      ],
+    });
+    expect(screen.queryByText(/jedním spojem/)).toBeNull();
+    expect(screen.getByText(/eth0, eth1/).textContent).not.toContain('Gbit/s');
+    // The note of a slower port stays.
+    expect(screen.getByText(/^lan1 jede 100 Mbit\/s/)).toBeTruthy();
   });
 
   it('v podtitulku je součet jen tehdy, když ho router opravdu spočítal', () => {
@@ -176,8 +197,11 @@ describe('RouterPortPanel', () => {
   it('router žádné porty nehlásí: není to závada, ale řekne se proč', () => {
     renderLan(null, '0.1.8');
     expect(screen.getByText('Router nehlásí žádné porty.')).toBeTruthy();
+    // It may well have a switch, only not one the agent can read.
     expect(
-      screen.getByText('Buď nemá řízený přepínač, nebo na něm chybí balíček bridge. Wi-Fi klienti se tu nepočítají.')
+      screen.getByText(
+        'Agent je čte jen z přepínače typu DSA s balíčkem bridge, a zatím ne z mostu s VLAN. Wi-Fi klienti se tu nepočítají.'
+      )
     ).toBeTruthy();
     expect(document.querySelector('[role="alert"]')).toBeNull();
   });
@@ -220,7 +244,7 @@ describe('RouterPortPanel', () => {
     renderPanel(withUplinks);
     const buttons = screen.getAllByRole('button');
     expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual([
-      'WAN (eth2): Online, 2.5 Gbit/s',
+      'WAN (eth2): Online, 2,5 Gbit/s',
       'LTE (eth3): Online',
       'lan0: 3 zařízení, 1 Gbit/s',
       'lan1: nic se neozvalo, 100 Mbit/s',
@@ -290,7 +314,7 @@ describe('RouterPortPanel', () => {
 
   it('zastaralé hlášení zešedne, zhasne kontrolky a řekne, odkdy je', () => {
     renderPanel(withUplinks, NOW - 3600);
-    expect(screen.getByText(/Poslední hlášení z \d{2}:\d{2} – nejde o živý stav\./)).toBeTruthy();
+    expect(screen.getByText(/Poslední hlášení z \d{1,2}:\d{2} – nejde o živý stav\./)).toBeTruthy();
     expect(screen.getByText('stav před 1 h')).toBeTruthy();
     expect(document.querySelector('.text-up')).toBeNull();
     expect(document.querySelectorAll('[data-led="true"]')).toHaveLength(0);
@@ -299,6 +323,11 @@ describe('RouterPortPanel', () => {
     expect(document.querySelector('.fill-port-pin')).toBeNull();
     // No legend of live meanings under a picture that is not live.
     expect(screen.queryByText('kabel, za ním zařízení')).toBeNull();
+  });
+
+  it('hlášení z jiného dne má u času i den', () => {
+    renderPanel(withUplinks, NOW - 3 * 86400);
+    expect(screen.getByText(/Poslední hlášení z 17\. 9\. \d{1,2}:\d{2} – nejde o živý stav\./)).toBeTruthy();
   });
 
   it('dotyková obrazovka otevře detail v dialogu se všemi známými poli a pomlčkami za neznámé', () => {

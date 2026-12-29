@@ -30,7 +30,8 @@ const web = {
   details: {},
 };
 
-let events: () => Response = () => json({ events: [] });
+let events: () => Response | Promise<Response> = () => json({ events: [] });
+let insights: () => Response = () => json({});
 let monitor: Record<string, unknown> = web;
 
 beforeEach(() => {
@@ -40,6 +41,7 @@ beforeEach(() => {
       const url = String(input);
       if (url.includes('action=monitors')) return Promise.resolve(json({ monitors: [monitor] }));
       if (url.includes('action=events')) return Promise.resolve(events());
+      if (url.includes('action=monitor_insights')) return Promise.resolve(insights());
       return Promise.resolve(json({}));
     })
   );
@@ -97,6 +99,16 @@ describe('Detail: poslední kontroly', () => {
     20_000
   );
 
+  it('dokud se načítají, netvrdí se, že žádná kontrola neproběhla', async () => {
+    let answer: (value: Response) => void = () => {};
+    events = () => new Promise<Response>((resolve) => (answer = resolve));
+    show();
+    expect(await screen.findByText('Načítám protokol kontrol…', undefined, SLOW)).toBeTruthy();
+    expect(screen.queryByText('Zatím neproběhla žádná kontrola.')).toBeNull();
+    answer(json({ events: [] }));
+    expect(await screen.findByText('Zatím neproběhla žádná kontrola.')).toBeTruthy();
+  }, 20_000);
+
   it('prázdná odpověď opravdu znamená, že kontrola neproběhla', async () => {
     events = () => json({ events: [] });
     show();
@@ -105,35 +117,43 @@ describe('Detail: poslední kontroly', () => {
   }, 20_000);
 });
 
-describe('Detail: stav a poslední kontrola', () => {
-  /** Opens the tab with the service box and returns the box's status line. */
-  const statusBox = async () => {
-    show();
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: /Služby/ }, SLOW));
-    const title = await screen.findByText('Stav služby');
-    return within(title.parentElement as HTMLElement);
-  };
-
-  it.each([
-    ['up', 'Aktivní', 'text-up'],
-    ['down', 'Offline', 'text-down'],
-    ['warning', 'Varování', 'text-warning'],
-    ['maintenance', 'Údržba', 'text-muted-foreground'],
-    ['unknown', 'Neznámý', 'text-muted-foreground'],
-  ])(
-    'stav %s je „%s“',
-    async (status, label, tone) => {
-      monitor = { ...web, status };
-      const box = await statusBox();
-      expect(box.getByText(label).className).toContain(tone);
-    },
-    20_000
-  );
-
+describe('Detail: poslední kontrola', () => {
   it('monitor bez jediné kontroly netvrdí „Před chvílí“', async () => {
     monitor = { ...web, lastCheck: null };
     show();
     expect(await screen.findByText('Zatím nebyl zkontrolován', undefined, SLOW)).toBeTruthy();
     expect(screen.queryByText('Před chvílí')).toBeNull();
+  }, 20_000);
+});
+
+describe('Detail: záložka Události', () => {
+  const verdict = (timeline: object[]) => () => json({ summary: 'Web běží.', tips: [], timeline });
+  const outage = {
+    type: 'status_changed_down',
+    description: 'HTTP 502',
+    at: '2026-09-23 11:00:00',
+    atIso: '2026-09-23T11:00:00+02:00',
+    relative: 'x',
+  };
+  const open = async () => {
+    show();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: /Události/ }, SLOW));
+  };
+
+  it('když se události nenačtou, řekne to a zkusí to znovu', async () => {
+    insights = () => json({ error: 'database_unavailable' }, 500);
+    await open();
+    const alert = await screen.findByText('Poslední události se nepodařilo načíst.', undefined, SLOW);
+    insights = verdict([outage]);
+    fireEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button'));
+    expect(await screen.findByText('Výpadek služby', undefined, SLOW)).toBeTruthy();
+    expect(screen.queryByText('Poslední události se nepodařilo načíst.')).toBeNull();
+  }, 20_000);
+
+  it('načtené události o ničem takovém nemluví', async () => {
+    insights = verdict([outage]);
+    await open();
+    expect(await screen.findByText('Výpadek služby', undefined, SLOW)).toBeTruthy();
+    expect(screen.queryByText('Poslední události se nepodařilo načíst.')).toBeNull();
   }, 20_000);
 });

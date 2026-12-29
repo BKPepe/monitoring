@@ -29,6 +29,8 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/.astro/**',
       '**/.wrangler/**',
+      // No parser for them here, so of the website only .ts and .js are read.
+      '**/*.astro',
       'apps/status/**',
       'agents/**',
     ],
@@ -90,7 +92,7 @@ export default tseslint.config(
     rules: { 'no-restricted-syntax': ['error', jsonFallbackBan] },
   },
   {
-    files: ['**/*.astro', '**/*.js'],
+    files: ['**/*.js'],
     rules: { '@typescript-eslint/no-unused-vars': 'off' },
   }
 );

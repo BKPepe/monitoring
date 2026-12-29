@@ -110,7 +110,10 @@ describe('buildPortPanel', () => {
     expect(socket(panel, 'lan1').speedTier).toBe(1);
     expect(socket(panel, 'lan0').speedTier).toBe(2);
     expect(socket(panel, 'WAN').speedTier).toBe(3);
-    expect(rateLabel(2500)).toBe('2.5 Gbit/s');
+    expect(rateLabel(2500, 'cs')).toBe('2,5 Gbit/s');
+    expect(rateLabel(2500, 'en')).toBe('2.5 Gbit/s');
+    expect(rateLabel(1000, 'cs')).toBe('1 Gbit/s');
+    expect(rateLabel(100, 'cs')).toBe('100 Mbit/s');
   });
 
   it('WAN: online, measured rate lights the activity LED, counters since boot', () => {
@@ -193,23 +196,48 @@ describe('buildPortPanel', () => {
     });
   });
 
+  it('counts the ports of the box: a WAN over Wi-Fi has none, and the WAN alone is no count', () => {
+    const radio = { ...omnia.radio5g, radio: 'phy0-sta0' };
+    const overWifi = { ...omniaDetails, wan_link_dev: 'phy0-sta0', wifi_radios: [radio] };
+    expect(buildPortPanel(overWifi, fresh).summary).toEqual({ inUse: 3, known: 5, unknown: 0 });
+    // "1 of 1 in use" stood over a router whose switch nobody has read.
+    expect(buildPortPanel({ ...omniaDetails, lan_ports: null }, fresh).summary).toEqual({
+      inUse: 0,
+      known: 0,
+      unknown: 0,
+    });
+  });
+
   it('the legend lists only the states drawn, in a fixed order', () => {
     expect(buildPortPanel(omniaDetails, fresh).legend).toEqual(['online', 'in_use', 'idle', 'free']);
     expect(buildPortPanel({ lan_ports: omnia.lanPorts }, fresh).legend).toEqual(['idle', 'uncounted', 'free']);
   });
 
-  it('the conduit attaches to the switch; its rate is the slowest linked one', () => {
-    expect(buildPortPanel(omniaDetails, fresh).conduit).toEqual({ devs: 'eth1', rateMbit: 1000 });
+  it('the conduit attaches to the switch, with its rate when there is one', () => {
+    expect(buildPortPanel(omniaDetails, fresh).conduit).toEqual({ devs: 'eth1', shared: true, rateMbit: 1000 });
     const unknownRate = buildPortPanel(
       { lan_ports: { ...omnia.lanPorts, conduits: [{ dev: 'eth1', link: true, speed_mbit: null, duplex: null }] } },
       fresh
     );
-    expect(unknownRate.conduit).toEqual({ devs: 'eth1', rateMbit: null });
+    expect(unknownRate.conduit).toEqual({ devs: 'eth1', shared: true, rateMbit: null });
     const dead = buildPortPanel(
       { lan_ports: { ...omnia.lanPorts, conduits: [{ dev: 'eth1', link: false, speed_mbit: null, duplex: null }] } },
       fresh
     );
     expect(dead.conduit).toBeNull();
+  });
+
+  it('two conduits are not one link that everything shares', () => {
+    const conduit = (dev: string, link: boolean) => ({ dev, link, speed_mbit: 1000, duplex: 'full' as const });
+    const of = (...conduits: ReturnType<typeof conduit>[]) =>
+      buildPortPanel({ lan_ports: { ...omnia.lanPorts, conduits } }, fresh).conduit;
+    expect(of(conduit('eth0', true), conduit('eth1', true))).toEqual({
+      devs: 'eth0, eth1',
+      shared: false,
+      rateMbit: null,
+    });
+    // The other one is unplugged, so everything goes through this one again.
+    expect(of(conduit('eth0', false), conduit('eth1', true))).toEqual({ devs: 'eth1', shared: true, rateMbit: 1000 });
   });
 
   it('USB: the count and the USB disks; a SATA disk is not a USB chip, a measured 0 draws nothing', () => {

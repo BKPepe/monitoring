@@ -86,6 +86,38 @@ describe('Routery a servery: hodnoty z posledního hlášení', () => {
 });
 
 describe('Routery a servery: průběh CPU', () => {
+  const FAILED = 'Průběh se nepodařilo načíst.';
+  const FEW = 'Málo dat na průběh';
+  it.each([
+    ['server odmítne', () => Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) }), FAILED],
+    ['síť spadne', () => Promise.reject(new Error('offline')), FAILED],
+    ['odpověď nemá průběh', () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) }), FAILED],
+    [
+      'nic se nenaměřilo',
+      () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ points: [] }) }),
+      FEW,
+    ],
+  ])('%s: karta to řekne, a dokud odpověď nepřišla, netvrdí nic', async (_case, answer, words) => {
+    let arrive = () => {};
+    const wait = new Promise<void>((resolve) => (arrive = resolve));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => wait.then(answer))
+    );
+    render(
+      <MemoryRouter>
+        <LanguageProvider>
+          <DeviceCards devices={[router]} health={null} />
+        </LanguageProvider>
+      </MemoryRouter>
+    );
+    expect(screen.queryByText(FEW)).toBeNull();
+    expect(screen.queryByText(FAILED)).toBeNull();
+    arrive();
+    expect(await screen.findByText(words)).toBeTruthy();
+    expect(screen.queryByText(words === FEW ? FAILED : FEW)).toBeNull();
+  });
+
   it('nový klíč se zeptá znovu a zařízení, které neodpoví, si průběh nechá', async () => {
     let ok = true;
     const nowS = Math.floor(Date.now() / 1000);
@@ -101,15 +133,15 @@ describe('Routery a servery: průběh CPU', () => {
         </LanguageProvider>
       </MemoryRouter>
     );
-    const { rerender } = render(at(0));
-    expect(screen.getByText('Málo dat na průběh')).toBeTruthy();
-    await waitFor(() => expect(screen.queryByText('Málo dat na průběh')).toBeNull());
+    const { container, rerender } = render(at(0));
+    await waitFor(() => expect(container.querySelector('polyline')).toBeTruthy());
 
     ok = false;
     rerender(at(1));
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(screen.queryByText('Málo dat na průběh')).toBeNull();
+    expect(container.querySelector('polyline')).toBeTruthy();
+    expect(screen.queryByText(FAILED)).toBeNull();
   });
 });
 

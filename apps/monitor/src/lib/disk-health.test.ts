@@ -6,13 +6,16 @@ import type { SmartState, StorageDisk } from '@/api/types';
 import {
   diskVerdict,
   emmcRange,
+  fullTone,
   installCommand,
+  isImage,
+  losesPower,
   tempClassLimit,
   tempLabel,
   tempTone,
-  uncleanShare,
   verdictSentence,
   wearLabel,
+  wearTone,
   writtenPerDay,
 } from './disk-health';
 
@@ -105,7 +108,7 @@ describe('diskVerdict', () => {
   });
 
   it('is muted, not green, for a disk without any SMART object or with a state it does not know', () => {
-    expect(diskVerdict({ name: 'sdb' })).toEqual({ tone: 'muted', key: 'storage.not_measured' });
+    expect(diskVerdict({ name: 'sdb' })).toEqual({ tone: 'muted', key: 'common.not_measured' });
     expect(diskVerdict({ name: 'sdb', smart: null }).tone).toBe('muted');
     expect(diskVerdict(withSmart({ state: 'brand_new' as SmartState })).tone).toBe('muted');
     expect(diskVerdict(omnia.diskSdaPending)).toEqual({ tone: 'muted', key: 'storage.smart_pending' });
@@ -159,6 +162,14 @@ describe('wearLabel', () => {
     expect(wearLabel(withSmart({ wear_pct: 3, wear_source: 'nvme' }), t)).toBe('3 %');
   });
 
+  it('takes the more worn cells of an eMMC, which has no SMART to ask', () => {
+    const emmc = (life_a: number | null, life_b: number | null) =>
+      wearLabel({ ...disk, smart: { state: 'not_applicable' }, emmc: { life_a, life_b, pre_eol: 1 } }, t);
+    expect(emmc(2, 11)).toBe('> 100 %');
+    expect(emmc(3, null)).toBe('20–30 %');
+    expect(emmc(null, null)).toBe('neznámé');
+  });
+
   it('names the missing drive database when that is why the wear is unknown', () => {
     expect(wearLabel(withSmart({ wear_pct: null, wear_source: null, in_drivedb: false }), t)).toBe(
       'neznámé – chybí smartmontools-drivedb'
@@ -185,17 +196,66 @@ describe('emmcRange', () => {
   });
 });
 
-describe('uncleanShare', () => {
-  it('is 227 of 230 on the Omnia', () => {
-    expect(uncleanShare(disk)).toBeCloseTo(227 / 230, 6);
+describe('wearTone, by the levels of the rules on the server', () => {
+  it.each([
+    [0, null],
+    [79, null],
+    [80, 'warning'],
+    [89, 'warning'],
+    [90, 'down'],
+    [null, null],
+  ])('a disk worn to %s %% is %s', (wear_pct, tone) => {
+    expect(wearTone(withSmart({ wear_pct }))).toBe(tone);
   });
 
-  it('is null when a counter is missing, zero or contradicts the other', () => {
-    expect(uncleanShare(withSmart({ unsafe_shutdowns: null }))).toBeNull();
-    expect(uncleanShare(withSmart({ power_cycles: null }))).toBeNull();
-    expect(uncleanShare(withSmart({ power_cycles: 0, unsafe_shutdowns: 0 }))).toBeNull();
-    expect(uncleanShare(withSmart({ power_cycles: 10, unsafe_shutdowns: 11 }))).toBeNull();
-    expect(uncleanShare(withSmart({ power_cycles: 10, unsafe_shutdowns: 0 }))).toBe(0);
+  it.each([
+    [{ life_a: 8, life_b: 1, pre_eol: 1 }, null],
+    [{ life_a: 9, life_b: 1, pre_eol: 1 }, 'warning'],
+    [{ life_a: 1, life_b: 9, pre_eol: 1 }, 'warning'],
+    [{ life_a: 1, life_b: 10, pre_eol: 1 }, 'down'],
+    [{ life_a: 11, life_b: null, pre_eol: null }, 'down'],
+    [{ life_a: 1, life_b: 1, pre_eol: 2 }, 'warning'],
+    [{ life_a: 1, life_b: 1, pre_eol: 3 }, 'down'],
+    [null, null],
+  ])('an eMMC with %j is %s', (emmc, tone) => {
+    expect(wearTone({ ...disk, emmc, smart: { state: 'not_applicable' } })).toBe(tone);
+  });
+});
+
+describe('losesPower', () => {
+  it.each([
+    // The Omnia of the fixture.
+    [230, 227, true],
+    [20, 10, true],
+    [21, 10, false],
+    // Too few of them to say anything about the router.
+    [10, 9, false],
+    [100, 24, false],
+    // More than power cycles is not a share of anything.
+    [10, 11, false],
+    [null, 50, false],
+    [230, null, false],
+  ])('%s power cycles, %s of them unclean: %s', (power_cycles, unsafe_shutdowns, expected) => {
+    expect(losesPower(withSmart({ power_cycles, unsafe_shutdowns }))).toBe(expected);
+  });
+});
+
+describe('how full a file system is', () => {
+  it.each([
+    [null, 90, null],
+    [74, 90, null],
+    [75, 90, 'warning'],
+    [90, 90, 'down'],
+    // Its monitor's own limit decides, not a number of this page.
+    [92, 98, 'warning'],
+    [80, 80, 'down'],
+  ])('%s %% under the limit of %i is %s', (pct, limit, tone) => {
+    expect(fullTone(pct, limit)).toBe(tone);
+  });
+
+  it('a read-only image is told from a file system by its type', () => {
+    expect(['squashfs', 'iso9660', 'erofs', 'romfs', 'cramfs'].every(isImage)).toBe(true);
+    expect(['ext4', 'btrfs', '', null, undefined].some(isImage)).toBe(false);
   });
 });
 

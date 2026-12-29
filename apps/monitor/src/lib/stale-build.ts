@@ -6,7 +6,8 @@
  * Chromium used to reload by itself, Firefox and Safari got a manual "the app
  * was updated" screen, and nothing stopped a reload loop when the chunk was
  * missing for another reason. Now every browser reloads once per build, and a
- * second failure of the same build shows the screen instead of looping.
+ * second failure of the same build shows a screen instead of looping. The
+ * screen says that the page did not load: why is not known.
  */
 
 /** What each engine says when a lazily imported file cannot be loaded. */
@@ -31,6 +32,13 @@ export function isChunkLoadError(error: unknown): boolean {
 
 const RELOAD_KEY_PREFIX = 'bk-stale-build-reload:';
 
+let coming = false;
+
+/** Whether the page is being loaded again. What fails until then is no error to show. */
+export function reloadIsComing(): boolean {
+  return coming;
+}
+
 type ReloadStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
 /**
@@ -38,12 +46,14 @@ type ReloadStorage = Pick<Storage, 'getItem' | 'setItem'>;
  * when this build already had its reload in this tab, so a chunk that is
  * missing after a fresh load too ends on the error screen, not in a loop.
  * The key is the build, so the next deploy gets its own single reload.
+ * Without a connection it waits: the browser's own page would replace the app.
  */
 export function reloadOncePerBuild(
   build: string,
   storage: ReloadStorage | null = tabStorage(),
   reload: () => void = () => window.location.reload()
 ): boolean {
+  if (navigator.onLine === false) return false;
   const key = RELOAD_KEY_PREFIX + build;
   try {
     if (!storage || storage.getItem(key)) return false;
@@ -52,6 +62,7 @@ export function reloadOncePerBuild(
     // Storage blocked: without the guard a reload could loop, so none happens.
     return false;
   }
+  coming = true;
   reload();
   return true;
 }

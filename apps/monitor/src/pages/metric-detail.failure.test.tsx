@@ -42,6 +42,8 @@ function show(series: () => Response, metricDetail: unknown = detail) {
       if (url.includes('action=metric_detail')) return Promise.resolve(json(metricDetail));
       if (url.includes('action=metric_series')) return Promise.resolve(series());
       if (url.includes('action=annotations')) return Promise.resolve(json({ annotations: [] }));
+      if (url.includes('action=metric_heatmap')) return Promise.resolve(json({ days: [] }));
+      if (url.includes('action=metric_correlations')) return Promise.resolve(json({ correlations: [] }));
       return Promise.resolve(json({}));
     })
   );
@@ -116,6 +118,7 @@ describe('Metrika: stará hodnota není aktuální', () => {
 
   it('denní souhrn není aktuální hodnota', async () => {
     show(() => json({ label: 'CPU', unit: '%', points: pointsEndingAgo(0), distinctValues: 20, resolution: 'daily' }));
-    expect(within(await tile()).getByText('bez čerstvého měření')).toBeTruthy();
+    // Nothing is late there: a day that goes on is only counted once it is over.
+    expect(within(await tile()).getByText('v denním souhrnu není')).toBeTruthy();
   });
 });

@@ -28,6 +28,8 @@ const NOTICE: PrivacyNotice = {
     auditDays: 61,
     measurementDays: 41,
     programDays: 11,
+    speedtestDays: 407,
+    diskDays: 733,
     eventDays: 401,
   },
 };
@@ -146,12 +148,40 @@ describe('Stránka o soukromí', () => {
     expect(words).toContain('Názvy programů: do dalšího hlášení agenta.');
   });
 
+  it('lhůtu, kterou starší server neposlal, vynechá', () => {
+    const { speedtestDays, diskDays, ...older } = NOTICE.keeps;
+    const lines = (keeps: PrivacyNotice['keeps']) =>
+      privacyText('cs', keeps)
+        .sections.find((s) => s.id === 'devices')!
+        .items![0].howLong.replaceAll('\u00a0', ' ')
+        .split('\n');
+    expect(lines(NOTICE.keeps).filter((line) => !lines(older).includes(line))).toEqual([
+      `Testy rychlosti: ${speedtestDays} dní.`,
+      `Stav disků po dnech: ${diskDays} dní.`,
+    ]);
+    expect(lines(older).join()).not.toContain('undefined');
+  });
+
+  it('řekne, kde jméno účtu zůstane i po jeho smazání', () => {
+    // api.php writes it into the messages of an incident and into an announcement,
+    // cron.php deletes the announcement eventDays after its end.
+    const said = (lang: 'cs' | 'en') =>
+      privacyText(lang, NOTICE.keeps)
+        .sections.find((s) => s.id === 'account')!
+        .items![0].howLong.replaceAll('\u00a0', ' ');
+    expect(said('cs')).toMatch(/výpadků, které jste převzali, uzavřeli nebo k nim něco napsali/);
+    expect(said('cs')).toMatch(/401 dní po skončení i u oznámení/);
+    expect(said('en')).toMatch(/outages you took over, closed or wrote about/);
+    // The limit stands before the announcements, at the end it would read as one for all three.
+    expect(said('en')).toMatch(/muted and, for 401 days after their end, with the announcements you published\.$/);
+  });
+
   it('obě jazykové verze popisují totéž', () => {
     const shape = (lang: 'cs' | 'en') =>
       privacyText(lang, NOTICE.keeps).sections.map((s) => [
         s.id,
         s.text?.length ?? 0,
-        s.items?.length ?? 0,
+        s.items?.map((item) => item.howLong.split('\n').length) ?? [],
         s.list?.length ?? 0,
         s.after?.length ?? 0,
         s.link?.href ?? null,

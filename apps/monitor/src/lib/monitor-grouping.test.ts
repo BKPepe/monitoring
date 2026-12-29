@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ApiMonitor, MonitorServer } from '@/api/app-api';
-import { nestUnderServers, processUsage } from './monitor-grouping';
+import { groupOutages, nestUnderServers, processUsage } from './monitor-grouping';
 
 /**
  * Tests for nesting services under their server and reading process consumption.
@@ -70,6 +70,60 @@ describe('nestUnderServers', () => {
 
   it('služba serveru, který v seznamu není, stojí sama', () => {
     expect(nested([mon({ id: 3, type: 'agent_service', ...on(2) })])).toEqual([[3, false]]);
+  });
+});
+
+describe('groupOutages', () => {
+  const outage = (id: number) => ({ monitor_id: id });
+  const grouped = (ids: number[], monitors: ApiMonitor[]) =>
+    groupOutages(ids.map(outage), monitors).map((g) => [g.outage.monitor_id, g.services.map((s) => s.monitor_id)]);
+  const out = (id: number, over: Partial<ApiMonitor> = {}): ApiMonitor =>
+    mon({ id, status: 'down', advice: 'out', ...on(2), ...over });
+  const server = mon({ id: 2, type: 'vps', status: 'down', advice: 'silent' });
+
+  it('výpadek služby jde pod výpadek jejího serveru a skupina stojí tam, kde první z ní', () => {
+    expect(grouped([5, 1, 3, 2], [server, out(5), out(3), mon({ id: 1, status: 'down' })])).toEqual([
+      [2, [5, 3]],
+      [1, []],
+    ]);
+  });
+
+  it('dva výpadky najednou nestačí, API musí říct, že za to může server', () => {
+    // The server misses a process, and the service on it is down for a reason of its own.
+    expect(grouped([2, 3, 4], [server, out(3, { advice: 'runs' }), out(4, { advice: null })])).toEqual([
+      [2, []],
+      [3, []],
+      [4, []],
+    ]);
+  });
+
+  it('žádný výpadek se neztratí', () => {
+    // Its server has no outage in the list, is not the viewer's to see, or the list of monitors does not know it.
+    expect(grouped([3, 4, 5, 9], [out(3), out(4), out(5, { server: null })])).toEqual([
+      [3, []],
+      [4, []],
+      [5, []],
+      [9, []],
+    ]);
+    // A server runs on no other one. An answer that says so still leaves nothing out.
+    expect(grouped([3, 4, 5], [out(3, on(4)), out(4, on(5)), mon({ id: 5 })])).toEqual([
+      [3, []],
+      [5, [4]],
+    ]);
+  });
+
+  it('co hlídá jen agent, výpadek nemá a jde k serveru zvlášť', () => {
+    const byAgent = (id: number, name: string, over: Partial<ApiMonitor> = {}) =>
+      out(id, { type: 'agent_service', name, downWithServer: true, ...over });
+    const monitors = [
+      server,
+      byAgent(11, 'web'),
+      byAgent(12, 'databáze'),
+      byAgent(13, 'na jiném serveru', on(8)),
+      out(14, { type: 'agent_service', name: 'spadla sama', downWithServer: false }),
+    ];
+    const names = groupOutages([outage(1), outage(2)], monitors).map((g) => g.agentServices.map((m) => m.name));
+    expect(names).toEqual([[], ['databáze', 'web']]);
   });
 });
 

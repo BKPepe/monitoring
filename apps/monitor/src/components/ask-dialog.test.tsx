@@ -127,7 +127,7 @@ describe('AskDialog', () => {
     const closed = vi.fn();
     show(
       <Dialog open onOpenChange={closed}>
-        <DialogContent aria-describedby={undefined}>
+        <DialogContent holdsInput={false} aria-describedby={undefined}>
           <DialogTitle>Úprava monitoru</DialogTitle>
           <button onClick={() => asking('delete', remove())}>Odebrat</button>
         </DialogContent>
@@ -144,7 +144,7 @@ describe('AskDialog', () => {
   it('i nad otevřeným formulářem je vybrané tlačítko, které pokračuje', async () => {
     show(
       <Dialog open>
-        <DialogContent aria-describedby={undefined}>
+        <DialogContent holdsInput={false} aria-describedby={undefined}>
           <DialogTitle>Úprava monitoru</DialogTitle>
           <button onClick={() => asking('delete', confirmed({ text: 'Archivovat?', action: 'Archivovat' }))}>
             Pryč

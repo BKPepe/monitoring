@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { LanguageProvider } from '@/context/language-context';
 import { NotificationLog } from './notification-log';
 
@@ -59,6 +59,8 @@ describe('NotificationLog', () => {
     );
 
     expect(await screen.findByText('Nepotvrzeno: CallMeBot 210: queued to be sent later')).toBeTruthy();
+    expect(screen.getAllByText('WhatsApp')).toHaveLength(2);
+    expect(screen.getByText('E-mail')).toBeTruthy();
     expect(screen.getAllByText('Obnovení')).toHaveLength(2);
     expect(screen.getAllByText('Výstraha výpadku')).toHaveLength(1);
     expect(screen.getByText('CallMeBot 208: Account paused')).toBeTruthy();
@@ -106,5 +108,57 @@ describe('NotificationLog', () => {
 
     expect(await screen.findByText('Nepotvrzeno')).toBeTruthy();
     expect(screen.getByText('1 nepotvrzeno')).toBeTruthy();
+  });
+
+  /** One answer after another, the last one stays. */
+  function answerInTurn(...answers: { status: number; body: unknown }[]) {
+    const queue = [...answers];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        const { status, body } = queue.length > 1 ? queue.shift()! : queue[0];
+        return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body) } as Response);
+      })
+    );
+  }
+  const log = (monitorId = 2) => (
+    <LanguageProvider>
+      <NotificationLog monitorId={monitorId} />
+    </LanguageProvider>
+  );
+
+  it.each([
+    ['chyba serveru', { status: 500, body: { error: 'Protokol nejde přečíst.' } }, /Protokol nejde přečíst\./],
+    ['odpověď bez seznamu', { status: 200, body: {} }, /nepodařilo načíst/],
+  ])('%s se řekne a jde to zkusit znovu, karta jen tak nezmizí', async (_name, failure, said) => {
+    answerInTurn(failure, { status: 200, body: { entries: [entry({ id: 9, recipient: 'nekdo@example.com' })] } });
+    render(log());
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(said);
+    expect(screen.getByText('Odeslané notifikace')).toBeTruthy();
+    expect(screen.queryByText(/o tomhle monitoru nic není/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zkusit znovu' }));
+    expect(await screen.findByText(/nekdo@example\.com/)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('prázdný protokol netvrdí, kolik dní zpátky sahá', async () => {
+    serve([]);
+    render(log());
+    expect((await screen.findByText(/o tomhle monitoru nic není/)).textContent).not.toMatch(/\d/);
+  });
+
+  it('u dalšího monitoru nezůstanou zprávy toho předchozího', async () => {
+    answerInTurn(
+      { status: 200, body: { entries: [entry({ id: 9, recipient: 'prvni@example.com' })] } },
+      { status: 500, body: {} }
+    );
+    const { rerender } = render(log(2));
+    await screen.findByText(/prvni@example\.com/);
+    rerender(log(3));
+    // At once, not only when the other answer comes.
+    expect(screen.queryByText(/prvni@example\.com/)).toBeNull();
+    expect(await screen.findByRole('alert')).toBeTruthy();
   });
 });

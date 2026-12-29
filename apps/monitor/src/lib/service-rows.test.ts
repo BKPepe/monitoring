@@ -164,6 +164,7 @@ describe('filterServices', () => {
 
   it('searches the name, the address and the words of the row', () => {
     expect(names(filterServices(rows, { state: 'all', query: ' HLAVNÍ ' }, words))).toEqual(['Hlavní web']);
+    expect(names(filterServices(rows, { state: 'all', query: 'hlavni' }, words))).toEqual(['Hlavní web']);
     expect(names(filterServices(rows, { state: 'all', query: '1.example' }, words))).toEqual(['Blog']);
     expect(filterServices(rows, { state: 'all', query: 's agentem' }, words)).toHaveLength(3);
   });

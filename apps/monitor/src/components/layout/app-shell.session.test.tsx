@@ -17,8 +17,11 @@ const SIGNED_IN = { authenticated: true, user: { id: 1, username: 'pepe', role: 
 const SIGNED_OUT = { authenticated: false, user: null, csrfToken: null, loginUrl: '/app/setup' };
 
 let sessionAnswer: () => Promise<Response>;
+/** Where the shell is, for the address of the sign-in. */
+let at: () => string;
 /** What `action=findings&summary=1` says. An empty answer is none. */
 let findingsAnswer: unknown = {};
+let monitorsAnswer: unknown[] = [];
 /** What `action=update_status` says, to an administrator only. */
 let updateAnswer: unknown = {};
 
@@ -30,6 +33,7 @@ const FIRST_RENDER = { timeout: 5000 };
 beforeEach(() => {
   vi.resetModules();
   findingsAnswer = {};
+  monitorsAnswer = [];
   updateAnswer = {};
   vi.stubGlobal('__APP_VERSION__', '0.0.0-test');
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
@@ -47,7 +51,7 @@ beforeEach(() => {
     vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes('action=session')) return sessionAnswer();
-      if (url.includes('action=monitors')) return Promise.resolve(json({ monitors: [] }));
+      if (url.includes('action=monitors')) return Promise.resolve(json({ monitors: monitorsAnswer }));
       if (url.includes('action=incidents')) return Promise.resolve(json({ incidents: [], manualIncidents: [] }));
       if (url.includes('action=findings')) return Promise.resolve(json(findingsAnswer));
       if (url.includes('action=update_status')) return Promise.resolve(json(updateAnswer));
@@ -86,6 +90,7 @@ async function renderShell() {
     ],
     { initialEntries: ['/'] }
   );
+  at = () => router.state.location.pathname + router.state.location.search;
   const tree: React.ReactElement = (
     <LanguageProvider>
       <RouterProvider router={router} />
@@ -127,10 +132,11 @@ describe('Selhané ověření relace není odhlášení (W1-A7)', () => {
     expect(await screen.findByText('OBSAH APLIKACE', {}, FIRST_RENDER)).toBeTruthy();
   });
 
-  it('jen skutečné authenticated:false vede na přihlášení', async () => {
+  it('jen skutečné authenticated:false vede na přihlášení, a první návštěva netvrdí, že nějaké skončilo', async () => {
     sessionAnswer = () => Promise.resolve(json(SIGNED_OUT));
     await renderShell();
     expect(await screen.findByText('PŘIHLAŠOVACÍ FORMULÁŘ', {}, FIRST_RENDER)).toBeTruthy();
+    expect(at()).toBe('/setup');
   });
 
   it('401 z action=session je také odpověď „nepřihlášen“', async () => {
@@ -149,6 +155,7 @@ describe('Selhané ověření relace není odhlášení (W1-A7)', () => {
       window.dispatchEvent(new Event('focus'));
     });
     expect(await screen.findByText('PŘIHLAŠOVACÍ FORMULÁŘ', {}, FIRST_RENDER)).toBeTruthy();
+    expect(at()).toBe('/setup?ended=1');
   });
 
   it('zaměření okna při výpadku API nechá přihlášeného uvnitř', async () => {
@@ -178,7 +185,8 @@ describe('Co se ptá serveru, když se neví, kdo je přihlášen', () => {
 
     await act(async () => answer(json(SIGNED_IN)));
     await screen.findByText('OBSAH APLIKACE', {}, FIRST_RENDER);
-    expect([asked('monitors'), asked('incidents'), asked('findings')]).toEqual([1, 1, 1]);
+    // The list of monitors is for the search, which asks when it opens.
+    expect([asked('monitors'), asked('incidents'), asked('findings')]).toEqual([0, 1, 1]);
   });
 
   it('návštěvník bez účtu se nezeptá na nic', async () => {
@@ -209,6 +217,39 @@ describe('Stránky jen pro správce', () => {
     expect(found).toContain('Infrastruktura');
     for (const page of ['Nastavení', 'API a agenti']) expect(found?.includes(page)).toBe(expected);
   });
+});
+
+it('hledání ukáže u monitoru adresu i s portem', async () => {
+  sessionAnswer = () => Promise.resolve(json(SIGNED_IN));
+  monitorsAnswer = [{ id: 7, name: 'Databáze', type: 'port', target: 'db.example.test', port: 3306, status: 'up' }];
+  await renderShell();
+  await screen.findByText('OBSAH APLIKACE', {}, FIRST_RENDER);
+  fireEvent.click(screen.getByRole('button', { name: 'Hledat monitory, stránky…' }));
+  expect(await screen.findByText('db.example.test:3306')).toBeTruthy();
+});
+
+it('otočený tablet: zásuvka, která už není vidět, nedrží stránku', async () => {
+  let wide = false;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    get matches() {
+      return wide && query === '(min-width: 1024px)';
+    },
+    media: query,
+    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+  }));
+  sessionAnswer = () => Promise.resolve(json(SIGNED_IN));
+  await renderShell();
+  await screen.findByText('OBSAH APLIKACE', {}, FIRST_RENDER);
+  fireEvent.click(screen.getByRole('button', { name: 'Více' }));
+  expect(screen.getByRole('dialog', { name: 'Navigace' })).toBeTruthy();
+  expect(document.documentElement.style.overflow).toBe('hidden');
+
+  wide = true;
+  act(() => listeners.forEach((listener) => listener()));
+  expect(screen.queryByRole('dialog', { name: 'Navigace' })).toBeNull();
+  expect(document.documentElement.style.overflow).toBe('');
 });
 
 describe('Nová verze monitoringu', () => {
@@ -262,6 +303,27 @@ describe('Kdy se relace ověřuje znovu (W1-A7)', () => {
     expect(heard).not.toHaveBeenCalled();
     await fetch('/status/api.php?action=monitors');
     expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  // The write guard refuses a write without a session for its CSRF token, and
+  // an action of administrators for the role. Neither says who is signed in.
+  it.each([
+    ['odmítnutý zápis požádá o nové ověření', 'save_settings', { error: 'Chybí nebo nesouhlasí CSRF token.' }, 1],
+    ['žádost o heslo ne, ta relaci zná', 'save_user', { error: 'Zadejte znovu heslo.', code: 'reauth_required' }, 0],
+    ['odmítnuté přihlášení také ne', 'login', { error: 'Účet je zamčený.' }, 0],
+  ])('403: %s', async (_name, action, body, times) => {
+    const { installCsrfFetch } = await import('@/api/csrf-fetch');
+    const { onSessionRecheck } = await import('@/api/session-recheck');
+    const refused = { ...json(body, 403), clone: () => refused } as Response;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(refused))
+    );
+    installCsrfFetch();
+    const heard = vi.fn();
+    onSessionRecheck(heard);
+    expect((await fetch(`/status/api.php?action=${action}`, { method: 'POST' })).status).toBe(403);
+    expect(heard).toHaveBeenCalledTimes(times);
   });
 
   it('seznam monitorů bez jediného cíle (veřejný pohled) v přihlášené aplikaci požádá o nové ověření', async () => {

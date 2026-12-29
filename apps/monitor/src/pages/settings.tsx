@@ -4,6 +4,7 @@ import { FilterPills } from '@/components/filter-pills';
 import { IconTile } from '@/components/ui/icon-tile';
 import { Pill } from '@/components/ui/pill';
 import { PageHeader } from '@/components/layout/page-header';
+import { useUnsaved } from '@/components/layout/shell-context';
 import { Button } from '@/components/ui/button';
 import {
   Settings,
@@ -34,10 +35,11 @@ import {
   Siren,
   SlidersHorizontal,
   Download,
+  Timer,
   type LucideIcon,
 } from 'lucide-react';
 import { useSession } from '@/api/use-session';
-import { apiBody, appApi } from '@/api/app-api';
+import { apiAnswer, appApi } from '@/api/app-api';
 import { useLanguage } from '@/context/language-context';
 import { PresetManager } from '@/components/preset-manager';
 import { MetricsTokenActions } from '@/components/metrics-token-actions';
@@ -45,6 +47,7 @@ import { UpdatePanel } from '@/components/update-notice';
 import { GithubIcon, GoogleIcon } from '@/components/ui/brand-icons';
 import { Link, useLocation } from 'react-router';
 import { LoadingState, ErrorState } from '@/components/ui/states';
+import { CronJob } from './cron-job';
 
 const API_BASE = '/status/api.php';
 
@@ -139,34 +142,27 @@ function changedSettings(settings: SettingsMap, saved: SettingsMap): SettingsMap
   );
 }
 
-/** The origin of site_url, as the server reads it (bk_site_origin): a path in it is ignored. */
-function siteOrigin(siteUrl: string | undefined): string {
-  try {
-    const u = new URL(siteUrl ?? '');
-    if (u.protocol === 'http:' || u.protocol === 'https:') return u.origin;
-  } catch {
-    // Not an absolute URL: the server ignores it too.
-  }
-  return window.location.origin;
-}
-
 export function SettingsPage() {
   const { t } = useLanguage();
   const { session } = useSession();
   const [activeTab, setActiveTab] = useState<'obecne' | 'notifikace' | 'integrace' | 'vzhled' | 'presety'>('obecne');
-  // The side panel's line about a new version leads to its part of the first tab.
+  const [openChannel, setOpenChannel] = useState<ChannelId | null>(null);
+  // The side panel's line about a new version and the banner of a stopped cron
+  // lead to their part of the first tab, a profile without a bot to Telegram.
   const { hash, key: visit } = useLocation();
   const [toUpdate, setToUpdate] = useState(false);
+  const [scrollTo, setScrollTo] = useState<'cron' | 'telegram' | null>(null);
   useEffect(() => {
-    if (hash !== '#update') return;
-    setActiveTab('obecne');
-    setToUpdate(true);
+    if (hash !== '#update' && hash !== '#cron' && hash !== '#telegram') return;
+    setActiveTab(hash === '#telegram' ? 'notifikace' : 'obecne');
+    if (hash === '#telegram') setOpenChannel('telegram');
+    setToUpdate(hash === '#update');
+    setScrollTo(hash === '#cron' ? 'cron' : hash === '#telegram' ? 'telegram' : null);
   }, [hash, visit]);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testSent, setTestSent] = useState<{ channel: ChannelId; ok: boolean; message: string } | null>(null);
-  const [openChannel, setOpenChannel] = useState<ChannelId | null>(null);
   const [locBusy, setLocBusy] = useState(false);
   const [locResult, setLocResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
@@ -213,6 +209,15 @@ export function SettingsPage() {
     }
   }, [canEdit, fetchSettings]);
 
+  useEffect(() => {
+    if (scrollTo === null || loading) return;
+    document.getElementById(scrollTo)?.scrollIntoView?.({ block: 'center' });
+    setScrollTo(null);
+  }, [scrollTo, loading]);
+
+  const changes = changedSettings(settings, savedSettings);
+  useUnsaved(Object.keys(changes).length > 0);
+
   // Update a single setting
   const set = (key: string, val: string) => setSettings((prev) => ({ ...prev, [key]: val }));
 
@@ -226,8 +231,7 @@ export function SettingsPage() {
       const fd = new FormData();
       fd.append('logo', file);
       const res = await fetch(`${API_BASE}?action=upload_logo`, { method: 'POST', credentials: 'include', body: fd });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await apiAnswer(res);
       // The server saved the setting itself. Here we only mirror the new URL
       // into the form and into what the server holds.
       set('custom_logo_url', data.url);
@@ -249,10 +253,11 @@ export function SettingsPage() {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ settings: changedSettings(settings, savedSettings) }),
+        body: JSON.stringify({ settings: changes }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
+      // Saved from now on, not only once the values below arrive.
+      setSavedSettings((prev) => ({ ...prev, ...changes }));
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
       // Refresh to get re-masked values
@@ -303,7 +308,7 @@ export function SettingsPage() {
     return (
       <Panel bodyClassName="grid place-items-center gap-4 py-12 text-center">
         <div className="space-y-1">
-          <p className="font-semibold text-lg">{t('settings.login_required_title', 'Přihlášení vyžadováno')}</p>
+          <p className="font-semibold text-lg">{t('common.login_required', 'Přihlášení vyžadováno')}</p>
           <p className="text-muted-foreground text-sm max-w-md">
             {t('settings.login_required_desc', 'Konfigurace nastavení je přístupná pouze přihlášeným administrátorům.')}
           </p>
@@ -322,7 +327,7 @@ export function SettingsPage() {
     return (
       <Panel bodyClassName="grid place-items-center gap-4 py-12 text-center">
         <Shield className="size-12 text-muted-foreground/40" />
-        <p className="font-semibold text-lg">{t('settings.insufficient_perms_title', 'Nedostatečná oprávnění')}</p>
+        <p className="font-semibold text-lg">{t('common.no_permission', 'Nedostatečná oprávnění')}</p>
         <p className="text-muted-foreground text-sm max-w-md">
           {t(
             'settings.insufficient_perms_desc_prefix',
@@ -370,6 +375,7 @@ export function SettingsPage() {
   // The props every channel row shares; `test` names the server's test for
   // the channels it can send a test through.
   const channelRow = (id: ChannelId, test?: 'email' | 'discord' | 'slack' | 'telegram') => ({
+    id,
     state: channelState(id, savedSettings, isLocked),
     open: openChannel === id,
     onToggle: () => setOpenChannel((current) => (current === id ? null : id)),
@@ -393,7 +399,7 @@ export function SettingsPage() {
     <div className="space-y-6">
       {/* Header */}
       <PageHeader
-        title={t('settings.title', 'Nastavení')}
+        title={t('nav.settings', 'Nastavení')}
         subtitle={t(
           'settings.subtitle',
           'Správa parametrů platformy, notifikačních kanálů, OAuth integrací a brandingu.'
@@ -436,26 +442,12 @@ export function SettingsPage() {
                   placeholder="https://status.vasedomena.cz"
                   hint={t(
                     'settings.site_url_hint',
-                    'Adresa, na které běží /status i /app (např. https://bloodkings.eu). Vedou sem odkazy z e-mailů, instalace agentů i RSS; cesta za doménou se ignoruje.'
+                    'Adresa, na které běží /status i /app (např. https://bloodkings.eu). Vedou sem odkazy z e-mailů, instalace agentů i RSS. Cesta za doménou se ignoruje.'
                   )}
                 />
               </div>
 
               <div className="grid gap-4 md:grid-cols-2">
-                <div>
-                  <FieldInput
-                    ctx={fieldCtx}
-                    k="cron_key"
-                    label={t('settings.cron_key_label', 'Bezpečnostní klíč cronu (parametr ?key=... v adrese)')}
-                    placeholder={t('settings.cron_key_placeholder', 'Např. secure123key')}
-                  />
-                  {settings.cron_key && (
-                    <p className="text-3xs text-muted-foreground/60 mt-1 font-mono break-all">
-                      {t('settings.cron_url_label', 'Cron URL:')}{' '}
-                      <code className="text-primary/80">{`${siteOrigin(settings.site_url)}/status/cron.php?key=${encodeURIComponent(settings.cron_key)}`}</code>
-                    </p>
-                  )}
-                </div>
                 <FieldInput
                   ctx={fieldCtx}
                   k="cron_location"
@@ -581,7 +573,32 @@ export function SettingsPage() {
                 placeholder="10.0.0.0/8, 2001:db8::/32"
                 hint={t(
                   'settings.trusted_proxies_hint',
-                  'Jen pro vlastní reverzní proxy (nginx, HAProxy) - rozsahy Cloudflare jsou zabudované. Z těchto adres se věří hlavičce s IP návštěvníka; odkudkoli jinam by si každý mohl do protokolu zapsat cizí adresu a obejít zamykání účtu. Prázdné = důvěřuje se jen Cloudflare.'
+                  'Jen pro vlastní reverzní proxy (nginx, HAProxy) - rozsahy Cloudflare jsou zabudované. Z těchto adres se věří hlavičce s IP návštěvníka. Odjinud by si každý mohl do protokolu zapsat cizí adresu a obejít zamykání účtu. Prázdné = důvěřuje se jen Cloudflare.'
+                )}
+              />
+            </Panel>
+            <Panel
+              id="cron"
+              icon={Timer}
+              title={t('settings.cron_title', 'Spouštění kontrol (cron)')}
+              bodyClassName="space-y-4"
+            >
+              <p className="text-muted-foreground text-sm">
+                {t(
+                  'install.cron_intro',
+                  'Monitoring měří jen tehdy, když ho cron spouští každou minutu. V administraci hostingu k tomu zadejte příkaz, nebo adresu, podle toho, co hosting umí.'
+                )}
+              </p>
+              {/* The address carries the saved key, so a new key loads the lines anew. */}
+              <CronJob key={savedSettings.cron_key} />
+              <FieldInput
+                ctx={fieldCtx}
+                k="cron_key"
+                label={t('settings.cron_key_label', 'Bezpečnostní klíč cronu (parametr ?key=... v adrese)')}
+                placeholder={t('settings.cron_key_placeholder', 'Např. secure123key')}
+                hint={t(
+                  'settings.cron_key_hint',
+                  'Když klíč změníte, opravte adresu i v plánovači hostingu. Příkaz klíč nepotřebuje.'
                 )}
               />
             </Panel>
@@ -805,19 +822,43 @@ export function SettingsPage() {
                   />
                 </ChannelRow>
 
-                <ChannelRow icon={SendHorizontal} name="Telegram Bot" {...channelRow('telegram', 'telegram')}>
+                {/* Test goes to the shared chat. Everybody tests their own in the profile. */}
+                <ChannelRow
+                  icon={SendHorizontal}
+                  name="Telegram"
+                  {...channelRow('telegram', (savedSettings.telegram_chat_id ?? '') === '' ? undefined : 'telegram')}
+                >
+                  <p className={hintCls}>
+                    {t(
+                      'settings.telegram_desc',
+                      'Stačí token bota. Založíte ho v Telegramu u @BotFather příkazem /newbot. Každá instalace monitoringu potřebuje vlastního bota.'
+                    )}{' '}
+                    {(savedSettings.telegram_bot_token ?? '') !== '' && (
+                      <Link to="/profile#telegram" className="text-link font-medium hover:underline">
+                        {t('settings.telegram_to_profile', 'Propojit svůj chat v profilu')}
+                      </Link>
+                    )}
+                  </p>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <FieldInput
                       ctx={fieldCtx}
                       k="telegram_bot_token"
-                      label="Telegram Bot Token"
+                      label={t('settings.telegram_token_label', 'Token bota')}
                       placeholder="123456789:ABCdefGhI..."
+                      hint={t(
+                        'settings.telegram_token_hint',
+                        'Vlastní chat si pak každý propojí sám ve svém profilu a vybere si, co mu tam má chodit.'
+                      )}
                     />
                     <FieldInput
                       ctx={fieldCtx}
                       k="telegram_chat_id"
-                      label="Telegram Chat ID"
+                      label={t('settings.telegram_chat_label', 'Společný chat (Chat ID)')}
                       placeholder="-1001987654321"
+                      hint={t(
+                        'settings.telegram_chat_hint',
+                        'Nepovinný, třeba skupina. Chodí do něj upozornění na všechny monitory a vidí je každý, kdo v něm je.'
+                      )}
                     />
                   </div>
                 </ChannelRow>
@@ -1227,7 +1268,7 @@ export function SettingsPage() {
             title={t('settings.export_title', 'Export konfigurace')}
             hint={t(
               'settings.export_desc',
-              'Stáhne monitory, presety, stavové stránky a nastavení jako JSON. Hesla, tokeny, klíče agentů ani naměřená data v souboru nejsou — záloha ke stažení není místo na tajemství.'
+              'Stáhne zařízení, monitory, presety, stavové stránky, domény a nastavení jako JSON. Účty, hesla, tokeny, adresy webhooků, klíče agentů ani naměřená data v souboru nejsou.'
             )}
             action={
               // Full width under the text on a phone: beside it, the long
@@ -1597,7 +1638,8 @@ function channelState(
     case 'slack':
       return has('slack_webhook_url') ? 'set' : 'unset';
     case 'telegram':
-      return has('telegram_bot_token', 'telegram_chat_id') ? 'set' : 'unset';
+      // The shared chat is optional: with a bot everybody can link their own.
+      return has('telegram_bot_token') ? 'set' : 'unset';
     case 'pushover':
       return has('pushover_user_key', 'pushover_api_token') ? 'set' : 'unset';
     case 'pagerduty':
@@ -1611,6 +1653,7 @@ function channelState(
  * cards made the tab a long form where the one channel in use was hard to find.
  */
 function ChannelRow({
+  id,
   icon: Icon,
   name,
   state,
@@ -1621,6 +1664,7 @@ function ChannelRow({
   result,
   children,
 }: {
+  id: ChannelId;
   icon: LucideIcon;
   name: string;
   state: 'set' | 'unset' | 'default';
@@ -1635,7 +1679,7 @@ function ChannelRow({
   const { t } = useLanguage();
   const panelId = useId();
   return (
-    <li className="py-1">
+    <li id={id} className="py-1">
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -1645,7 +1689,7 @@ function ChannelRow({
           className="hover:bg-raised focus-visible:ring-ring flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-2 text-left focus-visible:ring-2 focus-visible:outline-none"
         >
           <IconTile icon={Icon} size="sm" />
-          <span className="min-w-0 flex-1 truncate text-sm font-semibold">{name}</span>
+          <span className="min-w-0 flex-1 text-sm font-semibold sm:truncate">{name}</span>
           {state === 'set' ? (
             <Pill tone="up" size="sm" dot>
               {t('settings.channel_set', 'Nastaveno')}
@@ -1662,7 +1706,7 @@ function ChannelRow({
         </button>
         {onTest && state !== 'unset' && (
           <Button type="button" size="sm" variant="outline" disabled={testing} onClick={onTest} className="gap-1.5">
-            <Send className="size-3.5" aria-hidden="true" />
+            <Send className="size-3.5 max-sm:hidden" aria-hidden="true" />
             {t('settings.channel_test', 'Test')}
           </Button>
         )}

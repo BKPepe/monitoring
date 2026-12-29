@@ -3,6 +3,7 @@ import { Gauge } from 'lucide-react';
 import { Panel } from '@/components/ui/panel';
 import { cn } from '@/lib/utils';
 import { useLanguage } from '@/context/language-context';
+import { formatMetricValue } from '@/lib/metric-format';
 import { useSession } from '@/api/use-session';
 
 interface Row {
@@ -136,10 +137,10 @@ export function ProcessTop({ monitorId }: { monitorId: number }) {
                 />
               </span>
               <span className="tabular-nums w-28 shrink-0 text-right">
-                {t('proctop.avg', 'prům.')} {p.avg} {unit}
+                {t('proctop.avg', 'prům.')} {formatMetricValue(p.avg, unit, lang)}
               </span>
               <span className="text-muted-foreground tabular-nums w-28 shrink-0 text-right">
-                {t('proctop.max', 'špička')} {p.max} {unit}
+                {t('proctop.max', 'špička')} {formatMetricValue(p.max, unit, lang)}
               </span>
               <span className="text-muted-foreground hidden w-32 shrink-0 text-right font-mono text-2xs lg:block">
                 {new Date(p.lastSeenIso).toLocaleString(locale)}

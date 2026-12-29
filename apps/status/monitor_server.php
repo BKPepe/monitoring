@@ -4,12 +4,13 @@
  * about it: a service of a server that is down is down with it, and one that
  * is down while its server runs has to be started again there.
  *
- * Worked out when a page asks, never stored. The state in the database, the
- * availability, the incidents and the alerts stay those of the monitor's own
- * checks. The public status page and the e-mails do not ask this either.
+ * Worked out when a page asks or a message is written, never stored. The state
+ * in the database, the availability, the incidents and whether an alert goes
+ * out stay those of the monitor's own checks. The public status page does not
+ * ask this.
  *
  * A file of its own so functions.php does not grow. It is loaded by the
- * actions of api.php that need it.
+ * actions of api.php and by the messages that need it.
  */
 
 // Included only. Requested directly it has nothing to show.
@@ -76,8 +77,12 @@ function bk_server_monitor(array $monitors): ?array {
  * `advice`, for a monitor that is down. That the server runs is said on the
  * word of its agent alone: a website behind a CDN answers also without it.
  * - out: its server is down as well
+ * - reach: the hosting never gets to its address, so its check knows nothing
+ *   and the agent has to watch it. Never of the server itself.
  * - runs: the agent was heard after it went down, so it has to be started
  *   again there. Not for a website and a job, whose own checks say more.
+ * - closed: the same, but the agent saw its process run, so the way to it from
+ *   outside comes first. A restart would throw out whoever is on it.
  * - likely: the agent was not, but something else on the server answers
  * - agent: the same, and the agent is silent for so long that nobody there
  *   would restart it. Of the server itself: only its agent went silent.
@@ -135,10 +140,13 @@ function bk_server_view(array $monitors, ?int $offline_secs, int $now): ?array {
                 in_array($type, BK_MACHINE_TYPES, true) => ['up' => 'process', 'agent_silent' => 'agent', 'quiet' => 'silent', 'down' => 'silent'][$state] ?? null,
                 $state === 'down' => 'out',
                 !in_array($state, ['up', 'agent_silent', 'quiet'], true) => null,
+                $on && bk_target_out_of_reach($type, (string)($monitor['target'] ?? '')) => 'reach',
                 max($heard_at, $told_at) < $changed => 'unheard',
                 $state === 'quiet' || in_array($type, ['web', 'heartbeat'], true) => null,
                 $state === 'agent_silent' => 'agent',
                 $told_at < $changed => 'likely',
+                // In every report, unlike the list of found services, which is kept for hours.
+                $type === 'teamspeak' && !empty(bk_monitor_details($server)['ts3_process']['pid']) => 'closed',
                 default => 'runs',
             };
         }
@@ -199,7 +207,7 @@ function bk_monitor_servers(PDO $pdo, array $rows, ?array $visible, ?int $now = 
         return [];
     }
     $in = static fn (array $ids): string => implode(',', array_fill(0, count($ids), '?'));
-    $stmt = $pdo->prepare("SELECT id, name, type, status, asset_id, last_checked, last_status_change, last_heartbeat, last_details,
+    $stmt = $pdo->prepare("SELECT id, name, type, target, status, asset_id, last_checked, last_status_change, last_heartbeat, last_details,
                                   maintenance, maintenance_start, maintenance_end
                            FROM monitors WHERE archived_at IS NULL AND asset_id IN ({$in($devices)}) AND id NOT IN ({$in($asked)})");
     $stmt->execute([...array_keys($devices), ...array_keys($asked)]);
@@ -234,6 +242,57 @@ function bk_monitor_servers(PDO $pdo, array $rows, ?array $visible, ?int $now = 
         }
     }
     return $out;
+}
+
+/**
+ * What to do about each of these monitors that is down, for a message whose
+ * readers have a language and a view of their own: by the monitor's id, the
+ * parts of bk_server_advice_line(). It leaves out
+ * - unheard: nobody knows yet. Most of what a check from outside has just
+ *   found is that, as the agent has not reported since
+ * - silent: the reason of that outage says itself what to check
+ * - a service the monitoring restarts itself, for the hour its attempts take.
+ *   It writes about each of them.
+ *
+ * Empty when it cannot be worked out. The message is worth more than the
+ * advice in it.
+ *
+ * @param int[] $ids of monitors
+ * @return array<int, array{kind: string, type: string, serverId: int, serverType: string, server: ?string}>
+ */
+function bk_server_advice(PDO $pdo, array $ids, ?int $now = null): array {
+    if ($ids === []) {
+        return [];
+    }
+    try {
+        $rows = $pdo->query('SELECT * FROM monitors WHERE id IN (' . implode(',', array_map('intval', $ids)) . ')')->fetchAll(PDO::FETCH_ASSOC);
+        $servers = bk_monitor_servers($pdo, $rows, null, $now);
+    } catch (Throwable $e) {
+        error_log('[server] no advice for a message: ' . $e->getMessage());
+        return [];
+    }
+    $out = [];
+    foreach ($rows as $row) {
+        $id = (int)$row['id'];
+        $kind = $servers[$id]['advice']['kind'] ?? 'unheard';
+        $by_itself = $kind === 'runs' && isset($row['restart_service']) && ($now ?? time()) - (int)strtotime((string)$row['last_status_change']) < 3600;
+        if (!in_array($kind, ['unheard', 'silent'], true) && !$by_itself) {
+            $type = strtolower((string)$row['type']);
+            ['id' => $server_id, 'type' => $server_type, 'name' => $name] = $servers[$id]['server'] ?? ['id' => $id, 'type' => $type, 'name' => null];
+            $out[$id] = ['kind' => $kind, 'type' => $type, 'serverId' => $server_id, 'serverType' => $server_type, 'server' => $name];
+        }
+    }
+    return $out;
+}
+
+/**
+ * The advice for one reader of a message, in the language set when it is
+ * called. The server has its name only for who hears about it as well.
+ *
+ * @param array{kind: string, type: string, serverId: int, serverType: string, server: ?string} $advice one of bk_server_advice()
+ */
+function bk_server_advice_line(array $advice): string {
+    return bk_server_advice_text($advice['kind'], $advice['serverType'], $advice['server'], $advice['type']);
 }
 
 /**
@@ -274,8 +333,9 @@ function bk_row_with_server(array $row, ?array $server): array {
 
 /**
  * The tips that are left beside an advice. It says itself that the service
- * does not answer, and on a server that is down the rest is only what follows
- * from that. The certificate, the version and the domain stay. Pure.
+ * does not answer, and on a server that is down, or at an address the hosting
+ * never gets to, the rest is only what follows from that. The certificate, the
+ * version and the domain stay. Pure.
  *
  * @param list<array{icon: string, severity: string, text: string, kind: string}> $tips bk_get_knowledge_tips()
  * @param ?string $advice its kind
@@ -286,6 +346,7 @@ function bk_tips_beside_advice(array $tips, ?string $advice): array {
         null => [],
         'out' => ['ts3_availability', 'ts3_process', 'ts3_serverquery', 'ts3_ports', 'ts3_vps', 'ts3_clients',
             'web_tcp_fail', 'web_http_fail', 'web_no_page', 'agent_old'],
+        'reach' => ['ts3_availability', 'ts3_serverquery', 'ts3_ports', 'web_tcp_fail', 'web_http_fail', 'web_no_page'],
         default => ['ts3_availability'],
     };
     return array_values(array_filter($tips, static fn (array $tip): bool => !in_array(substr($tip['kind'], strlen('knowledge_tip_')), $said, true)));

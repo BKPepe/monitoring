@@ -26,6 +26,12 @@ CREATE TABLE IF NOT EXISTS `users` (
   `totp_last_step` INT UNSIGNED DEFAULT NULL, -- the 30-second step of the last code that signed in, a code passes once
   `password_reset_token_hash` VARCHAR(64) DEFAULT NULL, -- sha256 raw tokenu, ne sam token (viz set_password v admin.php)
   `password_reset_expires` DATETIME DEFAULT NULL,
+  `telegram_chat_id` BIGINT DEFAULT NULL, -- the account's own chat, linked in the profile (telegram.php)
+  `telegram_name` VARCHAR(100) DEFAULT NULL, -- who it is with, as Telegram called them that day
+  `telegram_linked_at` DATETIME DEFAULT NULL,
+  `telegram_notifications` TINYINT(1) NOT NULL DEFAULT 1, -- the switch of a linked chat
+  `telegram_link_hash` VARCHAR(64) DEFAULT NULL, -- sha256 of the code that waits for Start, never the code
+  `telegram_link_expires` DATETIME DEFAULT NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -90,6 +96,7 @@ CREATE TABLE IF NOT EXISTS `monitors` (
   `heartbeat_last_result` VARCHAR(10) DEFAULT NULL, -- 'ok' nebo 'fail' - úloha může ohlásit i vlastní selhání
   `heartbeat_last_message` VARCHAR(255) DEFAULT NULL, -- Volitelný text od úlohy
   `body_keyword` VARCHAR(255) DEFAULT NULL, -- Volitelný řetězec, který musí obsahovat tělo odpovědi (check pipeline)
+  `body_forbidden` VARCHAR(255) DEFAULT NULL, -- Volitelný řetězec, který tam být nesmí: s ním je web ve výpadku
   `config_snapshot` TEXT DEFAULT NULL, -- JSON s posledním stavem (scheme/dns_ok/cert_valid_to/agent_connected) pro detekci změn config
   `sq_username` VARCHAR(100) DEFAULT NULL, -- Volitelné TeamSpeak ServerQuery přihlášení (hlubší data - server groups, plný clientlist)
   `sq_password` VARCHAR(255) DEFAULT NULL,
@@ -159,12 +166,13 @@ CREATE TABLE IF NOT EXISTS `monitor_logs` (
   -- Named as the migration names it, which then finds it there (1061).
   INDEX `idx_logs_checked_at` (`checked_at`),
   INDEX (`monitor_id`, `checked_at`),
-  -- Krycí index pro základnu odezvy (AVG/STDDEV nad 30 dny, status='up').
-  -- Dotaz si s ním vystačí a k řádkům vůbec nesáhne.
-  INDEX `idx_logs_cover_latency` (`monitor_id`, `status`, `checked_at`, `response_time`),
+  -- Covers the baseline of the response (AVG/STDDEV over 30 days, status='up'):
+  -- the query needs nothing else and reads no row. An older database gets
+  -- `source` into this index and the next one from cron (bk_logs_index_source).
+  INDEX `idx_logs_cover_latency` (`monitor_id`, `status`, `checked_at`, `response_time`, `source`),
   -- Krycí index pro regions (dostupnost podle místa měření): agregace 30 dní
   -- bez něj skenovala tabulku 3,7 s, s ním čte jen index.
-  INDEX `idx_logs_regions` (`checked_at`, `checked_from`, `status`, `response_time`, `monitor_id`)
+  INDEX `idx_logs_regions` (`checked_at`, `checked_from`, `status`, `response_time`, `monitor_id`, `source`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `vps_metrics` (
@@ -296,6 +304,7 @@ CREATE TABLE IF NOT EXISTS `user_subscriptions` (
   `email_notifications` TINYINT(1) DEFAULT 1,
   `sms_notifications` TINYINT(1) DEFAULT 0,
   `whatsapp_notifications` TINYINT(1) DEFAULT 0,
+  `telegram_notifications` TINYINT(1) DEFAULT NULL, -- NULL = stored while the account had no chat, on once it has one
   PRIMARY KEY (`user_id`, `monitor_id`),
   FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
   FOREIGN KEY (`monitor_id`) REFERENCES `monitors`(`id`) ON DELETE CASCADE

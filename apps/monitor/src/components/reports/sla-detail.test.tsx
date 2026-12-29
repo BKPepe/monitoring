@@ -4,6 +4,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { LanguageProvider } from '@/context/language-context';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import type { ReportPeriod } from '@/lib/report-period';
 import { SlaDetail, type MonitorSla, type OutageDetail } from './sla-detail';
 
 afterEach(cleanup);
@@ -27,12 +28,21 @@ const item = (lastOutage: OutageDetail, mttrSec: number | null): MonitorSla => (
   lastStatusChange: null,
 });
 
-const renderCs = (sla: MonitorSla) =>
+const lastDays = (days: number): ReportPeriod => ({
+  phrase: `posledních ${days} dní`,
+  short: `${days} d`,
+  days,
+  closed: false,
+  percentiles: null,
+});
+const NOVEMBER: ReportPeriod = { ...lastDays(30), phrase: 'listopad 2026', short: 'listopad 2026', closed: true };
+
+const renderCs = (sla: MonitorSla, period = lastDays(30)) =>
   render(
     <LanguageProvider>
       <TooltipProvider>
         <MemoryRouter>
-          <SlaDetail item={sla} days={30} />
+          <SlaDetail item={sla} period={period} />
         </MemoryRouter>
       </TooltipProvider>
     </LanguageProvider>
@@ -49,7 +59,7 @@ describe('SlaDetail – poslední výpadek (R143)', () => {
     expect(line.textContent).not.toContain('dosud');
     expect(line.textContent).not.toContain('0 s');
     // The MTTR cell above it does not claim there was no outage.
-    const mttr = screen.getByText('MTTR (doba obnovení)').nextElementSibling;
+    const mttr = screen.getByText('Průměrná doba obnovení (MTTR)').nextElementSibling;
     expect(mttr?.textContent).toBe('Nezměřeno');
   });
 
@@ -83,7 +93,7 @@ describe('SlaDetail – poslední výpadek (R143)', () => {
     );
     const line = screen.getByText(/29\.10\.2026 10:00:00/);
     expect(line.textContent).toContain('→ 29.10.2026 12:00:00 (2 h)');
-    expect(screen.getByText('MTTR (doba obnovení)').nextElementSibling?.textContent).toBe('2 h');
+    expect(screen.getByText('Průměrná doba obnovení (MTTR)').nextElementSibling?.textContent).toBe('2 h');
   });
 });
 
@@ -95,25 +105,15 @@ describe('SlaDetail – minuty výpadku bez potvrzeného výpadku (r024)', () =>
     lastOutage: null,
   });
 
-  it('minuty výpadku jen ze sondy nebo mlčení agenta: neříká „žádný výpadek“ vedle nich', () => {
-    renderCs(none(12));
-    expect(screen.getByText(/Žádný potvrzený výpadek za posledních 30 dní/)).toBeTruthy();
-    expect(screen.queryByText('Žádný výpadek za posledních 30 dní.')).toBeNull();
-    expect(screen.getByText('MTTR (doba obnovení)').nextElementSibling?.textContent).toBe('Bez potvrzeného výpadku');
-  });
-
-  it('za 90 dní nikoho neobviňuje: poslední výpadek se čte jen z 30 dní logů', () => {
-    render(
-      <LanguageProvider>
-        <TooltipProvider>
-          <MemoryRouter>
-            <SlaDetail item={none(240)} days={90} />
-          </MemoryRouter>
-        </TooltipProvider>
-      </LanguageProvider>
+  it.each([30, 365])('minuty výpadku a za %i dní žádný výpadek: neříká „žádný výpadek“ vedle nich', (days) => {
+    renderCs(none(12), lastDays(days));
+    expect(
+      screen.getByText(new RegExp(`Za posledních ${days} dní není zapsaný žádný potvrzený výpadek\\.`))
+    ).toBeTruthy();
+    expect(screen.queryByText(/^Žádný výpadek/)).toBeNull();
+    expect(screen.getByText('Průměrná doba obnovení (MTTR)').nextElementSibling?.textContent).toBe(
+      'Bez potvrzeného výpadku'
     );
-    expect(screen.getByText(/Žádný potvrzený výpadek v uchovaných logech \(30 dní\)/)).toBeTruthy();
-    expect(screen.queryByText(/za posledních 90 dní/)).toBeNull();
   });
 
   it('bez minut výpadku zůstává „žádný výpadek“', () => {
@@ -125,7 +125,7 @@ describe('SlaDetail – minuty výpadku bez potvrzeného výpadku (r024)', () =>
     renderCs({ ...none(0), outageMinutes: null });
     expect(screen.queryByText(/Žádný výpadek/)).toBeNull();
     expect(screen.getByText('Za posledních 30 dní nic neměřilo.')).toBeTruthy();
-    expect(screen.getByText('MTTR (doba obnovení)').nextElementSibling?.textContent).toBe('Bez měření');
+    expect(screen.getByText('Průměrná doba obnovení (MTTR)').nextElementSibling?.textContent).toBe('Bez měření');
   });
 });
 
@@ -136,6 +136,69 @@ describe('SlaDetail – MTTR probíhajícího výpadku (R252)', () => {
       currentStatus: 'down',
       outageMinutes: 60,
     });
-    expect(screen.getByText('MTTR (doba obnovení)').nextElementSibling?.textContent).toBe('Výpadek probíhá');
+    expect(screen.getByText('Průměrná doba obnovení (MTTR)').nextElementSibling?.textContent).toBe('Výpadek probíhá');
+  });
+});
+
+describe('SlaDetail – výpadek z kontrol, který v době obnovení není', () => {
+  const seen: OutageDetail = {
+    start: '10.12.2026 08:00:00',
+    end: '10.12.2026 08:01:00',
+    durationSec: 60,
+    reason: 'Timeout',
+    resolved: true,
+    source: 'checks',
+  };
+
+  // Down for one check with two to confirm it: nobody was told and no incident
+  // was opened. The other one was closed by hand before the return.
+  it.each([
+    [0, 'Bez potvrzeného výpadku'],
+    [1, 'Nezměřeno'],
+  ])('incidentů %i: %s, ne „skončil až po tomto měsíci“', (incidentCount, text) => {
+    renderCs({ ...item(seen, null), incidentCount });
+    expect(screen.getByText('Průměrná doba obnovení (MTTR)').nextElementSibling?.textContent).toBe(text);
+  });
+});
+
+describe('SlaDetail – měsíc, který skončil', () => {
+  const mttr = () => screen.getByText('Průměrná doba obnovení (MTTR)').nextElementSibling?.textContent;
+
+  it('výpadek je podle incidentu a řekne to', () => {
+    renderCs(
+      item(
+        {
+          start: '12.11.2026 10:03:00',
+          end: '12.11.2026 12:04:00',
+          durationSec: 7260,
+          reason: 'HTTP 503',
+          resolved: true,
+          source: 'incident',
+        },
+        7260
+      ),
+      NOVEMBER
+    );
+    expect(screen.getByText('Poslední výpadek podle incidentu')).toBeTruthy();
+    expect(screen.queryByText('Poslední výpadek')).toBeNull();
+    expect(mttr()).toBe('2 h 1 min');
+  });
+
+  it('výpadek, který skončil až v dalším měsíci, není „bez potvrzeného výpadku“', () => {
+    renderCs(
+      item(
+        {
+          start: '30.11.2026 23:10:00',
+          end: '01.12.2026 04:00:00',
+          durationSec: 17_400,
+          reason: 'HTTP 503',
+          resolved: true,
+          source: 'incident',
+        },
+        null
+      ),
+      NOVEMBER
+    );
+    expect(mttr()).toBe('Skončil až po tomto měsíci');
   });
 });

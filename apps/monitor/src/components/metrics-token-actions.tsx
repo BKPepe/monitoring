@@ -3,7 +3,8 @@ import { Check, Copy, ExternalLink, Key, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ErrorState } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
-import { apiBody } from '@/api/app-api';
+import { apiAnswer } from '@/api/app-api';
+import { useCopy } from '@/lib/use-copy';
 
 /**
  * Turning the Prometheus exporter on, or giving it a new token (W2-7: moved
@@ -27,7 +28,7 @@ export function MetricsTokenActions({
   const [error, setError] = React.useState<string | null>(null);
   const [confirming, setConfirming] = React.useState(false);
   const [fresh, setFresh] = React.useState<string | null>(null);
-  const [copied, setCopied] = React.useState(false);
+  const { copy, copied, copyLabel } = useCopy();
 
   const generate = async () => {
     setBusy(true);
@@ -37,10 +38,8 @@ export function MetricsTokenActions({
         method: 'POST',
         credentials: 'include',
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error || typeof data.metricsToken !== 'string') {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
+      const data = await apiAnswer(res);
+      if (typeof data.metricsToken !== 'string') throw new Error(`HTTP ${res.status}`);
       setFresh(data.metricsToken);
       setConfirming(false);
       onGenerated(data.metricsToken);
@@ -52,15 +51,6 @@ export function MetricsTokenActions({
   };
 
   const url = fresh ? `${window.location.origin}/status/metrics.php?token=${fresh}` : null;
-  const copy = async () => {
-    if (!url) return;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-    } catch {
-      setError(t('settings.prom_copy_failed', 'Adresu se nepodařilo zkopírovat - označte ji a zkopírujte ručně.'));
-    }
-  };
 
   return (
     <div className="space-y-3">
@@ -77,9 +67,9 @@ export function MetricsTokenActions({
           </code>
           <div className="flex flex-wrap gap-2">
             {/* type="button" on all of these: they stand inside the settings form and would save it. */}
-            <Button type="button" size="sm" variant="outline" onClick={() => void copy()} className="gap-1.5">
-              {copied ? <Check aria-hidden="true" className="text-up" /> : <Copy aria-hidden="true" />}
-              {copied ? t('common.copied', 'Zkopírováno!') : t('reports.copy_url', 'Kopírovat URL metrik')}
+            <Button type="button" size="sm" variant="outline" onClick={() => void copy(url)} className="gap-1.5">
+              {copied() ? <Check aria-hidden="true" className="text-up" /> : <Copy aria-hidden="true" />}
+              {copyLabel(t('reports.copy_url', 'Kopírovat URL metrik'))}
             </Button>
             <a
               href={url}

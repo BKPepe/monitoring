@@ -26,23 +26,26 @@ const keyClass: Record<MetricTone, string> = {
 export function ChartStats({
   series,
   window,
+  openFrom = Infinity,
 }: {
   series: MetricSeries[];
   window?: { from: number; to: number } | null;
+  /** Sums of days: the one that began here is not over, so it counts for the peak only. */
+  openFrom?: number;
 }) {
   const { t, lang } = useLanguage();
   // The unit and the hues of the chart above it (Mbit/s, distinct lines);
   // a no-op when the caller already passed display data.
   const shown = displayData({ id: '', title: '', yMax: null, series }).series;
   const multi = shown.length > 1;
-  const rows = shown.map((s) => ({
-    s,
+  const rows = shown.map((s) => {
     // insertGaps: a day the source never reported has no row at all, and it
     // is as much a break as a null is.
-    sum: summarizeSeries(
-      insertGaps(window ? s.points.filter((p) => p.t >= window.from && p.t <= window.to) : s.points)
-    ),
-  }));
+    const points = window ? s.points.filter((p) => p.t >= window.from && p.t <= window.to) : s.points;
+    const all = summarizeSeries(insertGaps(points));
+    const over = summarizeSeries(insertGaps(points.filter((p) => p.t < openFrom)));
+    return { s, sum: over.count > 0 ? { ...all, avg: over.avg, min: over.min } : all };
+  });
   // The most any one series has - two series missing the same day are one
   // break in the chart, not two.
   const gaps = Math.max(0, ...rows.map((r) => r.sum.gaps));

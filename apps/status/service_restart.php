@@ -256,7 +256,7 @@ function bk_restart_gave_up(PDO $pdo, int $monitor_id, string $event, string $si
  * way: the interface is down, or mwan3 has left it. A port without a link
  * waits for a cable or for the provider's box, which no restart brings back.
  *
- * @param array<string, mixed> $report wan_up, wan_internet, wan_proto, wan_link_dev, wan_link_mbit and mwan3_active_gw of this very report
+ * @param array<string, mixed> $report wan_up, wan_internet, wan_internet_seen, wan_proto, wan_link_dev, wan_link_mbit and mwan3_active_gw of this very report
  */
 function bk_wan_restart_state(array $report): ?string {
     $elsewhere = $report['wan_up'] === false || !in_array($report['mwan3_active_gw'], [null, 'wan'], true);

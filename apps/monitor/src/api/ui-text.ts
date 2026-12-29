@@ -15,3 +15,11 @@ export function uiLang(): 'cs' | 'en' {
 export function uiText(cs: string, en: string): string {
   return uiLang() === 'en' ? en : cs;
 }
+
+/** An answer that is no JSON, most often a hosting's own page in place of api.php. */
+export function unreadableText(status: number): string {
+  return uiText(
+    `Server neposlal čitelnou odpověď (HTTP ${status}).`,
+    `The server sent no readable answer (HTTP ${status}).`
+  );
+}

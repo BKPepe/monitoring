@@ -226,7 +226,7 @@ function componentLabel(key: string, t: ReturnType<typeof useLanguage>['t']): st
     case 'availability':
       return t('health.c_availability', 'Dostupnost');
     case 'latency':
-      return t('health.c_latency', 'Odezva');
+      return t('common.response', 'Odezva');
     case 'alerts':
       return t('health.c_alerts', 'Upozornění');
     case 'freshness':

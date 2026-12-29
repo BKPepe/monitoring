@@ -54,7 +54,7 @@ export const AGENT_INSTALL_TEXT = {
   },
   'agent_install.first_run': {
     cs: 'První běh ještě nezná vytížení CPU, to agent změří až při dalším spuštění.',
-    en: 'The first run does not know the CPU load yet; the agent measures it on the next run.',
+    en: 'The first run does not know the CPU load yet, the agent measures it on the next run.',
   },
   'agent_install.cron_minute': {
     cs: 'Zařaďte agenta do cronu, jednou za minutu',
@@ -116,6 +116,19 @@ export function genericInstallTarget(origin: string, agentKey: string = AGENT_KE
     },
   };
 }
+
+/**
+ * The script for a hosting with cPanel, which is asked and sends nothing by
+ * itself. The key has a file of its own, so a newer script does not take it
+ * away. Without a key the script answers 403 to everyone, and the guide never
+ * said that one is needed. `-s`: an empty file from a failed try gets one too.
+ */
+export const CPANEL_STATS_COMMAND = [
+  // The source, not this server's copy, which runs here and answers 403.
+  'wget -O cpanel_stats.php https://raw.githubusercontent.com/BKPepe/monitoring/main/apps/status/cpanel_stats.php',
+  `[ -s cpanel_config.php ] || echo "<?php define('STATS_KEY', '$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n')');" > cpanel_config.php`,
+  'chmod 600 cpanel_config.php && cat cpanel_config.php',
+].join('\n');
 
 function configLines(target: AgentInstallTarget): string[] {
   return [`API_URL="${target.apiUrl}"`, `AGENT_KEY="${target.agentKey}"`, 'AUTO_UPDATE="1"'];
@@ -221,8 +234,10 @@ export function agentInstallSteps(platform: AgentPlatform, target: AgentInstallT
         {
           id: 'schedule',
           title: say('agent_install.cron_five'),
-          // `|| true`: see the OpenWrt schedule step (an empty crontab under set -e).
-          command: `( crontab -l 2>/dev/null || true; echo '*/5 * * * * ${run} >/dev/null 2>&1' ) | crontab -`,
+          // Repeatable as the OpenWrt step is, with the same `|| true`. The line
+          // takes the place of either agent's: a server that changed Bash for
+          // Python kept both, and each report was sent twice.
+          command: `( crontab -l 2>/dev/null | grep -vE '/opt/bk-agent/agent\\.(sh|py)' || true; echo '*/5 * * * * ${run} >/dev/null 2>&1' ) | crontab -`,
         },
       ];
     }

@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { setCsrfToken, type ApiMonitor } from '@/api/app-api';
 import { LanguageProvider } from '@/context/language-context';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AskDialog } from '@/components/ask-dialog';
-import { MonitorEditDialog, type MonitorEditTab } from './monitor-edit-dialog';
+import { MonitorEditDialog, type MonitorEditTab, type MonitorPreset } from './monitor-edit-dialog';
 
 /**
  * The monitor editor on its own: it fills the form once from the monitor it
@@ -55,6 +55,9 @@ function stubApi(newId = 7) {
         saves.push(JSON.parse(String(init?.body)));
         return Promise.resolve(json({ success: true, id: newId }));
       }
+      if (String(input).includes('action=service_restart')) {
+        return Promise.resolve(json({ agent: null, services: [], rule: null, restarts: [] }));
+      }
       return Promise.resolve(json({}));
     })
   );
@@ -64,6 +67,7 @@ function stubApi(newId = 7) {
 function renderDialog(props: {
   monitor: ApiMonitor | null;
   monitors?: ApiMonitor[];
+  presets?: MonitorPreset[] | null;
   tab?: MonitorEditTab;
   isAdmin?: boolean;
 }) {
@@ -75,7 +79,7 @@ function renderDialog(props: {
       <MonitorEditDialog
         monitor={props.monitor}
         monitors={props.monitors ?? (props.monitor ? [props.monitor] : [])}
-        presets={[{ id: 3, name: 'Hlasové servery', serviceType: null }]}
+        presets={props.presets === undefined ? [{ id: 3, name: 'Hlasové servery', serviceType: null }] : props.presets}
         isAdmin={props.isAdmin ?? true}
         tab={tab}
         onTabChange={(next) => {
@@ -127,8 +131,8 @@ describe('Editor monitoru: okno údržby (R218)', () => {
     renderDialog({
       monitor: monitor({
         maintenance: true,
-        maintenanceStart: '2026-11-12 10:00:00',
-        maintenanceEnd: '2026-11-12 08:00:00',
+        maintenanceStart: '2099-11-12T10:00:00+01:00',
+        maintenanceEnd: '2099-11-12T08:00:00+01:00',
       }),
     });
     save();
@@ -162,6 +166,21 @@ describe('Editor monitoru: úprava', () => {
     await waitFor(() => expect(calls.close).toHaveBeenCalledTimes(1), SAVE_WAIT);
   });
 
+  it('zavřený dřív, než zpráva o uložení doběhne, už nezavře ten, který se otevřel po něm', async () => {
+    stubApi();
+    vi.useFakeTimers();
+    try {
+      const calls = renderDialog({ monitor: monitor({}) });
+      await act(async () => save());
+      expect(screen.getByText('Monitor byl úspěšně uložen!')).toBeTruthy();
+      cleanup();
+      vi.advanceTimersByTime(5000);
+      expect(calls.close).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('TS3 z admin.php si hlasový port nechá a ServerQuery port zůstane portem (R344)', async () => {
     const saves = stubApi();
     renderDialog({ monitor: monitor({ target: 'ts.example.test:9988', port: 10011 }) });
@@ -193,6 +212,46 @@ describe('Editor monitoru: úprava', () => {
 
     renderDialog({ monitor: monitor({ sqPasswordSet: false }), tab: 'advanced' });
     expect((document.querySelector('input[type=password]') as HTMLInputElement).placeholder).toBe('••••••••');
+    expect(screen.queryByRole('button', { name: 'Odebrat uložené heslo' })).toBeNull();
+  });
+
+  it.each([
+    ['teamspeak', 'sqPasswordSet', 'remove_sq_password', 'Heslo ServerQuery'],
+    ['minecraft', 'rconPasswordSet', 'remove_rcon_password', 'Heslo RCON'],
+  ])('%s: uložené heslo jde odebrat, rozmyslet si to a přepsat novým', async (type, set, key, label) => {
+    const saves = stubApi();
+    const stored = { monitor: monitor({ type, target: 'example.test', [set]: true }), tab: 'advanced' as const };
+    const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    const field = () => screen.getByLabelText(label) as HTMLInputElement;
+    const saved = async (nth: number, choose: () => void) => {
+      renderDialog(stored);
+      choose();
+      save();
+      await waitFor(() => expect(saves).toHaveLength(nth), SAVE_WAIT);
+      cleanup();
+      return saves[nth - 1]![key];
+    };
+
+    expect(
+      await saved(1, () => {
+        press('Odebrat uložené heslo');
+        expect(field().placeholder).toBe('Odebere se uložením.');
+      })
+    ).toBe(true);
+    expect(
+      await saved(2, () => {
+        press('Odebrat uložené heslo');
+        press('Ponechat uložené heslo');
+        expect(field().placeholder).toMatch(/uloženo, necháte-li prázdné/);
+      })
+    ).toBeUndefined();
+    expect(
+      await saved(3, () => {
+        press('Odebrat uložené heslo');
+        fireEvent.change(field(), { target: { value: 'nove' } });
+        expect(screen.queryByRole('button', { name: /uložené heslo/ })).toBeNull();
+      })
+    ).toBeUndefined();
   });
 
   it('přepnutí na Heartbeat začne na 60/5 a uloží se v sekundách', async () => {
@@ -216,6 +275,149 @@ describe('Editor monitoru: úprava', () => {
     save();
     await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
     expect(saves[0].enabled_metrics).toStrictEqual(['license_version']);
+  });
+});
+
+describe('Editor monitoru: údržba, která mezitím skončila', () => {
+  const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+  const saved = async (end: string) => {
+    const saves = stubApi();
+    renderDialog({ monitor: monitor({ maintenance: true, maintenanceStart: at(-90), maintenanceEnd: end }) });
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    cleanup();
+    return [saves[0].maintenance, saves[0].maintenance_end !== null];
+  };
+
+  it('uložením se nezačne znovu, a ta, která ještě trvá, zůstane', async () => {
+    expect(await saved(at(-5))).toEqual([0, false]);
+    expect(await saved(at(5))).toEqual([1, true]);
+  });
+});
+
+describe('Editor monitoru: typ', () => {
+  const chosen = () => screen.getAllByRole('button', { pressed: true }).map((b) => b.textContent);
+
+  it('ten, který se tu nezakládá, má svoje tlačítko a dá se k němu vrátit', async () => {
+    const saves = stubApi();
+    renderDialog({ monitor: monitor({ type: 'agent_service', target: 'sshd' }) });
+    expect(chosen()).toEqual(['Služba pod agentem']);
+    // The first of the types: under the other eight a phone did not show it.
+    expect(screen.getByText('Typ monitoringu / služby').nextElementSibling?.firstElementChild?.textContent).toBe(
+      'Služba pod agentem'
+    );
+    fireEvent.click(screen.getByRole('button', { name: /TCP port/ }));
+    expect(chosen()).toHaveLength(1);
+    expect(chosen()).not.toEqual(['Služba pod agentem']);
+    fireEvent.click(screen.getByRole('button', { name: 'Služba pod agentem' }));
+
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    expect(saves[0]).toMatchObject({ type: 'agent_service', target: 'sshd' });
+    cleanup();
+
+    renderDialog({ monitor: monitor({ type: 'web' }) });
+    expect(screen.queryByRole('button', { name: 'Služba pod agentem' })).toBeNull();
+  });
+
+  it('pole pro port je jen u typů, které nějaký mají, a jiné číslo než port nepustí', () => {
+    stubApi();
+    const port = () => document.getElementById('monitor-port') as HTMLInputElement | null;
+    const shown = ['web', 'port', 'minecraft', 'teamspeak', 'openwrt', 'vps', 'discord', 'agent_service'].filter(
+      (type) => {
+        renderDialog({ monitor: monitor({ type }) });
+        const field = port();
+        if (field) expect([field.type, field.min, field.max]).toEqual(['number', '1', '65535']);
+        cleanup();
+        return field !== null;
+      }
+    );
+    expect(shown).toEqual(['port', 'minecraft', 'teamspeak', 'agent_service']);
+  });
+});
+
+describe('Editor monitoru: kategorie', () => {
+  const field = () => screen.getByLabelText('Kategorie') as HTMLSelectElement;
+  const writing = () => screen.queryByLabelText('Zadejte název nové kategorie...') as HTMLInputElement | null;
+  const shown = () => field().selectedOptions[0]!.text;
+
+  it('monitor bez kategorie se tak otevře i uloží', async () => {
+    const saves = stubApi();
+    renderDialog({ monitor: monitor({ category: 'Ostatní' }) });
+    expect([shown(), writing()]).toEqual(['Ostatní', null]);
+    expect([...field().options].filter((o) => o.text === 'Ostatní')).toHaveLength(1);
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    expect(saves[0].category).toBe('');
+  });
+
+  it('nový monitor ji má podle typu, dokud ji někdo nevybere', () => {
+    stubApi();
+    renderDialog({ monitor: null });
+    expect(shown()).toBe('Webové Portály & API');
+    fireEvent.click(screen.getByRole('button', { name: /Minecraft/ }));
+    expect(shown()).toBe('Komunikační & Herní Servery');
+    fireEvent.change(field(), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /TCP port/ }));
+    expect(shown()).toBe('Ostatní');
+  });
+
+  it('nová se dá dopsat, i když její začátek už existuje', async () => {
+    const saves = stubApi();
+    const mon = monitor({ category: 'VPS' });
+    renderDialog({ monitor: mon });
+    fireEvent.change(field(), { target: { value: '__custom__' } });
+    for (const name of ['VPS', 'VPS doma']) fireEvent.change(writing()!, { target: { value: name } });
+    expect(field().value).toBe('__custom__');
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    expect(saves[0].category).toBe('VPS doma');
+  });
+});
+
+describe('Editor monitoru: preset', () => {
+  const shown = () => (screen.getByLabelText('Preset metrik') as HTMLSelectElement).selectedOptions[0]!.text;
+
+  it('uložený se ukáže, i když se seznam nenačetl, a uložením zůstane', async () => {
+    const saves = stubApi();
+    renderDialog({ monitor: monitor({ presetId: 3 }), presets: null, tab: 'alerts' });
+    expect(shown()).toBe('Preset č. 3');
+    expect(screen.getByText('Seznam presetů se nenačetl. Uložená volba zůstane.')).toBeTruthy();
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    expect(saves[0].preset_id).toBe(3);
+  });
+
+  it('ze seznamu má svoje jméno a jen jednou', () => {
+    stubApi();
+    renderDialog({ monitor: monitor({ presetId: 3 }), tab: 'alerts' });
+    expect(shown()).toBe('Hlasové servery');
+    expect(screen.queryByText(/Preset č/)).toBeNull();
+    expect(screen.queryByText(/se nenačetl/)).toBeNull();
+  });
+});
+
+describe('Editor monitoru: vzdálené akce routeru', () => {
+  const router = (extra: Partial<ApiMonitor>) =>
+    renderDialog({ monitor: monitor({ type: 'openwrt', target: '', ...extra }), tab: 'advanced' });
+  const press = (name: RegExp) => fireEvent.click(screen.getByRole('checkbox', { name }));
+
+  it('poprvé zapnuté povolí to co novému routeru, znovu zapnuté to, co platilo', async () => {
+    const saves = stubApi();
+    router({ allowedActions: [] });
+    press(/Povolit vzdálené akce/);
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1), SAVE_WAIT);
+    expect(saves[0]).toMatchObject({ remote_actions_enabled: 1 });
+    expect(saves[0].allowed_actions).toHaveLength(6);
+    cleanup();
+
+    router({ allowedActions: ['reboot_router'], remoteActionsEnabled: true });
+    press(/Povolit vzdálené akce/);
+    press(/Povolit vzdálené akce/);
+    save();
+    await waitFor(() => expect(saves).toHaveLength(2), SAVE_WAIT);
+    expect(saves[1]!.allowed_actions).toEqual(['reboot_router']);
   });
 });
 
@@ -293,7 +495,7 @@ describe('Editor monitoru: nový monitor', () => {
     renderDialog({ monitor: null });
     expect(screen.getByText('Přidat nový monitor / zařízení')).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText(/^Např\./), { target: { value: 'E-shop' } });
-    fireEvent.change(screen.getByPlaceholderText('https://bloodkings.eu'), {
+    fireEvent.change(screen.getByPlaceholderText('https://example.com'), {
       target: { value: 'https://example.test' },
     });
 
@@ -315,7 +517,7 @@ describe('Editor monitoru: nový monitor', () => {
     renderDialog({ monitor: null });
     fireEvent.click(screen.getByRole('button', { name: /TCP port/ }));
     fireEvent.change(screen.getByPlaceholderText(/^Např\./), { target: { value: 'SSH' } });
-    fireEvent.change(screen.getByPlaceholderText('server.domain.cz'), { target: { value: 'host.example.test' } });
+    fireEvent.change(screen.getByPlaceholderText('server.example.com'), { target: { value: 'host.example.test' } });
     // The placeholder is what cron.php connects to when the port is empty.
     fireEvent.change(screen.getByPlaceholderText('80'), { target: { value: '22' } });
 
@@ -329,7 +531,7 @@ describe('Editor monitoru: nový monitor', () => {
     renderDialog({ monitor: null });
     fireEvent.click(screen.getByRole('button', { name: /TeamSpeak 3/ }));
     fireEvent.change(screen.getByPlaceholderText(/^Např\./), { target: { value: 'TS' } });
-    fireEvent.change(screen.getByPlaceholderText('ts.domain.cz'), { target: { value: 'ts.example.test:9988' } });
+    fireEvent.change(screen.getByPlaceholderText('ts.example.com'), { target: { value: 'ts.example.test:9988' } });
     expect((screen.getByLabelText('Hlasový port') as HTMLInputElement).value).toBe('');
 
     save();
@@ -354,6 +556,8 @@ describe('Editor monitoru: nový monitor', () => {
     save();
     await waitFor(() => expect(saves).toHaveLength(2), SAVE_WAIT);
     expect(saves[1]).toMatchObject({ id: 7, name: 'Turris', type: 'openwrt' });
+    // The first save gave it a device, which this dialog does not know. Null took it off again.
+    expect([saves[0]!.asset_id, 'asset_id' in saves[1]!]).toEqual([null, false]);
   });
 
   it('bez názvu nic neodešle', async () => {
@@ -378,7 +582,7 @@ describe('Editor monitoru: nový monitor', () => {
     );
     renderDialog({ monitor: null });
     fireEvent.change(screen.getByPlaceholderText(/^Např\./), { target: { value: 'E-shop' } });
-    fireEvent.change(screen.getByPlaceholderText('https://bloodkings.eu'), {
+    fireEvent.change(screen.getByPlaceholderText('https://example.com'), {
       target: { value: 'https://example.test' },
     });
     const form = document.getElementById('monitor-settings-form') as HTMLFormElement;
@@ -389,8 +593,8 @@ describe('Editor monitoru: nový monitor', () => {
     const button = (await screen.findByRole('button', { name: 'Ukládám…' })) as HTMLButtonElement;
     expect([saves.length, button.disabled]).toEqual([1, true]);
 
-    // A refused save lets the button go again.
-    answer(json({ error: 'Databáze teď neodpovídá.' }, 500));
+    // A refused save says it in the server's sentence, not in its code, and lets the button go again.
+    answer(json({ error: 'database_unavailable', message: 'Databáze teď neodpovídá.' }, 503));
     fireEvent.click(
       within(await screen.findByRole('alertdialog', { name: 'Databáze teď neodpovídá.' })).getByRole('button')
     );
@@ -431,6 +635,39 @@ describe('Editor monitoru: služba, kterou hlídá agent', () => {
     fireEvent.submit(document.getElementById('monitor-settings-form') as HTMLFormElement);
     await screen.findByRole('alertdialog', { name: /název procesu, nebo port služby/ }, SAVE_WAIT);
     expect(saves).toHaveLength(0);
+  });
+});
+
+describe('Editor monitoru: text na stránce webu', () => {
+  const web = (extra: Partial<ApiMonitor>) =>
+    renderDialog({ monitor: monitor({ type: 'web', target: 'https://example.test', ...extra }), tab: 'advanced' });
+  const unwanted = () => screen.getByLabelText('Text, který na stránce být nesmí (nepovinné)') as HTMLInputElement;
+
+  it('ten, který tam být nesmí, ukáže uložený a uloží změněný', async () => {
+    const saves = stubApi();
+    web({ bodyKeyword: 'Kings', bodyForbidden: 'Account Suspended' });
+    expect(unwanted().value).toBe('Account Suspended');
+    fireEvent.change(unwanted(), { target: { value: 'Fatal error' } });
+    save();
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect([saves[0].body_keyword, saves[0].body_forbidden]).toEqual(['Kings', 'Fatal error']);
+  });
+
+  it('delší, než server uloží, se do pole vejde celý, aby ho mohl odmítnout', () => {
+    stubApi();
+    web({ bodyKeyword: 'Kings' });
+    const limits = [unwanted(), screen.getByDisplayValue('Kings') as HTMLInputElement].map((f) => f.maxLength);
+    expect(limits).toEqual([-1, -1]);
+  });
+
+  it('dva texty, se kterými by web nikdy nebyl v provozu, neuloží a řekne proč', async () => {
+    const saves = stubApi();
+    web({ bodyKeyword: 'Blood Kings', bodyForbidden: 'Kings' });
+    save();
+    expect(
+      await screen.findByRole('alertdialog', { name: /^Text, který na stránce být nesmí, je částí toho/ })
+    ).toBeTruthy();
+    expect(saves).toEqual([]);
   });
 });
 

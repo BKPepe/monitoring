@@ -41,6 +41,7 @@ const files = collect(SRC).filter((f) => !/\.test\.tsx?$/.test(f));
 const sources = new Map(files.map((f) => [f, readFileSync(f, 'utf8')]));
 
 const dead = [];
+let checked = 0;
 
 for (const [file, code] of sources) {
   if (ENTRY_FILES.includes(relative(SRC, file))) continue;
@@ -48,6 +49,7 @@ for (const [file, code] of sources) {
   // Jen běhové exporty. `export type`/`interface`/`enum` se ignorují.
   const pattern = /^export\s+(?:async\s+)?(function|const|class)\s+([A-Za-z_]\w*)/gm;
   for (const match of code.matchAll(pattern)) {
+    checked++;
     const name = match[2];
     const word = new RegExp(`\\b${name}\\b`);
 
@@ -78,6 +80,13 @@ if (dead.length > 0) {
   console.error('\nBundler to z balíku vyhodí, takže o rychlost nejde - jde o to,');
   console.error('že se to čte při revizi a udržuje při refaktoru. Smažte to, nebo');
   console.error('použijte. Testovací soubory se nepočítají jako použití.');
+  process.exit(1);
+}
+
+// Nothing to check is no clean app: the folder moved, or the pattern above
+// no longer fits the code.
+if (checked === 0) {
+  console.error('Dead export lint: v apps/monitor/src není žádný běhový export, není co kontrolovat.');
   process.exit(1);
 }
 

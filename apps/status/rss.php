@@ -24,9 +24,13 @@ const BK_RSS_MAX_ITEMS = 40;
 // Hidden pages are the administrator's drafts, not something every account may read.
 $is_admin = bk_viewer()['is_admin'];
 
-/** XML escaping - a `<` in a monitor name would break the whole feed otherwise. */
+/**
+ * XML escaping - a `<` in a monitor name would break the whole feed otherwise.
+ * So would a control character, which XML has no way to write, and with a broken
+ * UTF-8 sequence the text would be empty: both become U+FFFD.
+ */
 function bk_xml(string $value): string {
-    return htmlspecialchars($value, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+    return htmlspecialchars($value, ENT_XML1 | ENT_QUOTES | ENT_SUBSTITUTE | ENT_DISALLOWED, 'UTF-8');
 }
 
 /**
@@ -104,7 +108,7 @@ try {
                i.monitor_id, m.name AS monitor_name
         FROM incidents i
         LEFT JOIN monitors m ON m.id = i.monitor_id
-        {$where}
+        {$where} AND " . bk_incident_public_sql('i') . "
         ORDER BY i.id DESC
         LIMIT " . BK_RSS_MAX_ITEMS
     );

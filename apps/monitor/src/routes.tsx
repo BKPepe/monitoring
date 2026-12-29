@@ -3,7 +3,7 @@ import { createBrowserRouter, Navigate, useLocation, type RouteObject } from 're
 import { AppShell } from '@/components/layout/app-shell';
 import { DashboardPage } from '@/pages/dashboard';
 import { NotFoundPage } from '@/pages/not-found';
-import { isChunkLoadError, reloadOncePerBuild } from '@/lib/stale-build';
+import { isChunkLoadError, reloadIsComing, reloadOncePerBuild } from '@/lib/stale-build';
 
 // Dashboard a 404 se nacitaji rovnou (prvni obrazovka a fallback), zbytek
 // az pri navstive. Cely balik mel 1,5 MB a musel se stahnout a rozparsovat,
@@ -45,8 +45,10 @@ import { useLanguage } from '@/context/language-context';
 
 // Class components can't use hooks, so the fallback UI is a small
 // functional component that GlobalErrorBoundary's render() delegates to.
-function AppUpdateNotice() {
+/** Says what broke: the page's file did not arrive, or the page fell on an error. */
+function AppErrorScreen({ error }: { error: Error }) {
   const { t } = useLanguage();
+  const notLoaded = isChunkLoadError(error);
   return (
     <div className="min-h-screen grid place-items-center bg-background text-foreground p-6 text-center">
       <div className="max-w-md w-full p-8 rounded-2xl bg-card border border-border shadow-2xl space-y-4">
@@ -55,39 +57,14 @@ function AppUpdateNotice() {
         </div>
         <div className="space-y-1">
           <h2 className="text-lg font-bold">
-            {t('routes.update_detected_title', 'Byla zjištěna aktualizace aplikace')}
+            {notLoaded
+              ? t('routes.load_failed_title', 'Stránku se nepodařilo načíst')
+              : t('routes.error_title', 'Stránku se nepodařilo zobrazit')}
           </h2>
           <p className="text-xs text-muted-foreground leading-relaxed">
-            {t(
-              'routes.update_detected_desc',
-              'Platforma byla aktualizována na novější verzi. Obnovte stránku pro načtení nejnovějších komponent.'
-            )}
-          </p>
-        </div>
-        <Button
-          onClick={() => window.location.reload()}
-          className="w-full flex items-center justify-center gap-2 font-bold text-xs"
-        >
-          <RefreshCw className="size-4" /> {t('routes.reload_app', 'Obnovit aplikaci')}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-/** Any other render error: say what broke, instead of claiming an update. */
-function AppErrorScreen({ error }: { error: Error }) {
-  const { t } = useLanguage();
-  return (
-    <div className="min-h-screen grid place-items-center bg-background text-foreground p-6 text-center">
-      <div className="max-w-md w-full p-8 rounded-2xl bg-card border border-border shadow-2xl space-y-4">
-        <div className="size-12 rounded-full bg-down/10 text-down grid place-items-center mx-auto">
-          <AlertTriangle className="size-6" />
-        </div>
-        <div className="space-y-1">
-          <h2 className="text-lg font-bold">{t('routes.error_title', 'Stránku se nepodařilo zobrazit')}</h2>
-          <p className="text-xs text-muted-foreground leading-relaxed">
-            {t('routes.error_desc', 'V aplikaci nastala chyba. Obnovení stránky ji často vyřeší.')}
+            {notLoaded
+              ? t('routes.load_failed_desc', 'Zkontrolujte připojení a zkuste to znovu.')
+              : t('routes.error_desc', 'V aplikaci nastala chyba. Obnovení stránky ji často vyřeší.')}
           </p>
           {error.message && (
             <p className="mt-2 break-words rounded-md bg-secondary px-3 py-2 text-left font-mono text-2xs text-muted-foreground">
@@ -99,18 +76,23 @@ function AppErrorScreen({ error }: { error: Error }) {
           onClick={() => window.location.reload()}
           className="w-full flex items-center justify-center gap-2 font-bold text-xs"
         >
-          <RefreshCw className="size-4" /> {t('routes.reload_app', 'Obnovit aplikaci')}
+          <RefreshCw className="size-4" />{' '}
+          {notLoaded ? t('common.retry', 'Zkusit znovu') : t('routes.reload_app', 'Obnovit aplikaci')}
         </Button>
       </div>
     </div>
   );
 }
 
-class ErrorBoundaryInner extends React.Component<
-  { children: React.ReactNode; resetKey: string },
-  { error: Error | null }
-> {
-  constructor(props: { children: React.ReactNode; resetKey: string }) {
+interface BoundaryProps {
+  children: React.ReactNode;
+  resetKey: string;
+  /** Shown while the page is being loaded again. */
+  loading: React.ReactNode;
+}
+
+class ErrorBoundaryInner extends React.Component<BoundaryProps, { error: Error | null }> {
+  constructor(props: BoundaryProps) {
     super(props);
     this.state = { error: null };
   }
@@ -122,9 +104,9 @@ class ErrorBoundaryInner extends React.Component<
   componentDidCatch(error: unknown) {
     // A file of the running build is gone (a deploy replaced it): one reload
     // per build fetches the new one, in every browser (W1-F4). The guard keeps
-    // a chunk that is missing after the reload too from looping; the screen
-    // below then offers the reload by hand.
-    if (isChunkLoadError(error)) reloadOncePerBuild(__APP_VERSION__);
+    // a chunk that is missing after the reload too from looping, and the
+    // screen below then offers the reload by hand.
+    if (isChunkLoadError(error) && reloadOncePerBuild(__APP_VERSION__)) this.forceUpdate();
   }
 
   componentDidUpdate(prev: { resetKey: string }) {
@@ -136,7 +118,7 @@ class ErrorBoundaryInner extends React.Component<
   render() {
     const { error } = this.state;
     if (!error) return this.props.children;
-    return isChunkLoadError(error) ? <AppUpdateNotice /> : <AppErrorScreen error={error} />;
+    return reloadIsComing() ? this.props.loading : <AppErrorScreen error={error} />;
   }
 }
 
@@ -144,13 +126,12 @@ class ErrorBoundaryInner extends React.Component<
 export function GlobalErrorBoundary({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const { t } = useLanguage();
+  const loading = <LoadingState size="page" label={t('shell.loading_page', 'Načítám stránku…')} />;
   return (
-    <ErrorBoundaryInner resetKey={location.pathname + location.search}>
+    <ErrorBoundaryInner resetKey={location.pathname + location.search} loading={loading}>
       {/* A page outside the shell loads on visit too. Without a boundary of
           its own the screen stayed empty until its code arrived. */}
-      <React.Suspense fallback={<LoadingState size="page" label={t('shell.loading_page', 'Načítám stránku…')} />}>
-        {children}
-      </React.Suspense>
+      <React.Suspense fallback={loading}>{children}</React.Suspense>
     </ErrorBoundaryInner>
   );
 }
@@ -167,11 +148,11 @@ export function RouteErrorFallback() {
           {t('routes.load_failed_title', 'Stránku se nepodařilo načíst')}
         </h3>
         <p className="text-xs text-muted-foreground mt-1">
-          {t('routes.load_failed_desc', 'Počkat na dokončení aktualizace nebo obnovit relaci.')}
+          {t('routes.load_failed_desc', 'Zkontrolujte připojení a zkuste to znovu.')}
         </p>
       </div>
       <Button size="sm" onClick={() => window.location.reload()} className="gap-2 text-xs font-semibold">
-        <RefreshCw className="size-3.5" /> {t('routes.reload_btn', 'Obnovit načtení')}
+        <RefreshCw className="size-3.5" /> {t('common.retry', 'Zkusit znovu')}
       </Button>
     </div>
   );

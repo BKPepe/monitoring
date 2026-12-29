@@ -248,8 +248,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
     // Auto-fill the target for purely agent-based types (vps/openwrt) - admin.php
     // does not require one for them, because it either has no network meaning (vps)
     // or the agent discovers it itself (openwrt). Never overwrites a target the
-    // user filled in - only completes an empty one.
-    if (in_array($monitor['type'], ['vps', 'openwrt'], true) && trim((string)$monitor['target']) === '') {
+    // user filled in - only completes an empty one. "Local VPS Agent" is what a
+    // registration used to write there.
+    if (in_array($monitor['type'], ['vps', 'openwrt'], true) && in_array(trim((string)$monitor['target']), ['', 'Local VPS Agent'], true)) {
         $auto_target = null;
         if ($monitor['type'] === 'openwrt') {
             $auto_target = $sys_hostname ?: $ow_wan_ipv4;
@@ -339,6 +340,8 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         $bk_clear_below = function (float $threshold): float {
             return $threshold > 5 ? $threshold - 5 : $threshold;
         };
+        // The sentences below are Czech for every reader, and so are their numbers.
+        $bk_pct = static fn (float $value): string => str_replace('.', ',', (string)round($value, 1)) . ' %';
         if ($cpu_alert_sent && isset($old_details['cpu_alert_threshold']) && (float)$old_details['cpu_alert_threshold'] !== $cpu_threshold) {
             $cpu_alert_sent = false;
         }
@@ -356,8 +359,8 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             // nothing: the value is still stored and charted, only not judged
         } elseif ($cpu !== null && $cpu >= $cpu_threshold) {
             if (!$cpu_alert_sent) {
-                $bk_pending_notifications[] = ['vps_warning', "Vytížení CPU dosáhlo {$cpu}%."];
-                log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'threshold_exceeded', "CPU dosáhlo {$cpu}% (limit {$cpu_threshold}%)");
+                $bk_pending_notifications[] = ['vps_warning', "Vytížení CPU dosáhlo {$bk_pct($cpu)}."];
+                log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'threshold_exceeded', "CPU dosáhlo {$bk_pct($cpu)} (limit {$bk_pct($cpu_threshold)})");
                 $cpu_alert_sent = true;
             }
         } elseif ($cpu !== null && $cpu < $bk_clear_below($cpu_threshold)) {
@@ -366,8 +369,8 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
 
         if ($ram !== null && $ram >= $ram_threshold) {
             if (!$ram_alert_sent) {
-                $bk_pending_notifications[] = ['vps_warning', "Vytížení RAM dosáhlo {$ram}%."];
-                log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'threshold_exceeded', "RAM dosáhla {$ram}% (limit {$ram_threshold}%)");
+                $bk_pending_notifications[] = ['vps_warning', "Vytížení RAM dosáhlo {$bk_pct($ram)}."];
+                log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'threshold_exceeded', "RAM dosáhla {$bk_pct($ram)} (limit {$bk_pct($ram_threshold)})");
                 $ram_alert_sent = true;
             }
         } elseif ($ram !== null && $ram < $bk_clear_below($ram_threshold)) {
@@ -376,8 +379,8 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
 
         if ($hdd !== null && $hdd >= $hdd_threshold) {
             if (!$hdd_alert_sent) {
-                $bk_pending_notifications[] = ['vps_warning', "Vytížení disku (HDD) dosáhlo {$hdd}%."];
-                log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'threshold_exceeded', "Disk (HDD) dosáhl {$hdd}% (limit {$hdd_threshold}%)");
+                $bk_pending_notifications[] = ['vps_warning', "Vytížení disku (HDD) dosáhlo {$bk_pct($hdd)}."];
+                log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'threshold_exceeded', "Disk (HDD) dosáhl {$bk_pct($hdd)} (limit {$bk_pct($hdd_threshold)})");
                 $hdd_alert_sent = true;
             }
         } elseif ($hdd !== null && $hdd < $bk_clear_below($hdd_threshold)) {
@@ -434,8 +437,14 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         $wan_alert_sent = !empty($old_details['wan_alert_sent']);
         $wan_bad_streak = (int)($old_details['wan_bad_streak'] ?? 0);
         $wan_bad_reason = $old_details['wan_bad_reason'] ?? null;
+        // Whether an echo has ever come back over this line. Details from before
+        // 0.1.6 do not say it. There the last echo does, and a line reported as
+        // lost has had one, unless the report can have come over that line only.
+        $wan_internet_seen = $ow_wan_internet === true || (bool)($old_details['wan_internet_seen']
+            ?? (($old_details['wan_internet'] ?? null) === true || ($wan_alert_sent && ($wan_bad_reason ?? 'no_internet') === 'no_internet'
+                && ($ow_lte_up === true || !in_array($ow_mwan3_active_gw, [null, 'wan'], true)))));
         $wan_link = bk_wan_link_state(['wan_up' => $ow_wan_up, 'wan_internet' => $ow_wan_internet, 'wan_proto' => $ow_wan_proto,
-            'wan_bad_reason' => $wan_bad_reason]);
+            'wan_bad_reason' => $wan_bad_reason, 'wan_internet_seen' => $wan_internet_seen]);
         if ($wan_link['ok'] === false) {
             $wan_bad_reason = $wan_link['reason'];
             $wan_bad_streak++;
@@ -448,13 +457,21 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             $wan_bad_reason = null;
             $wan_bad_streak = 0;
             if ($wan_alert_sent) {
-                $wan_back = 'Primární připojení (WAN) je opět funkční.'
+                $wan_back = ($ow_wan_internet !== false ? 'Primární připojení (WAN) je opět funkční.'
+                    : 'Primární připojení (WAN) je nahoře. Ping přes něj neprojde, to ale samo o sobě není výpadek, někteří poskytovatelé ho zahazují.')
                     . (bk_wan_was_restarted($pdo, $monitor_id, time()) ? ' Krátce předtím ho monitoring restartoval.' : '');
                 $bk_pending_notifications[] = ['wan_restored', $wan_back];
                 log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'wan_restored', $wan_back);
                 $wan_alert_sent = false;
             }
         }
+        // The last known count of reconnects and the last known IPv6 address. A
+        // router with an LTE backup reports while the WAN is down as well and
+        // knows neither then, and the first report after it has to have
+        // something to compare with.
+        $wan_before = (is_array($old_details['wan_last'] ?? null) ? $old_details['wan_last'] : [])
+            + ['reconnects' => $old_details['wan_reconnect_count'] ?? null, 'ipv6' => $old_details['wan_ipv6'] ?? null];
+        $wan_last = ['reconnects' => $ow_wan_reconnect_count ?? $wan_before['reconnects'], 'ipv6' => $ow_wan_ipv6 ?: $wan_before['ipv6']];
         // Since when, for the automatic restart of the WAN (bk_wan_restart_due).
         $wan_lost_at = $wan_alert_sent ? (int)($old_details['wan_lost_at'] ?? time()) : null;
     
@@ -496,7 +513,8 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'wan_link_mbit' => bk_agent_num($data, 'wan_link_mbit'),
             'wan_link_dev' => $ow_wan_link_dev,
             'wan_up' => $ow_wan_up,
-            'wan_internet' => $ow_wan_internet,
+            // On a line that has never answered a ping a lost one is no reason to wait with the addresses.
+            'wan_internet' => $ow_wan_internet === false && !$wan_internet_seen ? null : $ow_wan_internet,
             'wan_ipv4' => $ow_wan_ipv4,
             'wan_ipv6' => $ow_wan_ipv6,
             'conntrack_pct' => $ow_conntrack_pct,
@@ -513,6 +531,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'oom_kills' => $ow_oom_kills,
             'virtualization' => $virtualization,
             'smart' => bk_agent_str($data, 'smart', 255),
+            'btrfs_errors' => $ow_btrfs_errors,
             'ups_status' => $ow_ups_status,
             'ups_battery_pct' => $ow_ups_battery,
             'restart_services' => $bk_restart_services,
@@ -628,8 +647,11 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'runs_skipped_lock' => $ow_runs_skipped_lock,
             'runs_skipped_post' => $ow_runs_skipped_post,
             'runs_skipped_killed' => $ow_runs_skipped_killed,
+            'runs_lost' => bk_runs_lost($old_details['runs_lost'] ?? null, $ow_runs_skipped_lock, $ow_runs_skipped_post, $ow_runs_skipped_killed,
+                (int)($old_details['agent_last_seen'] ?? 0), $bk_now),
             'dns_resolver_ok' => $ow_dns_resolver_ok,
-            'speedtest_active' => $ow_speedtest_active,
+            // The minute as the alerts below judge it, for the tips and the anomalies.
+            'speedtest_active' => $bk_speedtest_flagged ? true : $ow_speedtest_active,
             'reduced' => $ow_reduced,
             'agent_time' => $ow_agent_time,
             'clock_skew_s' => $ow_clock_skew_s,
@@ -674,6 +696,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'failed_units' => $bk_failed_units,
             'units_failed' => $bk_machine_alerts['state']['units_failed'],
             'fs_readonly' => $bk_machine_alerts['state']['fs_readonly'],
+            'btrfs_seen' => $bk_machine_alerts['state']['btrfs_seen'],
             'lan_subnet' => $ow_lan_subnet,
             'dhcp_leases_count' => $ow_dhcp_leases,
             'dhcp_reservations_count' => $ow_dhcp_reservations,
@@ -743,6 +766,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'openvpn_tunnels' => $ow_openvpn_tunnels,
             'usb_devices' => $ow_usb_devices,
             'wan_reconnect_count' => $ow_wan_reconnect_count,
+            'wan_last' => $wan_last,
             'wan_last_reconnect' => $ow_wan_last_reconnect,
             'installed_packages' => $ow_installed_packages,
             'log_errors_24h' => $ow_log_errors_24h,
@@ -758,6 +782,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             'lte_internet' => $ow_lte_internet,
             'lte_internet_seen' => $lte_internet_seen,
             'wan_internet' => $ow_wan_internet,
+            'wan_internet_seen' => $wan_internet_seen,
             'net_lte' => $ow_net_lte,
             'wan_alert_sent' => $wan_alert_sent,
             'wan_lost_at' => $wan_lost_at,
@@ -924,17 +949,13 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
             // The voice port, as check_teamspeak() reads it: from the target, or
             // TeamSpeak's default. monitors.port is the ServerQuery port the check
             // connects to, and pairing by it (10011) matched no voice server.
-            $m_port = 9987;
-            $parts = explode(':', (string)$monitor['target']);
-            if (count($parts) === 2) {
-                $m_port = intval($parts[1]);
-            }
-        
+            $m_port = bk_target_address((string)$monitor['target'])[1] ?? 9987;
+
             foreach ($data['teamspeak_servers'] as $ts_srv) {
                 if (!is_array($ts_srv)) {
                     continue;
                 }
-                if (bk_agent_int($ts_srv, 'port') === (int)$m_port) {
+                if (bk_agent_int($ts_srv, 'port') === $m_port) {
                     $new_data['ts3_clients_online'] = bk_agent_int($ts_srv, 'clients_online');
                     $new_data['ts3_clients_max'] = bk_agent_int($ts_srv, 'clients_max');
                     $new_data['ts3_name'] = bk_agent_str($ts_srv, 'name', 100) ?? '';
@@ -984,14 +1005,12 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         // between reports is written as an event so WAN stability can be judged
         // over a sliding window ("disconnected 14x in 7 days"), not just a snapshot.
         try {
-            $prev_wr = isset($old_details['wan_reconnect_count']) ? (int)$old_details['wan_reconnect_count'] : null;
-            $new_wr = isset($new_data['wan_reconnect_count']) ? (int)$new_data['wan_reconnect_count'] : null;
-            if ($prev_wr !== null && $new_wr !== null && $new_wr > $prev_wr) {
-                log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'wan_reconnected', 'WAN reconnect (' . $prev_wr . ' -> ' . $new_wr . ')');
+            if ($wan_before['reconnects'] !== null && $wan_last['reconnects'] > $wan_before['reconnects']) {
+                log_monitor_event($pdo, $monitor_id, $monitor['name'], $monitor['type'], 'wan_reconnected', "WAN reconnect ({$wan_before['reconnects']} -> {$wan_last['reconnects']})");
             }
             // IPv6 prefix (/64) change: frequent flapping = unstable delegation from the ISP.
-            $prev_v6 = (string)($old_details['wan_ipv6'] ?? '');
-            $new_v6 = (string)($new_data['wan_ipv6'] ?? '');
+            $prev_v6 = (string)$wan_before['ipv6'];
+            $new_v6 = (string)$wan_last['ipv6'];
             if ($prev_v6 !== '' && $new_v6 !== '' && $prev_v6 !== $new_v6) {
                 $pfx = function ($ip) {
                     $bin = @inet_pton($ip);
@@ -1060,7 +1079,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
         // would be told again. Without units_failed the next list would count
         // as the first one and what failed meanwhile would never be told, and
         // without unwatched a stay in the archive would turn into an outage.
-        $bk_details_protected = ['unwatched', 'fs_alerts', 'ingest_issues', 'wan_counters_prev', 'missing_processes', 'smart_told', 'smart_hot', 'services_failed', 'units_failed', 'fs_readonly'];
+        $bk_details_protected = ['unwatched', 'fs_alerts', 'ingest_issues', 'wan_counters_prev', 'missing_processes', 'smart_told', 'smart_hot', 'services_failed', 'units_failed', 'fs_readonly', 'btrfs_seen', 'wan_last'];
         $bk_details_carried = $ow_report_reduced
             ? array_values(array_filter((array)($old_details['details_dropped'] ?? []), 'is_string'))
             : [];
@@ -1176,7 +1195,9 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
                 'tcp_retrans' => bk_agent_int($data, 'tcp_retrans'),
                 'oom_kills' => bk_agent_int($data, 'oom_kills'),
                 'sqm_dropped' => bk_agent_int($data, 'sqm_dropped'),
-                'wan_reconnect_count' => bk_agent_int($data, 'wan_reconnect_count'),
+                // The count stands still while the WAN is down. A gap in it
+                // would take the reconnect out of the chart (bk_counter_deltas).
+                'wan_reconnect_count' => $ow_wan_reconnect_count ?? ($ow_wan_up === false ? $wan_last['reconnects'] : null),
 
                 // Router release 0.1.7. The five counters are STEPS - what grew
                 // since the previous report - and they are null on a reboot or a
@@ -1643,7 +1664,7 @@ function bk_agent_report(PDO $pdo, array $data, array $monitor, string $base_url
                     $act = bk_restart_due($pdo, $monitor_id, $bk_restart_services, bk_agent_int($data, 'uptime'));
                     if ($act === null && in_array('restart_wan', $ra_allowed_here, true)) {
                         $act = bk_wan_restart_due($pdo, $monitor, [
-                            'wan_up' => $ow_wan_up, 'wan_internet' => $ow_wan_internet, 'wan_proto' => $ow_wan_proto,
+                            'wan_up' => $ow_wan_up, 'wan_internet' => $ow_wan_internet, 'wan_internet_seen' => $wan_internet_seen, 'wan_proto' => $ow_wan_proto,
                             'wan_link_dev' => $ow_wan_link_dev, 'wan_link_mbit' => bk_agent_num($data, 'wan_link_mbit'),
                             'mwan3_active_gw' => $ow_mwan3_active_gw,
                         ], bk_agent_int($data, 'uptime'), $wan_lost_at);

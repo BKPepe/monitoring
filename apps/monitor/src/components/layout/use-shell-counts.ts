@@ -70,15 +70,25 @@ export function useShellCounts(enabled = true): ShellCounts {
   const [findingsState, setFindingsState] = React.useState<CountState>('loading');
   const [collectionStopped, setCollectionStopped] = React.useState(false);
   const alive = React.useRef(true);
+  const asked = React.useRef(0);
+  const shown = React.useRef({ incidents: 0, findings: 0 });
 
   const refresh = React.useCallback(async () => {
+    const turn = ++asked.current;
+    // An answer that comes after the one to a later question is old news. One
+    // that is only slow counts, or a slow server would never get a word in.
+    const counts = (source: 'incidents' | 'findings') => {
+      if (!alive.current || turn < shown.current[source]) return false;
+      shown.current[source] = turn;
+      return true;
+    };
     await Promise.all([
       // The Incidents badge counts THE SAME thing the incidents page shows. Only
       // the outages were counted: an announced incident with no outage read as
       // nothing on the badge and "Vše OK" on the bell, under a page saying 1.
       getJson('/status/api.php?action=incidents')
         .then((data) => {
-          if (!alive.current) return;
+          if (!counts('incidents')) return;
           const { incidents: live, manualIncidents: records } = (data ?? {}) as {
             incidents?: unknown;
             manualIncidents?: unknown;
@@ -91,11 +101,11 @@ export function useShellCounts(enabled = true): ShellCounts {
           }
         })
         .catch(() => {
-          if (alive.current) setIncidentsState('failed');
+          if (counts('incidents')) setIncidentsState('failed');
         }),
       getJson('/status/api.php?action=findings&summary=1')
         .then((data) => {
-          if (!alive.current) return;
+          if (!counts('findings')) return;
           const summary = readFindingsSummary(data);
           if (summary) {
             setFindings(summary.counts);
@@ -106,7 +116,7 @@ export function useShellCounts(enabled = true): ShellCounts {
           }
         })
         .catch(() => {
-          if (alive.current) setFindingsState('failed');
+          if (counts('findings')) setFindingsState('failed');
         }),
     ]);
   }, []);

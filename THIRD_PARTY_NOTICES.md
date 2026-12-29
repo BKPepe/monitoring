@@ -19,4 +19,4 @@ public status page, and the app is built with it. Its files are the unchanged
 subsets of Google Fonts.
 
 The npm packages used by the web apps are listed with their licenses in
-`package-lock.json`; they are installed at build time, not stored here.
+`package-lock.json`. They are installed at build time, not stored here.

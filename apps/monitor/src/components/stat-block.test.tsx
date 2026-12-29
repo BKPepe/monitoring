@@ -25,6 +25,11 @@ describe('StatBlock (C-1)', () => {
     expect(value.className).not.toContain('font-mono');
   });
 
+  it('holé číslo píše podle jazyka: desetinná čárka a oddělené tisíce', () => {
+    const { container } = renderCs(<StatBlock label="Zapnutí" value={1234.5} />);
+    expect(container.querySelector('.text-2xl')?.textContent?.replace(/\s/g, ' ')).toBe('1 234,5');
+  });
+
   it('překročenou mez obarví stavovou barvou', () => {
     const { container } = renderCs(<StatBlock label="CPU" value="95" tone="down" />);
     expect(container.querySelector('[data-tone="down"]')?.className).toContain('text-down');

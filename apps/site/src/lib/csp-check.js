@@ -3,6 +3,7 @@
 // policy that would block the site's own code (or log a console error on
 // every load) never reaches Cloudflare Pages. No I/O here: the unit tests
 // feed the functions strings.
+/* global URL */
 import { createHash } from 'node:crypto';
 
 /**
@@ -73,7 +74,7 @@ export function pageCspProblems(html) {
   if (!csp) return ['no <meta> content-security-policy'];
   const problems = [];
   for (const name of META_IGNORED) {
-    if (csp.has(name)) problems.push(`${name} is ignored in a <meta> CSP; send it from public/_headers`);
+    if (csp.has(name)) problems.push(`${name} is ignored in a <meta> CSP, send it from public/_headers`);
   }
   const checks = [
     { tag: 'script', allowed: sourcesFor(csp, ['script-src-elem', 'script-src']) },

@@ -1,19 +1,20 @@
 /**
- * How to colour the one-line SMART verdict an older agent sends. Only a
- * plain "OK" about real disks is healthy: "WARNING (Disk /dev/sdb selhal v
- * SMART)" was drawn green, and so was "OK (Nebyly detekovány fyzické disky)",
- * which says nothing about any disk.
+ * The one-line SMART verdict the agents of servers send, for the storage tab.
+ * A router lists its disks one by one instead (`storage_disks`).
+ *
+ * Null when there is nothing to say: no physical disk, or a virtual machine,
+ * which has none of its own to ask. "N/A" is no verdict and gets no colour,
+ * and only a missing tool is worth advice. Only a plain "OK" about real disks
+ * is healthy: "WARNING (Disk /dev/sdb selhal v SMART)" was drawn green once.
  */
-export function smartVerdictTone(raw: string | null | undefined): 'up' | 'warning' | 'down' {
-  if (!raw) return 'warning';
+export function smartVerdict(
+  d: Record<string, unknown>
+): { text: string; tone: 'up' | 'warning' | 'down' | null; install: boolean } | null {
+  const text = typeof d.smart === 'string' ? d.smart.trim() : '';
+  if (/^(n\/a)?$/i.test(text) || /nebyly detekov/i.test(text)) return null;
+  if (/^n\/a/i.test(text)) return d.virtualization ? null : { text, tone: null, install: /smartctl chybí/i.test(text) };
   // Only too hot, no disk to replace. One that fails would stand after it.
-  if (/hlásí teplotu mimo své meze\)$/.test(raw)) return 'warning';
-  if (/fail|selhal|warning|critical/i.test(raw)) return 'down';
-  if (/^\s*ok\b/i.test(raw) && !/nebyly detekov|no (physical )?disks/i.test(raw)) return 'up';
-  return 'warning';
-}
-
-/** The verdict says the tool is missing or did not answer: worth an install hint. */
-export function smartToolMissing(raw: string | null | undefined): boolean {
-  return !raw || /n\/a|chybí|not available|unavailable|missing/i.test(raw);
+  const hot = /hlásí teplotu mimo své meze\)$/.test(text);
+  const failing = !hot && /fail|selhal|warning|critical/i.test(text);
+  return { text, tone: failing ? 'down' : /^ok\b/i.test(text) ? 'up' : 'warning', install: false };
 }

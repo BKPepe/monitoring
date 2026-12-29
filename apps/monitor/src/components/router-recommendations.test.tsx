@@ -77,6 +77,13 @@ describe('RouterRecommendations', () => {
     expect(await screen.findByText('Teď není co doporučit.')).toBeTruthy();
   });
 
+  it('does not say it over a muted one, which stands right below', async () => {
+    stubApi(() => ({ ...base, items: [] }));
+    renderCard();
+    expect(await screen.findByText('Ztlumená (1)')).toBeTruthy();
+    expect(screen.queryByText('Teď není co doporučit.')).toBeNull();
+  });
+
   it('draws the row: severity, title, what was found, what to do and since when', async () => {
     stubApi(() => base);
     renderCard();
@@ -119,7 +126,7 @@ describe('RouterRecommendations', () => {
     }));
     renderCard();
     const row = (await screen.findByText('wifi_6ghz_unserved')).closest('li')!;
-    expect(row.textContent).toContain('Toto doporučení teď neplatí; ztlumení zůstává uložené.');
+    expect(row.textContent).toContain('Toto doporučení teď neplatí, ztlumení zůstává uložené.');
     expect(within(row).getByRole('button', { name: 'Zrušit ztlumení' })).toBeTruthy();
   });
 

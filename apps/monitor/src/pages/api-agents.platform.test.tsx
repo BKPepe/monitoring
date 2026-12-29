@@ -77,13 +77,17 @@ describe('API a agenti: souhrn verzí jen z nahlášených verzí', () => {
     expect(screen.queryByText(/Všichni agenti aktuální/)).toBeNull();
   });
 
-  it('cPanel stahuje zdrojový soubor, ne výstup skriptu z tohoto serveru (R98)', async () => {
+  it('cPanel stahuje zdrojový soubor, ne výstup skriptu z tohoto serveru, a řekne, kam s klíčem (R98)', async () => {
     renderAt('/api-agents?platform=cpanel');
-    expect(
-      await screen.findByText(
-        'wget -O cpanel_stats.php https://raw.githubusercontent.com/BKPepe/monitoring/main/apps/status/cpanel_stats.php'
-      )
-    ).toBeTruthy();
+    const lines = (await screen.findByText(/^wget -O cpanel_stats\.php/)).textContent!.split('\n');
+    expect(lines[0]).toBe(
+      'wget -O cpanel_stats.php https://raw.githubusercontent.com/BKPepe/monitoring/main/apps/status/cpanel_stats.php'
+    );
+    // Without a key the script answers 403 to everyone, also to this server.
+    expect(lines[1]).toContain('cpanel_config.php');
+    expect(screen.getByText(/v části Nastavení webu a cPanelu.*\?key=/)).toBeTruthy();
+    // It answers nobody without the key, so it is no public collection.
+    expect(screen.queryByText(/veřejný sběr/)).toBeNull();
   });
 });
 

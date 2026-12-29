@@ -550,7 +550,7 @@ describe('Veřejná stránka: každý fakt jednou (W2-5)', () => {
     expect(await screen.findByText('28. 9. 10:00 – 12:00, Přecházíme na nový disk.')).toBeTruthy();
   });
 
-  it('opakování se složí do řádku s počtem a druhem; dva výpadky tři dny od sebe zůstanou dva (PUB-08, V-01)', async () => {
+  it('opakování se složí do řádku s druhem a dobou, dva výpadky tři dny od sebe zůstanou dva (PUB-08, V-01)', async () => {
     const earlier = (id: number, minute: number) => ({
       ...event(id, 1, 'E-shop', minute, { outageEnd: '20.09.2026 09:40:00', errorMsg: 'Starší výpadek' }),
       time: `20.09.2026 09:${String(minute).padStart(2, '0')}:00`,
@@ -575,12 +575,39 @@ describe('Veřejná stránka: každý fakt jednou (W2-5)', () => {
     });
     // Wiki's three slow checks, the running E-shop outage, the older one.
     expect(runs.map((r) => r.getAttribute('data-run'))).toEqual(['3', '2', '2']);
-    expect(runs[0].textContent).toContain('3× za sebou');
-    expect(runs[0].textContent).toContain('Zhoršení');
+    expect(runs[0].querySelector('summary')?.textContent).toMatch(/^Wiki · Zhoršení · 23\. 9\. \d+:23 – \d+:25$/);
     expect(runs[1].textContent).toContain('Výpadek');
     // Only the running outage says "Probíhá", once, on its run line.
     expect(within(runs[1]).getAllByText('Probíhá')).toHaveLength(1);
     expect(within(runs[2]).queryByText('Probíhá')).toBeNull();
+  });
+
+  it('výpadky, které šly naráz, jsou každý jeden řádek, i se začátkem dlouhého výpadku', async () => {
+    const eshop = { outageEnd: '23.09.2026 09:46:00', errorMsg: 'E-shop neodpovídá' };
+    const wiki = { outageEnd: '23.09.2026 09:45:00', errorMsg: 'Wiki neodpovídá' };
+    const stub = answering([monitor(1, 'E-shop', 'up'), monitor(2, 'Wiki', 'up'), monitor(3, 'Hra', 'up')], {
+      events: [
+        event(90, 1, 'E-shop', 44, eshop),
+        event(89, 2, 'Wiki', 44, wiki),
+        event(88, 1, 'E-shop', 43, eshop),
+        event(87, 2, 'Wiki', 43, wiki),
+        // Hra failed while E-shop was down. The server adds E-shop's first failed check behind it.
+        event(40, 3, 'Hra', 20, { outageEnd: '23.09.2026 09:21:00', errorMsg: 'Hra neodpovídá' }),
+        event(10, 1, 'E-shop', 5, eshop),
+      ],
+    });
+    renderPage(stub);
+    const card = await screen.findByRole('region', { name: 'Poslední události' });
+    const rows = await waitFor(() => {
+      const found = [...card.querySelectorAll<HTMLElement>('ol')][0]?.children;
+      if (!found) throw new Error('no rows yet');
+      return [...found].map((li) => li.querySelector('summary')?.textContent ?? li.textContent ?? '');
+    });
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toMatch(/^E-shop · Výpadek · 23\. 9\. \d+:05 – \d+:44$/);
+    expect(rows[1]).toMatch(/^Wiki · Výpadek · 23\. 9\. \d+:43 – \d+:44$/);
+    expect(rows[2]).toMatch(/^Hra.*Hra neodpovídá/);
+    expect(stub.urls.find((u) => u.includes('action=events'))).toContain('starts=1');
   });
 
   it('„Zobrazit další“ počítá řádky, které návštěvník vidí, ne složené kontroly (PUB-08)', async () => {
@@ -666,12 +693,12 @@ describe('Veřejná stránka: každý fakt jednou (W2-5)', () => {
     expect(screen.getAllByText(/^Sloupek je jeden den/)).toHaveLength(1);
     expect(screen.queryByText('Bez měření')).toBeNull();
 
-    await waitFor(() => expect(stub.urls.some((u) => u.includes('action=daily_uptime'))).toBe(true));
-    expect(stub.urls.find((u) => u.includes('action=daily_uptime'))).toContain('lang=cs');
+    // The day strips, and the reasons of the outages.
+    const asked = (action: string, lang: string) =>
+      stub.urls.some((u) => u.includes(`action=${action}`) && u.includes(`lang=${lang}`));
+    await waitFor(() => expect([asked('daily_uptime', 'cs'), asked('events', 'cs')]).toEqual([true, true]));
 
     fireEvent.click(screen.getByRole('button', { name: 'EN' }));
-    await waitFor(() =>
-      expect(stub.urls.some((u) => u.includes('action=daily_uptime') && u.includes('lang=en'))).toBe(true)
-    );
+    await waitFor(() => expect([asked('daily_uptime', 'en'), asked('events', 'en')]).toEqual([true, true]));
   });
 });

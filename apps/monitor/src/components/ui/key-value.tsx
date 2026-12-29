@@ -12,7 +12,7 @@ export function NoValue({ className }: { className?: string }) {
   return (
     <span className={cn('text-muted-foreground', className)}>
       <span aria-hidden="true">—</span>
-      <span className="sr-only">{t('kit.no_value', 'neměřeno')}</span>
+      <span className="sr-only">{t('common.not_measured', 'neměřeno')}</span>
     </span>
   );
 }

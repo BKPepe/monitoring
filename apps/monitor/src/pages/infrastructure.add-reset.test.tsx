@@ -112,7 +112,7 @@ describe('Přidání monitoru po úpravě začne prázdným formulářem (R173)'
     fireEvent.click(screen.getByRole('button', { name: /Přidat nový monitor/ }));
 
     fireEvent.change(screen.getByPlaceholderText(/^Např\./), { target: { value: 'E-shop' } });
-    fireEvent.change(screen.getByPlaceholderText('https://bloodkings.eu'), {
+    fireEvent.change(screen.getByPlaceholderText('https://example.com'), {
       target: { value: 'https://example.test' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Uložit monitor a nastavení' }));

@@ -42,7 +42,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
   // One explainer per measurement, shared by its per-band keys: the registry
   // has a column per band, but what is measured and how does not change with it.
   const wifiNoise: MetricHelp = {
-    what: t('help.wifi_noise_band_what', 'Šum na kanálu rádií v tomto pásmu; při více rádiích ten nejhorší.'),
+    what: t('help.wifi_noise_band_what', 'Šum na kanálu rádií v tomto pásmu, při více rádiích ten nejhorší.'),
     how: t('help.wifi_noise_band_how', 'iwinfo <rádio> info (Noise), hodnota z ovladače karty.'),
     source: agent,
   };
@@ -50,7 +50,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
     what: t('help.wifi_busy_band_what', 'Jak velkou část času byl kanál obsazený (kýmkoli, i sousedy).'),
     how: t('help.wifi_busy_band_how', 'iw dev <rádio> survey dump: přírůstek busy/active času mezi dvěma hlášeními.'),
     source: agent,
-    caveat: t('help.wifi_busy_band_caveat', 'Některé ovladače čas nepočítají; pak zůstane prázdné.'),
+    caveat: t('help.wifi_busy_band_caveat', 'Některé ovladače čas nepočítají, pak zůstane prázdné.'),
   };
   const wifiBusyOther: MetricHelp = {
     what: t(
@@ -82,7 +82,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
   // and each counter points at a different cause, which the caveat names.
   const wanPortCounterHow = t(
     'help.wan_port_counter_how',
-    'ethtool -S <port WAN>, čte se jednou za hodinu; server ukládá přírůstek mezi dvěma čteními. Starší agent ho neposílá; pak zůstane prázdné.'
+    'ethtool -S <port WAN>, čte se jednou za hodinu. Server ukládá přírůstek mezi dvěma čteními. Starší agent ho neposílá, pak zůstane prázdné.'
   );
   const wanLineCaveat = t(
     'help.wan_line_counter_caveat',
@@ -147,7 +147,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.wan_latency_ms_what', 'Odezva směrem do internetu měřená z routeru.'),
       how: t(
         'help.wan_latency_ms_how',
-        'Ping přes WAN na bránu poskytovatele; když brána na ping neodpovídá, na 1.1.1.1.'
+        'Ping přes WAN na bránu poskytovatele, a když brána na ping neodpovídá, na 1.1.1.1.'
       ),
       source: agent,
       caveat: t(
@@ -159,7 +159,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.dns_latency_ms_what', 'Jak dlouho trvá přeložit doménové jméno.'),
       how: t('help.dns_latency_ms_how', 'Skutečný dotaz na lokální resolver a změření času.'),
       source: agent,
-      caveat: t('help.dns_latency_ms_caveat', 'Vyžaduje nslookup i time; kde chybí, zůstává hodnota prázdná.'),
+      caveat: t('help.dns_latency_ms_caveat', 'Vyžaduje nslookup i time. Kde chybí, zůstává hodnota prázdná.'),
     },
     tcp_retrans: {
       what: t('help.tcp_retrans_what', 'Kolik TCP segmentů se muselo poslat znovu.'),
@@ -174,7 +174,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.conntrack_what', 'Jak zaplněná je tabulka sledovaných spojení.'),
       how: t('help.conntrack_how', 'Podíl nf_conntrack_count a nf_conntrack_max.'),
       source: agent,
-      caveat: t('help.conntrack_caveat', 'Při 100 % router odmítá nová spojení, i když má volný procesor i pamět.'),
+      caveat: t('help.conntrack_caveat', 'Při 100 % router odmítá nová spojení, i když má volný procesor i paměť.'),
     },
     temperature_c: {
       what: t('help.temperature_c_what', 'Teplota procesoru nebo desky.'),
@@ -207,7 +207,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
     },
     lte_rsrp: {
       what: t('help.lte_rsrp_what', 'Síla signálu z vysílače v místě routeru.'),
-      how: t('help.lte_rsrp_how', 'Z modemu přes ModemManager nebo uqmi, u HiLink modemů z /api/device/signal.'),
+      how: t('help.lte_how', 'Z modemu přes ModemManager nebo uqmi, u HiLink modemů z /api/device/signal.'),
       source: agent,
       caveat: t(
         'help.lte_rsrp_caveat',
@@ -216,7 +216,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
     },
     lte_rsrq: {
       what: t('help.lte_rsrq_what', 'Kolik z přijatého signálu je užitečné a kolik rušení.'),
-      how: t('help.lte_rsrq_how', 'Z modemu přes ModemManager nebo uqmi, u HiLink modemů z /api/device/signal.'),
+      how: t('help.lte_how', 'Z modemu přes ModemManager nebo uqmi, u HiLink modemů z /api/device/signal.'),
       source: agent,
       caveat: t(
         'help.lte_rsrq_caveat',
@@ -225,7 +225,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
     },
     lte_sinr: {
       what: t('help.lte_sinr_what', 'Poměr signálu k šumu, tedy kolik rychlosti linka utáhne.'),
-      how: t('help.lte_sinr_how', 'Z modemu přes ModemManager nebo uqmi, u HiLink modemů z /api/device/signal.'),
+      how: t('help.lte_how', 'Z modemu přes ModemManager nebo uqmi, u HiLink modemů z /api/device/signal.'),
       source: agent,
       caveat: t(
         'help.lte_sinr_caveat',
@@ -305,13 +305,13 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
     },
     net_ipv4: {
       what: t('help.net_ipv4_what', 'Provoz protokolem IPv4 přes všechna rozhraní.'),
-      how: t('help.net_ipv4_how', 'Z /proc/net/netstat, rozdíl mezi hlášeními.'),
+      how: t('help.netstat_how', 'Z /proc/net/netstat, rozdíl mezi hlášeními.'),
       source: agent,
       caveat: t('help.net_ipv4_caveat', 'Počítá i LAN, takže je to jiné číslo než provoz na WAN - nesčítejte je.'),
     },
     net_ipv6: {
       what: t('help.net_ipv6_what', 'Provoz protokolem IPv6 přes všechna rozhraní.'),
-      how: t('help.net_ipv6_how', 'Z /proc/net/netstat, rozdíl mezi hlášeními.'),
+      how: t('help.netstat_how', 'Z /proc/net/netstat, rozdíl mezi hlášeními.'),
       source: agent,
       caveat: t('help.net_ipv6_caveat', 'Nula znamená, že IPv6 neteče - buď není nasazené, nebo nefunguje.'),
     },
@@ -345,7 +345,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.wifi_band_clients_what', 'Počet zařízení připojených k rádiím v tomto pásmu.'),
       how: t(
         'help.wifi_band_clients_how',
-        'Klienti rádií daného pásma podle iwinfo; server je sčítá z každého hlášení routeru.'
+        'Klienti rádií daného pásma podle iwinfo, server je sčítá z každého hlášení routeru.'
       ),
       source: agent,
     },
@@ -353,7 +353,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.wifi_band_clients_what', 'Počet zařízení připojených k rádiím v tomto pásmu.'),
       how: t(
         'help.wifi_band_clients_how',
-        'Klienti rádií daného pásma podle iwinfo; server je sčítá z každého hlášení routeru.'
+        'Klienti rádií daného pásma podle iwinfo, server je sčítá z každého hlášení routeru.'
       ),
       source: agent,
     },
@@ -361,7 +361,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.wifi_band_clients_what', 'Počet zařízení připojených k rádiím v tomto pásmu.'),
       how: t(
         'help.wifi_band_clients_how',
-        'Klienti rádií daného pásma podle iwinfo; server je sčítá z každého hlášení routeru.'
+        'Klienti rádií daného pásma podle iwinfo, server je sčítá z každého hlášení routeru.'
       ),
       source: agent,
     },
@@ -369,31 +369,31 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.wifi_6e_capable_what', 'Kolik klientů v tomto pásmu uvádí podporu 6 GHz, tedy Wi-Fi 6E.'),
       how: t(
         'help.wifi_6e_capable_how',
-        'Seznam provozních tříd, který klient pošle při připojení (hostapd_cli all_sta); třídy 131 až 137 jsou 6 GHz.'
+        'Seznam provozních tříd, který klient pošle při připojení (hostapd_cli all_sta). Třídy 131 až 137 jsou 6 GHz.'
       ),
       source: agent,
       caveat: t(
         'help.wifi_6e_capable_caveat',
-        'Ne každé zařízení Wi-Fi 6 seznam posílá. U kolika klientů je podpora známá, ukazuje graf se známou podporou pásem; zbytek je neznámý, ne bez podpory. Starší zařízení (Wi-Fi 4 a 5) se od agenta 0.1.7 počítají jako známá bez podpory.'
+        'Ne každé zařízení Wi-Fi 6 seznam posílá. U kolika klientů je podpora známá, ukazuje graf se známou podporou pásem. Zbytek je neznámý, ne bez podpory. Starší zařízení (Wi-Fi 4 a 5) se od agenta 0.1.7 počítají jako známá bez podpory.'
       ),
     },
     wifi_6e_capable_5g: {
       what: t('help.wifi_6e_capable_what', 'Kolik klientů v tomto pásmu uvádí podporu 6 GHz, tedy Wi-Fi 6E.'),
       how: t(
         'help.wifi_6e_capable_how',
-        'Seznam provozních tříd, který klient pošle při připojení (hostapd_cli all_sta); třídy 131 až 137 jsou 6 GHz.'
+        'Seznam provozních tříd, který klient pošle při připojení (hostapd_cli all_sta). Třídy 131 až 137 jsou 6 GHz.'
       ),
       source: agent,
       caveat: t(
         'help.wifi_6e_capable_caveat',
-        'Ne každé zařízení Wi-Fi 6 seznam posílá. U kolika klientů je podpora známá, ukazuje graf se známou podporou pásem; zbytek je neznámý, ne bez podpory. Starší zařízení (Wi-Fi 4 a 5) se od agenta 0.1.7 počítají jako známá bez podpory.'
+        'Ne každé zařízení Wi-Fi 6 seznam posílá. U kolika klientů je podpora známá, ukazuje graf se známou podporou pásem. Zbytek je neznámý, ne bez podpory. Starší zařízení (Wi-Fi 4 a 5) se od agenta 0.1.7 počítají jako známá bez podpory.'
       ),
     },
     wifi_6e_known_24g: {
       what: t('help.wifi_6e_known_what', 'U kolika klientů v tomto pásmu je podpora pásem známá.'),
       how: t(
         'help.wifi_6e_known_how',
-        'Klienti, u kterých router ví, zda 6 GHz umí: zařízení Wi-Fi 6 a 7, která při připojení poslala seznam provozních tříd, a na síti Wi-Fi 6 také starší zařízení (Wi-Fi 4 a 5), která 6 GHz umět nemohou. Takto se počítá od agenta 0.1.7; starší agent počítal jen zařízení, která seznam poslala, takže řada může při aktualizaci agenta skokově vzrůst. Úplný údaj potřebuje balíček hostapd-utils.'
+        'Klienti, u kterých router ví, zda 6 GHz umí: zařízení Wi-Fi 6 a 7, která při připojení poslala seznam provozních tříd, a na síti Wi-Fi 6 také starší zařízení (Wi-Fi 4 a 5), která 6 GHz umět nemohou. Takto se počítá od agenta 0.1.7. Starší agent počítal jen zařízení, která seznam poslala, takže řada může při aktualizaci agenta skokově vzrůst. Úplný údaj potřebuje balíček hostapd-utils.'
       ),
       source: agent,
     },
@@ -401,7 +401,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.wifi_6e_known_what', 'U kolika klientů v tomto pásmu je podpora pásem známá.'),
       how: t(
         'help.wifi_6e_known_how',
-        'Klienti, u kterých router ví, zda 6 GHz umí: zařízení Wi-Fi 6 a 7, která při připojení poslala seznam provozních tříd, a na síti Wi-Fi 6 také starší zařízení (Wi-Fi 4 a 5), která 6 GHz umět nemohou. Takto se počítá od agenta 0.1.7; starší agent počítal jen zařízení, která seznam poslala, takže řada může při aktualizaci agenta skokově vzrůst. Úplný údaj potřebuje balíček hostapd-utils.'
+        'Klienti, u kterých router ví, zda 6 GHz umí: zařízení Wi-Fi 6 a 7, která při připojení poslala seznam provozních tříd, a na síti Wi-Fi 6 také starší zařízení (Wi-Fi 4 a 5), která 6 GHz umět nemohou. Takto se počítá od agenta 0.1.7. Starší agent počítal jen zařízení, která seznam poslala, takže řada může při aktualizaci agenta skokově vzrůst. Úplný údaj potřebuje balíček hostapd-utils.'
       ),
       source: agent,
     },
@@ -411,7 +411,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       source: agent,
       caveat: t(
         'help.conntrack_count_caveat',
-        'Absolutní číslo; jak blízko je stropu, říká metrika Conntrack tabulka.'
+        'Absolutní číslo. Jak blízko je stropu, říká metrika Conntrack tabulka.'
       ),
     },
     dhcp_leases_count: {
@@ -475,7 +475,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.wifi_wpa2_clients_what', 'Kolik klientů se přihlásilo přes WPA2 (PSK).'),
       how: t(
         'help.wifi_wpa2_clients_how',
-        'hostapd_cli all_sta: klienti, jejichž AKMSuiteSelector je WPA2 (PSK). Potřebuje balíček hostapd-utils; bez něj zůstane prázdné.'
+        'hostapd_cli all_sta: klienti, jejichž AKMSuiteSelector je WPA2 (PSK). Potřebuje balíček hostapd-utils, bez něj zůstane prázdné.'
       ),
       source: agent,
     },
@@ -493,10 +493,10 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       source: agent,
     },
     wifi_5g_capable_24g: {
-      what: t('help.wifi_5g_capable_what', 'Kolik klientů na 2.4 GHz uvádí podporu 5 GHz.'),
+      what: t('help.wifi_5g_capable_what', 'Kolik klientů na 2,4 GHz uvádí podporu 5 GHz.'),
       how: t(
         'help.wifi_5g_capable_how',
-        'hostapd_cli all_sta: klienti na 2.4 GHz, kteří v seznamu provozních tříd (supp_op_classes) uvádějí třídu pásma 5 GHz (115–130). Potřebuje balíček hostapd-utils.'
+        'hostapd_cli all_sta: klienti na 2,4 GHz, kteří v seznamu provozních tříd (supp_op_classes) uvádějí třídu pásma 5 GHz (115–130). Potřebuje balíček hostapd-utils.'
       ),
       source: agent,
     },
@@ -506,7 +506,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.cpu_core_max_what', 'Vytížení nejvytíženějšího jádra procesoru za poslední minutu.'),
       how: t(
         'help.cpu_core_max_how',
-        'Z /proc/stat, řádky cpu0, cpu1, …: rozdíl čítačů mezi dvěma hlášeními pro každé jádro zvlášť; ukazuje se to nejvytíženější.'
+        'Z /proc/stat, řádky cpu0, cpu1, …: rozdíl čítačů mezi dvěma hlášeními pro každé jádro zvlášť, ukazuje se to nejvytíženější.'
       ),
       source: agent,
       caveat: t(
@@ -545,12 +545,12 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.wan_errors_what', 'Nové chyby příjmu a odesílání na fyzickém portu WAN od předchozího hlášení.'),
       how: t(
         'help.wan_errors_how',
-        'Počítadla rx_errors a tx_errors portu WAN v /sys/class/net; server ukládá přírůstek mezi dvěma hlášeními.'
+        'Počítadla rx_errors a tx_errors portu WAN v /sys/class/net, server ukládá přírůstek mezi dvěma hlášeními.'
       ),
       source: agent,
       // mvneta counts overruns, resource errors and failed buffer refills in
       // rx_errors too, so "not congestion" was wrong on the Turris Omnia.
-      caveat: `${t('help.wan_errors_caveat', 'Na některých ovladačích (mvneta na Turris Omnii) se sem počítají i rámce, které router nestihl převzít, nejen poškozené rámce z linky. Většinu příčin rozliší řady chyb CRC, přetečení přijímací fronty FIFO, nedoplněných bufferů a příliš dlouhých rámců; některé příčiny vlastní počítadlo nemají.')} ${stepCaveat}`,
+      caveat: `${t('help.wan_errors_caveat', 'Na některých ovladačích (mvneta na Turris Omnii) se sem počítají i rámce, které router nestihl převzít, nejen poškozené rámce z linky. Většinu příčin rozliší řady chyb CRC, přetečení přijímací fronty FIFO, nedoplněných bufferů a příliš dlouhých rámců. Některé příčiny vlastní počítadlo nemají.')} ${stepCaveat}`,
     },
     // rx_dropped also counts frames nobody handles (LLDP, foreign VLAN tags),
     // so the explainer must not let it read as "the router is overloaded".
@@ -561,7 +561,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       ),
       how: t(
         'help.wan_drops_how',
-        'Počítadla rx_dropped a tx_dropped portu WAN v /sys/class/net; server ukládá přírůstek mezi dvěma hlášeními.'
+        'Počítadla rx_dropped a tx_dropped portu WAN v /sys/class/net, server ukládá přírůstek mezi dvěma hlášeními.'
       ),
       source: agent,
       caveat: `${t('help.wan_drops_caveat', 'Většinou jde o neškodné rámce, které router nezpracovává (LLDP, cizí VLAN, PPPoE discovery), ne o přetížení. Se zapnutým packet steeringem se sem počítá i přeplněná fronta procesoru. Žádné doporučení z této hodnoty nevychází.')} ${stepCaveat}`,
@@ -575,7 +575,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       ),
       how: t(
         'help.wan_ring_drops_how',
-        'ethtool -S <port WAN>, čte se jednou za hodinu; server ukládá přírůstek mezi dvěma čteními. Potřebuje balíček ethtool; bez něj zůstane prázdné.'
+        'ethtool -S <port WAN>, čte se jednou za hodinu. Server ukládá přírůstek mezi dvěma čteními. Potřebuje balíček ethtool, bez něj zůstane prázdné.'
       ),
       source: agent,
       caveat: stepCaveat,
@@ -586,7 +586,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.conntrack_drops_what', 'Pakety nově zahozené sledováním spojení od předchozího hlášení.'),
       how: t(
         'help.conntrack_drops_how',
-        'Sloupec drop v /proc/net/stat/nf_conntrack, součet přes jádra; server ukládá přírůstek mezi dvěma hlášeními.'
+        'Sloupec drop v /proc/net/stat/nf_conntrack, součet přes jádra. Server ukládá přírůstek mezi dvěma hlášeními.'
       ),
       source: agent,
       caveat: `${t('help.conntrack_drops_caveat', 'O odmítnutá spojení jde jen tehdy, když je zároveň plná tabulka spojení (Conntrack tabulka na 90 % a výš).')} ${stepCaveat}`,
@@ -595,7 +595,7 @@ export function metricHelp(key: string, t: TranslateFn): MetricHelp | null {
       what: t('help.wan_link_flaps_what', 'Kolikrát od předchozího hlášení spadla linka na fyzickém portu WAN.'),
       how: t(
         'help.wan_link_flaps_how',
-        'Počítadlo carrier_down_count portu WAN v /sys/class/net; server ukládá přírůstek mezi dvěma hlášeními.'
+        'Počítadlo carrier_down_count portu WAN v /sys/class/net, server ukládá přírůstek mezi dvěma hlášeními.'
       ),
       source: agent,
       caveat: stepCaveat,

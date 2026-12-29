@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import * as lucide from 'lucide-react';
 import { describe, expect, it } from 'vitest';
 import { monitorStatusKey, statusFilterParam, statusKeyOf, statusLabel, statusMeta, type StatusKey } from './status';
 
@@ -121,10 +122,10 @@ describe('stavový slovník: PHP bk_status_label() = lib/status.ts (C-11)', () =
         en: row.en,
       });
       expect({ key, tone: meta.tone }).toEqual({ key, tone: row.tone });
-      expect({ key, icon: (meta.icon as { displayName?: string }).displayName }).toEqual({
-        key,
-        icon: pascal(row.icon),
-      });
+      // The icon itself. Its displayName changes when lucide renames it, and
+      // the name PHP sends stays valid beside the new one.
+      const named = (lucide as unknown as Record<string, unknown>)[pascal(row.icon)];
+      expect({ key, icon: row.icon, same: named === meta.icon }).toEqual({ key, icon: row.icon, same: true });
     }
   });
 });

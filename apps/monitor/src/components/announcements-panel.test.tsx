@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { appApi } from '@/api/app-api';
+import { ShellProvider, useShellUnsaved } from '@/components/layout/shell-context';
 import { LanguageProvider } from '@/context/language-context';
 import type { Announcement } from '@/lib/announcements';
 import { setAsker, type Question } from '@/lib/ask';
@@ -67,6 +68,25 @@ describe('Formulář oznámení', () => {
       kind: 'warning',
       endsAt: local('2026-12-27T00:00'),
     });
+  });
+
+  it('co je v něm změněné, o tom ví celá aplikace', () => {
+    const Unsaved = () => <output>{useShellUnsaved() ? 'rozepsané' : 'nic'}</output>;
+    render(
+      <ShellProvider>
+        <AnnouncementForm editing={RUNNING} onSaved={() => {}} onCancel={() => {}} />
+        <Unsaved />
+      </ShellProvider>,
+      { wrapper: LanguageProvider }
+    );
+    const unsaved = () => screen.getByRole('status').textContent;
+    expect(unsaved()).toBe('nic');
+    press('1 hodina');
+    expect(unsaved()).toBe('rozepsané');
+    fireEvent.change(field('Kdy samo skončí'), { target: { value: '2026-12-28T12:00' } });
+    expect(unsaved()).toBe('nic');
+    fireEvent.change(field('Text oznámení'), { target: { value: 'V sobotu stěhujeme server.' } });
+    expect(unsaved()).toBe('rozepsané');
   });
 
   it('konec v minulosti nepustí dál a řekne proč', () => {

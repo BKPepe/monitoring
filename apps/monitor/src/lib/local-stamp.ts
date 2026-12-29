@@ -10,3 +10,6 @@ export function localStamp(v: string): string {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())} ${p(at.getHours())}:${p(at.getMinutes())}`;
 }
+
+/** A moment as the value of a datetime-local field, in the zone of whoever types it. */
+export const fieldStamp = (at: Date): string => localStamp(at.toISOString()).replace(' ', 'T');

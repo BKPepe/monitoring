@@ -25,18 +25,24 @@ import { Input } from '@/components/ui/input';
 import { AgentInstallSteps } from '@/components/agent-install-steps';
 import { HostingLinkSection } from '@/components/infrastructure/hosting-link-section';
 import { ServiceRestartSection } from '@/components/infrastructure/service-restart-section';
-import { apiBody, appApi, type ApiMonitor } from '@/api/app-api';
+import { apiAnswer, apiBody, appApi, type ApiMonitor } from '@/api/app-api';
 import { useLanguage } from '@/context/language-context';
 import {
   canRunOnServer,
+  categoryOf,
+  DEFAULT_CATEGORIES,
   emptyMonitorForm,
   formFromMonitor,
   formToPayload,
+  pageTextsClash,
   targetOptional,
+  usesPort,
   withMonitorType,
+  withoutEndedWindow,
+  withRemoteActions,
   type MonitorForm,
 } from '@/lib/monitor-form';
-import { isPublicByDefault, monitorTypeProfile } from '@/lib/monitor-type';
+import { isPublicByDefault, monitorTypeLabel, monitorTypeProfile, ownCategory } from '@/lib/monitor-type';
 import { ask, confirmed, tell } from '@/lib/ask';
 import { cn, formatRelative } from '@/lib/utils';
 
@@ -52,15 +58,109 @@ export interface MonitorPreset {
 /** What runs on a server somebody may rent. A router, a guild or a job has no hosting's panel. */
 const HOSTED_TYPES = ['vps', 'teamspeak', 'minecraft', 'port'];
 
+/** What the address of each type looks like. */
+const TARGET_EXAMPLES: Record<string, string> = {
+  web: 'https://example.com',
+  port: 'server.example.com',
+  minecraft: 'mc.example.com',
+  teamspeak: 'ts.example.com',
+  openwrt: '192.168.1.1',
+  vps: 'server.example.com',
+  discord: '123456789012345678',
+  agent_service: 'sshd',
+};
+
+/** The port the check goes to when the field is empty. */
+const DEFAULT_PORTS: Record<string, string> = { port: '80', minecraft: '25565', teamspeak: '10011' };
+
 /** The list with the key added, or without it when it was there. */
 const toggled = (list: string[], key: string) => (list.includes(key) ? list.filter((k) => k !== key) : [...list, key]);
+
+function PortField({
+  id,
+  label,
+  value,
+  onChange,
+  placeholder,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (port: string) => void;
+  placeholder?: string;
+}) {
+  return (
+    <div>
+      <label htmlFor={id} className="block text-xs font-medium text-muted-foreground mb-1">
+        {label}
+      </label>
+      <Input
+        id={id}
+        type="number"
+        min="1"
+        max="65535"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+      />
+    </div>
+  );
+}
+
+/**
+ * A password the server keeps. It never travels back, so an empty field says
+ * that one is stored and leaves it there. Taking it away has its own button.
+ */
+function PasswordField({
+  id,
+  label,
+  value,
+  onChange,
+  stored,
+  removed,
+  onRemove,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (password: string) => void;
+  stored: boolean;
+  removed: boolean;
+  onRemove: (removed: boolean) => void;
+}) {
+  const { t } = useLanguage();
+  const kept = t('infra.password_saved_placeholder', '•••••••• (uloženo, necháte-li prázdné, zůstane beze změny)');
+  return (
+    <div>
+      <label htmlFor={id} className="block text-xs font-medium text-muted-foreground mb-1">
+        {label}
+      </label>
+      <Input
+        id={id}
+        type="password"
+        autoComplete="new-password"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={!stored ? '••••••••' : removed ? t('infra.password_goes', 'Odebere se uložením.') : kept}
+      />
+      {stored && value === '' && (
+        <Button variant="link" size="sm" type="button" onClick={() => onRemove(!removed)} className="h-auto px-0 pt-1">
+          {removed
+            ? t('infra.password_keep', 'Ponechat uložené heslo')
+            : t('infra.password_remove', 'Odebrat uložené heslo')}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 interface MonitorEditDialogProps {
   /** The monitor to edit; null opens the empty form for a new one. */
   monitor: ApiMonitor | null;
   /** The live list: the edited monitor's agent and device, and the categories in use. */
   monitors: ApiMonitor[];
-  presets: MonitorPreset[];
+  /** Null while nobody knows them. */
+  presets: MonitorPreset[] | null;
   isAdmin: boolean;
   /** The open tab. The page holds it, so ?tab=advanced can open the agent tab. */
   tab: MonitorEditTab;
@@ -99,9 +199,21 @@ export function MonitorEditDialog({
   // and the dialog stays open on it (see handleSaveMonitor).
   const [editingId, setEditingId] = React.useState<number | null>(monitor?.id ?? null);
   const [form, setForm] = React.useState<MonitorForm>(() => (monitor ? formFromMonitor(monitor) : emptyMonitorForm()));
+  const [openedType] = React.useState(form.type);
   const setField = <K extends keyof MonitorForm>(key: K, value: MonitorForm[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
   const [addedSuccess, setAddedSuccess] = React.useState(false);
+  // The note stays for a second, then the dialog closes. Closed by hand before
+  // that, it is over: another one may be open by then.
+  const closeRef = React.useRef(onClose);
+  React.useEffect(() => {
+    closeRef.current = onClose;
+  });
+  React.useEffect(() => {
+    if (!addedSuccess) return;
+    const timer = setTimeout(() => closeRef.current(), 1000);
+    return () => clearTimeout(timer);
+  }, [addedSuccess]);
   // One press is one request: while a slow server thought about the first one,
   // a second press made a second monitor. The ref stops two presses in one
   // frame, before the button is drawn as disabled.
@@ -113,17 +225,64 @@ export function MonitorEditDialog({
   const assetId = edited?.assetId ?? null;
   const currentServer = edited?.server ? String(assetId) : '';
   const servers = monitors.filter((m) => m.isServer).sort((a, b) => a.name.localeCompare(b.name));
-  // What a password field shows when the server says one is stored.
-  const savedPasswordHint = t(
-    'infra.password_saved_placeholder',
-    '•••••••• (uloženo, necháte-li prázdné, zůstane beze změny)'
-  );
-
-  const existingCategories = React.useMemo(() => {
-    const defaultCats = ['Webové Portály & API', 'Komunikační & Herní Servery', 'Síťová Infrastruktura & Routery'];
-    const loadedCats = monitors.map((m) => m.category).filter(Boolean) as string[];
-    return Array.from(new Set([...defaultCats, ...loadedCats]));
-  }, [monitors]);
+  // Writing the name of a new category, which may be the start of one in use.
+  const [newCategory, setNewCategory] = React.useState(false);
+  const category = categoryOf(form);
+  const categories = new Set([
+    ...DEFAULT_CATEGORIES,
+    ...monitors.map((m) => ownCategory(m.category)),
+    ...(newCategory ? [] : [category]),
+  ]);
+  categories.delete('');
+  const typeOptions = [
+    {
+      id: 'web',
+      label: `🌐 ${t('infra.type_web', 'Web (HTTP/S)')}`,
+      desc: t('infra.type_web_desc', 'Portál, TLS, cPanel stats'),
+    },
+    {
+      id: 'port',
+      label: `🔌 ${t('infra.type_port', 'TCP port')}`,
+      desc: t('infra.type_port_desc', 'Spojení na libovolný port'),
+    },
+    {
+      id: 'minecraft',
+      label: `🎮 ${t('infra.type_minecraft', 'Minecraft Server')}`,
+      desc: t('infra.type_minecraft_desc', 'Java 25565 / RCON TPS'),
+    },
+    {
+      id: 'teamspeak',
+      label: `🎙️ ${t('infra.type_teamspeak', 'TeamSpeak 3')}`,
+      desc: t('infra.type_teamspeak_desc', 'Hlasový server se ServerQuery'),
+    },
+    {
+      id: 'openwrt',
+      label: `📶 ${t('infra.type_openwrt', 'OpenWrt Router')}`,
+      desc: t('infra.type_openwrt_desc', 'ubus agent a vzdálené akce'),
+    },
+    {
+      id: 'vps',
+      label: `🖥️ ${t('infra.type_vps', 'VPS Agent')}`,
+      desc: t('infra.type_vps_desc', 'Agent zátěže a procesů'),
+    },
+    {
+      id: 'discord',
+      label: `💬 ${t('infra.type_discord', 'Discord Bot')}`,
+      desc: t('infra.type_discord_desc', 'Bot WebSocket / Guild API'),
+    },
+    {
+      id: 'heartbeat',
+      label: `💓 ${t('infra.type_heartbeat', 'Heartbeat (úloha se hlásí)')}`,
+      desc: t('infra.type_heartbeat_desc', 'Zálohy, cronjoby, dávky'),
+    },
+  ];
+  // A type nobody adds here, a service under an agent for one, has its button
+  // on the monitor that is one: without it a click on another was for good.
+  // It stands first, under the other eight a phone did not show it.
+  if (!typeOptions.some((o) => o.id === openedType)) {
+    typeOptions.unshift({ id: openedType, label: monitorTypeLabel(openedType, t), desc: '' });
+  }
+  const preset = presets?.find((p) => String(p.id) === form.presetId);
 
   const toggleMetric = (key: string) => {
     setForm((prev) => ({ ...prev, enabledMetrics: toggled(prev.enabledMetrics, key) }));
@@ -163,15 +322,25 @@ export function MonitorEditDialog({
       await tell(t('infra.heartbeat_interval_required', 'Zadejte, jak často se má úloha ozvat.'));
       return;
     }
+    const saved = withoutEndedWindow(form, monitor, Date.now());
     // The form said so under the fields and saved the window anyway; a
     // window that ends before it starts never applies.
     if (
-      form.maintenance &&
-      form.maintenanceStart &&
-      form.maintenanceEnd &&
-      form.maintenanceEnd <= form.maintenanceStart
+      saved.maintenance &&
+      saved.maintenanceStart &&
+      saved.maintenanceEnd &&
+      saved.maintenanceEnd <= saved.maintenanceStart
     ) {
       await tell(t('infra.maintenance_window_invalid', 'Konec údržby musí být později než začátek.'));
+      return;
+    }
+    if (pageTextsClash(form)) {
+      await tell(
+        t(
+          'infra.body_texts_clash',
+          'Text, který na stránce být nesmí, je částí toho, který na ní být musí. Stránka by byla pořád ve výpadku.'
+        )
+      );
       return;
     }
 
@@ -180,12 +349,14 @@ export function MonitorEditDialog({
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formToPayload(form, editingId, assetId)),
+        body: JSON.stringify(formToPayload(saved, editingId, assetId)),
       });
       const data = await apiBody(res);
       if (!res.ok || data.error) {
         await tell(
-          data.error || t('infra.save_failed_http', { status: res.status }, `Uložení selhalo (HTTP ${res.status}).`)
+          data.message ||
+            data.error ||
+            t('infra.save_failed_http', { status: res.status }, `Uložení selhalo (HTTP ${res.status}).`)
         );
         return;
       }
@@ -205,21 +376,12 @@ export function MonitorEditDialog({
     // No local fabrication of a new row - the page's list is derived from the
     // monitors, so it just reloads them from the server after a successful save.
     onChanged();
-
-    // The note stays for a second, then the dialog closes.
     setAddedSuccess(true);
-    setTimeout(onClose, 1000);
   };
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent
-        className="flex max-h-[92dvh] max-w-3xl flex-col"
-        // The form holds unsaved input - a stray click outside must not
-        // throw it away. Escape and the close button are deliberate acts.
-        onPointerDownOutside={(e) => e.preventDefault()}
-        onInteractOutside={(e) => e.preventDefault()}
-      >
+      <DialogContent holdsInput className="flex max-h-[92dvh] max-w-3xl flex-col">
         <DialogHeader className="shrink-0 border-b border-border">
           <DialogTitle className="text-lg font-bold">
             {editingId
@@ -275,48 +437,7 @@ export function MonitorEditDialog({
                     {t('infra.type_label', 'Typ monitoringu / služby')}
                   </p>
                   <div role="group" aria-labelledby="monitor-type" className="grid gap-2 sm:grid-cols-3">
-                    {[
-                      {
-                        id: 'web',
-                        label: `🌐 ${t('infra.type_web', 'Web (HTTP/S)')}`,
-                        desc: t('infra.type_web_desc', 'Portál, TLS, cPanel stats'),
-                      },
-                      {
-                        id: 'port',
-                        label: `🔌 ${t('infra.type_port', 'TCP port')}`,
-                        desc: t('infra.type_port_desc', 'Spojení na libovolný port'),
-                      },
-                      {
-                        id: 'minecraft',
-                        label: `🎮 ${t('infra.type_minecraft', 'Minecraft Server')}`,
-                        desc: t('infra.type_minecraft_desc', 'Java 25565 / RCON TPS'),
-                      },
-                      {
-                        id: 'teamspeak',
-                        label: `🎙️ ${t('infra.type_teamspeak', 'TeamSpeak 3')}`,
-                        desc: t('infra.type_teamspeak_desc', 'Hlasový server se ServerQuery'),
-                      },
-                      {
-                        id: 'openwrt',
-                        label: `📶 ${t('infra.type_openwrt', 'OpenWrt Router')}`,
-                        desc: t('infra.type_openwrt_desc', 'ubus agent a vzdálené akce'),
-                      },
-                      {
-                        id: 'vps',
-                        label: `🖥️ ${t('infra.type_vps', 'VPS Agent')}`,
-                        desc: t('infra.type_vps_desc', 'Agent zátěže a procesů'),
-                      },
-                      {
-                        id: 'discord',
-                        label: `💬 ${t('infra.type_discord', 'Discord Bot')}`,
-                        desc: t('infra.type_discord_desc', 'Bot WebSocket / Guild API'),
-                      },
-                      {
-                        id: 'heartbeat',
-                        label: `💓 ${t('infra.type_heartbeat', 'Heartbeat (úloha se hlásí)')}`,
-                        desc: t('infra.type_heartbeat_desc', 'Zálohy, cronjoby, dávky'),
-                      },
-                    ].map((opt) => (
+                    {typeOptions.map((opt) => (
                       <button
                         key={opt.id}
                         type="button"
@@ -331,7 +452,7 @@ export function MonitorEditDialog({
                         )}
                       >
                         <p className="font-bold text-xs">{opt.label}</p>
-                        <p className="text-3xs text-muted-foreground">{opt.desc}</p>
+                        {opt.desc && <p className="text-3xs text-muted-foreground">{opt.desc}</p>}
                       </button>
                     ))}
                   </div>
@@ -347,7 +468,7 @@ export function MonitorEditDialog({
                       required
                       value={form.name}
                       onChange={(e) => setField('name', e.target.value)}
-                      placeholder={t('infra.display_name_placeholder', 'Např. Blood Kings Wowko nebo Schlehofer.eu')}
+                      placeholder={t('infra.display_name_placeholder', 'Např. Domácí router nebo Firemní web')}
                     />
                   </div>
                   <div>
@@ -356,23 +477,26 @@ export function MonitorEditDialog({
                     </label>
                     <select
                       id="monitor-category"
-                      value={existingCategories.includes(form.category) ? form.category : '__custom__'}
+                      value={newCategory ? '__custom__' : category}
                       onChange={(e) => {
-                        if (e.target.value !== '__custom__') setField('category', e.target.value);
-                        else setField('category', '');
+                        const custom = e.target.value === '__custom__';
+                        setNewCategory(custom);
+                        setField('category', custom ? '' : e.target.value);
                       }}
                       className="w-full rounded-md bg-background border border-border px-3 py-2 text-xs mb-1.5 cursor-pointer max-sm:min-h-11 max-sm:text-base"
                     >
-                      {existingCategories.map((cat) => (
+                      <option value="">{t('common.other', 'Ostatní')}</option>
+                      {[...categories].map((cat) => (
                         <option key={cat} value={cat}>
                           {cat}
                         </option>
                       ))}
                       <option value="__custom__">+ {t('infra.new_category', 'Vytvořit novou kategorii...')}</option>
                     </select>
-                    {(!existingCategories.includes(form.category) || form.category === '') && (
+                    {newCategory && (
                       <Input
-                        value={form.category}
+                        required
+                        value={category}
                         onChange={(e) => setField('category', e.target.value)}
                         placeholder={t('infra.new_category_placeholder', 'Zadejte název nové kategorie...')}
                         aria-label={t('infra.new_category_placeholder', 'Zadejte název nové kategorie...')}
@@ -462,7 +586,7 @@ export function MonitorEditDialog({
                   </div>
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-3">
-                    <div className="col-span-2">
+                    <div className={usesPort(form.type) ? 'sm:col-span-2' : 'sm:col-span-3'}>
                       <label htmlFor="monitor-target" className="block text-xs font-medium text-muted-foreground mb-1">
                         {form.type === 'agent_service'
                           ? t('infra.process_label', 'Název procesu')
@@ -474,19 +598,7 @@ export function MonitorEditDialog({
                         required={!targetOptional(form)}
                         value={form.target}
                         onChange={(e) => setField('target', e.target.value)}
-                        placeholder={
-                          form.type === 'minecraft'
-                            ? 'mc.domain.cz'
-                            : form.type === 'teamspeak'
-                              ? 'ts.domain.cz'
-                              : form.type === 'port'
-                                ? 'server.domain.cz'
-                                : form.type === 'openwrt'
-                                  ? '192.168.1.1'
-                                  : form.type === 'agent_service'
-                                    ? 'sshd'
-                                    : 'https://bloodkings.eu'
-                        }
+                        placeholder={TARGET_EXAMPLES[form.type]}
                       />
                       {form.type === 'agent_service' && (
                         <p className="mt-1 text-3xs text-muted-foreground">
@@ -497,31 +609,19 @@ export function MonitorEditDialog({
                         </p>
                       )}
                     </div>
-                    <div>
-                      <label htmlFor="monitor-port" className="block text-xs font-medium text-muted-foreground mb-1">
-                        {form.type === 'teamspeak'
-                          ? t('infra.ts3_query_port', 'ServerQuery port')
-                          : t('infra.port_label', 'Port')}
-                      </label>
-                      <Input
+                    {usesPort(form.type) && (
+                      <PortField
                         id="monitor-port"
-                        value={form.port}
-                        onChange={(e) => setField('port', e.target.value)}
-                        // What cron.php checks when the field is empty: a TCP port
-                        // check connects to 80, TeamSpeak asks ServerQuery on 10011.
-                        placeholder={
-                          form.type === 'minecraft'
-                            ? '25565'
-                            : form.type === 'teamspeak'
-                              ? '10011'
-                              : form.type === 'port'
-                                ? '80'
-                                : form.type === 'agent_service'
-                                  ? ''
-                                  : '80 / 443'
+                        label={
+                          form.type === 'teamspeak'
+                            ? t('infra.ts3_query_port', 'ServerQuery port')
+                            : t('infra.port_label', 'Port')
                         }
+                        value={form.port}
+                        onChange={(port) => setField('port', port)}
+                        placeholder={DEFAULT_PORTS[form.type]}
                       />
-                    </div>
+                    )}
                   </div>
                 )}
 
@@ -529,20 +629,13 @@ export function MonitorEditDialog({
                     admin.php; the field above is the ServerQuery port (R344). */}
                 {form.type === 'teamspeak' && (
                   <div className="grid gap-3 sm:grid-cols-3">
-                    <div>
-                      <label htmlFor="ts3-voice-port" className="block text-xs font-medium text-muted-foreground mb-1">
-                        {t('infra.ts3_voice_port', 'Hlasový port')}
-                      </label>
-                      <Input
-                        id="ts3-voice-port"
-                        type="number"
-                        min="1"
-                        max="65535"
-                        value={form.ts3VoicePort}
-                        onChange={(e) => setField('ts3VoicePort', e.target.value)}
-                        placeholder="9987"
-                      />
-                    </div>
+                    <PortField
+                      id="ts3-voice-port"
+                      label={t('infra.ts3_voice_port', 'Hlasový port')}
+                      value={form.ts3VoicePort}
+                      onChange={(port) => setField('ts3VoicePort', port)}
+                      placeholder="9987"
+                    />
                     <p className="text-2xs text-muted-foreground self-end sm:col-span-2">
                       {t(
                         'infra.ts3_voice_port_hint',
@@ -584,7 +677,7 @@ export function MonitorEditDialog({
                   <p className="text-2xs mt-0.5">
                     {t(
                       'infra.service_profiles_desc',
-                      'Řídí, pro které oblasti se počítají tipy a zjištění. Rozložení stránek v /app nemění. Doporučené položky jsou zapnuty.'
+                      'Řídí, pro které oblasti se počítají tipy a zjištění. Rozložení stránek v /app nemění. Když nezaškrtnete nic, platí doporučené položky.'
                     )}
                   </p>
                 </div>
@@ -729,7 +822,7 @@ export function MonitorEditDialog({
                         id="monitor-cpanel-stats-url"
                         value={form.cpanelStatsUrl}
                         onChange={(e) => setField('cpanelStatsUrl', e.target.value)}
-                        placeholder="https://bloodkings.eu/cpanel_stats.php?key=Klic123"
+                        placeholder="https://example.com/cpanel_stats.php?key=…"
                         className="font-mono text-xs"
                       />
                       <p className="text-2xs text-muted-foreground mt-1">
@@ -744,19 +837,40 @@ export function MonitorEditDialog({
                         htmlFor="monitor-body-keyword"
                         className="block text-xs font-medium text-muted-foreground mb-1"
                       >
-                        {t('infra.body_keyword', 'Ověření obsahu odpovědi (klíčové slovo, volitelné)')}
+                        {t('infra.body_keyword', 'Text, který na stránce musí být (nepovinné)')}
                       </label>
                       <Input
                         id="monitor-body-keyword"
                         value={form.bodyKeyword}
                         onChange={(e) => setField('bodyKeyword', e.target.value)}
-                        placeholder={t('infra.body_keyword_placeholder', 'Např. Blood Kings')}
+                        placeholder={t('infra.body_keyword_placeholder', 'Např. Kontakt')}
                         className="text-xs"
                       />
                       <p className="text-2xs text-muted-foreground mt-1">
                         {t(
                           'infra.body_keyword_hint',
-                          'Kontrola ověří, že tělo HTTP odpovědi obsahuje tento řetězec. Pokud chybí, vyhodnotí výpadek.'
+                          'Když tam chybí, je to výpadek, i když stránka odpoví v pořádku. Záleží na velikosti písmen.'
+                        )}
+                      </p>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="monitor-body-forbidden"
+                        className="block text-xs font-medium text-muted-foreground mb-1"
+                      >
+                        {t('infra.body_forbidden', 'Text, který na stránce být nesmí (nepovinné)')}
+                      </label>
+                      <Input
+                        id="monitor-body-forbidden"
+                        value={form.bodyForbidden ?? ''}
+                        onChange={(e) => setField('bodyForbidden', e.target.value)}
+                        placeholder={t('infra.body_forbidden_placeholder', 'Např. Account Suspended')}
+                        className="text-xs"
+                      />
+                      <p className="text-2xs text-muted-foreground mt-1">
+                        {t(
+                          'infra.body_forbidden_hint',
+                          'Když se tam objeví, je to výpadek, i když stránka odpoví v pořádku. Hodí se na oznámení o pozastaveném hostingu nebo na chybu databáze. Hledá se v prvních 2 MB stránky a záleží na velikosti písmen.'
                         )}
                       </p>
                     </div>
@@ -802,36 +916,23 @@ export function MonitorEditDialog({
                           placeholder="serveradmin"
                         />
                       </div>
-                      <div>
-                        <label
-                          htmlFor="monitor-sq-password"
-                          className="block text-xs font-medium text-muted-foreground mb-1"
-                        >
-                          {t('infra.sq_password', 'Heslo ServerQuery')}
-                        </label>
-                        <Input
-                          id="monitor-sq-password"
-                          type="password"
-                          value={form.sqPassword}
-                          onChange={(e) => setField('sqPassword', e.target.value)}
-                          placeholder={form.sqPasswordSet ? savedPasswordHint : '••••••••'}
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="monitor-ts3-filetransfer-port"
-                        className="block text-xs font-medium text-muted-foreground mb-1"
-                      >
-                        {t('infra.ft_port', 'FileTransfer port (výchozí 30033)')}
-                      </label>
-                      <Input
-                        id="monitor-ts3-filetransfer-port"
-                        value={form.ts3FiletransferPort}
-                        onChange={(e) => setField('ts3FiletransferPort', e.target.value)}
-                        placeholder="30033"
+                      <PasswordField
+                        id="monitor-sq-password"
+                        label={t('infra.sq_password', 'Heslo ServerQuery')}
+                        value={form.sqPassword}
+                        onChange={(password) => setField('sqPassword', password)}
+                        stored={form.sqPasswordSet}
+                        removed={form.removeSqPassword}
+                        onRemove={(removed) => setField('removeSqPassword', removed)}
                       />
                     </div>
+                    <PortField
+                      id="monitor-ts3-filetransfer-port"
+                      label={t('infra.ft_port', 'FileTransfer port (výchozí 30033)')}
+                      value={form.ts3FiletransferPort}
+                      onChange={(port) => setField('ts3FiletransferPort', port)}
+                      placeholder="30033"
+                    />
                   </div>
                 )}
                 {/* Minecraft RCON */}
@@ -842,35 +943,22 @@ export function MonitorEditDialog({
                       {t('infra.rcon_settings', 'Příkazové rozhraní Minecraft RCON')}
                     </h4>
                     <div className="grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <label
-                          htmlFor="monitor-rcon-port"
-                          className="block text-xs font-medium text-muted-foreground mb-1"
-                        >
-                          {t('infra.rcon_port', 'RCON port (výchozí 25575)')}
-                        </label>
-                        <Input
-                          id="monitor-rcon-port"
-                          value={form.rconPort}
-                          onChange={(e) => setField('rconPort', e.target.value)}
-                          placeholder="25575"
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="monitor-rcon-password"
-                          className="block text-xs font-medium text-muted-foreground mb-1"
-                        >
-                          {t('infra.rcon_password', 'Heslo RCON')}
-                        </label>
-                        <Input
-                          id="monitor-rcon-password"
-                          type="password"
-                          value={form.rconPassword}
-                          onChange={(e) => setField('rconPassword', e.target.value)}
-                          placeholder={form.rconPasswordSet ? savedPasswordHint : '••••••••'}
-                        />
-                      </div>
+                      <PortField
+                        id="monitor-rcon-port"
+                        label={t('infra.rcon_port', 'RCON port (výchozí 25575)')}
+                        value={form.rconPort}
+                        onChange={(port) => setField('rconPort', port)}
+                        placeholder="25575"
+                      />
+                      <PasswordField
+                        id="monitor-rcon-password"
+                        label={t('infra.rcon_password', 'Heslo RCON')}
+                        value={form.rconPassword}
+                        onChange={(password) => setField('rconPassword', password)}
+                        stored={form.rconPasswordSet}
+                        removed={form.removeRconPassword}
+                        onRemove={(removed) => setField('removeRconPassword', removed)}
+                      />
                     </div>
                     <p className="text-2xs text-muted-foreground">
                       {t(
@@ -1006,7 +1094,10 @@ export function MonitorEditDialog({
                             <input
                               type="checkbox"
                               checked={form.remoteActionsEnabled}
-                              onChange={(e) => setField('remoteActionsEnabled', e.target.checked)}
+                              onChange={(e) => {
+                                const on = e.target.checked;
+                                setForm((prev) => withRemoteActions(prev, on));
+                              }}
                               className="rounded border-warning text-warning"
                             />
                             {t('infra.enable_remote_actions', 'Povolit vzdálené akce pro tento router')}
@@ -1024,6 +1115,12 @@ export function MonitorEditDialog({
                           <div className="space-y-2 pt-2 border-t border-border">
                             <p className="font-semibold text-foreground">
                               {t('infra.allowed_actions_title', 'Povolené vzdálené akce (OBĚ strany musí souhlasit):')}
+                            </p>
+                            <p className="text-2xs text-muted-foreground leading-relaxed">
+                              {t(
+                                'infra.allowed_actions_router',
+                                'Router je přijme, až bude mít v souboru agent_openwrt.cfg řádek REMOTE_ACTIONS_ENABLED="1". Bez něj pokyn zahodí a neodpoví.'
+                              )}
                             </p>
                             <div className="grid gap-2 sm:grid-cols-2">
                               {[
@@ -1265,7 +1362,7 @@ export function MonitorEditDialog({
                           min={1}
                           value={form.latencyThresholdMs}
                           onChange={(e) => setField('latencyThresholdMs', e.target.value)}
-                          placeholder={t('infra.latency_off', 'vypnuto')}
+                          placeholder={t('wan.off', 'vypnuto')}
                           aria-label={`${t('common.response', 'Odezva')} (ms)`}
                         />
                         <Input
@@ -1304,17 +1401,24 @@ export function MonitorEditDialog({
                       className="w-full rounded-md bg-background border border-border px-3 py-2 text-sm max-sm:min-h-11 max-sm:text-base"
                     >
                       <option value="">{t('infra.preset_none', 'Bez presetu (vlastní nastavení)')}</option>
-                      {presets.map((p) => (
+                      {form.presetId !== '' && !preset && (
+                        <option value={form.presetId}>
+                          {t('infra.preset_num', { id: form.presetId }, `Preset č. ${form.presetId}`)}
+                        </option>
+                      )}
+                      {presets?.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
                         </option>
                       ))}
                     </select>
                     <p className="text-2xs text-muted-foreground mt-1">
-                      {t(
-                        'infra.preset_hint',
-                        'Preset přebíjí sadu metrik a vyplněné prahy níže. Spravuje se v Nastavení → Presety.'
-                      )}
+                      {presets === null
+                        ? t('infra.presets_unknown', 'Seznam presetů se nenačetl. Uložená volba zůstane.')
+                        : t(
+                            'infra.preset_hint',
+                            'Preset přebíjí sadu metrik a vyplněné prahy níže. Spravuje se v Nastavení → Presety.'
+                          )}
                     </p>
                   </div>
 
@@ -1506,8 +1610,7 @@ export function MonitorEditDialog({
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ id: editingId }),
                     });
-                    const data = await apiBody(res);
-                    if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+                    await apiAnswer(res);
                     onClose();
                     onChanged();
                   } catch (err) {

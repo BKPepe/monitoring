@@ -51,6 +51,23 @@ export function outageEpisode(e: MonitorOutageFacts): string | null {
 }
 
 /**
+ * The rows of each outage together, where its newest one stands. Services that
+ * fail at the same time alternate in the log, and the first failed check of a
+ * long outage stands behind whatever failed meanwhile, so no two rows of one
+ * outage were neighbours and none of them folded.
+ */
+export function byOutage<T extends { episode?: string | null }>(events: readonly T[]): T[] {
+  const outages = new Map<string | number, T[]>();
+  events.forEach((event, i) => {
+    const key = event.episode ?? i;
+    const rows = outages.get(key);
+    if (rows) rows.push(event);
+    else outages.set(key, [event]);
+  });
+  return [...outages.values()].flat();
+}
+
+/**
  * The resolution chip of every failed check, with "Open" said once per
  * running outage: on its newest check. `events` comes newest first, as the
  * API sends it. A running outage of twenty failed checks used to print

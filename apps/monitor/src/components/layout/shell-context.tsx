@@ -24,6 +24,8 @@ export interface PageFreshness {
 
 export interface PageChrome {
   title?: string;
+  /** Where the back arrow leads when the route alone does not know, the period for example. */
+  parent?: string;
   freshness?: PageFreshness | null;
   /** Refetches the page's data; a returned promise keeps the button spinning until it settles. */
   onRefresh?: () => unknown;
@@ -32,13 +34,17 @@ export interface PageChrome {
 interface ShellState {
   chrome: PageChrome;
   setChrome: (chrome: PageChrome) => void;
+  /** How many forms on the page hold input that is not saved. */
+  unsaved: number;
+  setUnsaved: React.Dispatch<React.SetStateAction<number>>;
 }
 
 const ShellContext = React.createContext<ShellState | null>(null);
 
 export function ShellProvider({ children }: { children: React.ReactNode }) {
   const [chrome, setChrome] = React.useState<PageChrome>({});
-  const value = React.useMemo(() => ({ chrome, setChrome }), [chrome]);
+  const [unsaved, setUnsaved] = React.useState(0);
+  const value = React.useMemo(() => ({ chrome, setChrome, unsaved, setUnsaved }), [chrome, unsaved]);
   return <ShellContext.Provider value={value}>{children}</ShellContext.Provider>;
 }
 
@@ -47,13 +53,31 @@ export function useShellChrome(): PageChrome {
   return React.useContext(ShellContext)?.chrome ?? {};
 }
 
+/** The shell's side of useUnsaved(). */
+export function useShellUnsaved(): boolean {
+  return (React.useContext(ShellContext)?.unsaved ?? 0) > 0;
+}
+
+/**
+ * A form says that it holds input nobody saved, so the shell asks before the
+ * page goes. A page may have more such forms, each says it for itself.
+ */
+export function useUnsaved(unsaved: boolean) {
+  const setUnsaved = React.useContext(ShellContext)?.setUnsaved;
+  React.useEffect(() => {
+    if (!unsaved || !setUnsaved) return;
+    setUnsaved((n) => n + 1);
+    return () => setUnsaved((n) => n - 1);
+  }, [unsaved, setUnsaved]);
+}
+
 /**
  * The page's side. Call it on every render with the current values; they are
  * cleared when the page unmounts, so the next page never inherits a LIVE pill
  * or a refresh handler that is not its own. Outside the shell (tests, the
  * public page) it does nothing.
  */
-export function usePageChrome({ title, freshness, onRefresh }: PageChrome) {
+export function usePageChrome({ title, parent, freshness, onRefresh }: PageChrome) {
   const setChrome = React.useContext(ShellContext)?.setChrome;
   // The handler changes identity on every render of most pages; a ref keeps
   // the registration stable while the header still calls the newest one.
@@ -73,10 +97,11 @@ export function usePageChrome({ title, freshness, onRefresh }: PageChrome) {
     if (!setChrome) return;
     setChrome({
       title,
+      parent,
       freshness: hasFreshness ? { at, intervalSecs: intervalSecs ?? 60, failed, okAt, unverified } : null,
       onRefresh: hasRefresh ? () => refreshRef.current?.() : undefined,
     });
-  }, [setChrome, title, hasFreshness, at, intervalSecs, failed, okAt, unverified, hasRefresh]);
+  }, [setChrome, title, parent, hasFreshness, at, intervalSecs, failed, okAt, unverified, hasRefresh]);
 
   React.useEffect(() => {
     if (!setChrome) return;

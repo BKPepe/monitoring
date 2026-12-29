@@ -13,16 +13,24 @@ import type { MetricPoint } from '@/api/types';
  * works for a per-minute check and for a daily rollup alike, and a chart is
  * never torn by ordinary scheduler jitter.
  */
-export interface GapOptions {
-  /** How many median steps a hole must exceed to count as a gap. */
-  factor?: number;
-  /** No gap is ever declared below this many milliseconds. */
-  floorMs?: number;
-  /** How many steps on each side define the local cadence. */
-  localWindow?: number;
-}
+/** No gap is ever declared below this many milliseconds. */
+const FLOOR_MS = 90_000;
 
-const DEFAULTS: Required<GapOptions> = { factor: 2.5, floorMs: 90_000, localWindow: 5 };
+/** How many steps on each side define the local cadence. */
+const LOCAL_WINDOW = 5;
+
+/** A series of days. The day the clocks go forward has 23 hours. */
+export const isDaily = (step: number) => step >= 23 * 3_600_000;
+
+/**
+ * How far apart two samples have to be for a hole between them, at a given
+ * cadence. Reports are late now and then, so it takes two and a half steps.
+ * Days never are, the change of time moves one by an hour. One day without a
+ * report makes a step of two and used to pass for the ordinary cadence.
+ */
+export function holeAfter(step: number): number {
+  return isDaily(step) ? step * 1.5 : Math.max(step * 2.5, FLOOR_MS);
+}
 
 /** Median step between consecutive samples; null when there is nothing to measure. */
 export function medianStep(points: MetricPoint[]): number | null {
@@ -37,11 +45,10 @@ export function medianStep(points: MetricPoint[]): number | null {
 
 /**
  * @returns The same points with a `{ v: null }` marker inserted inside every
- *   hole longer than `factor` median steps. The original samples are never
- *   moved, dropped or altered - the only thing added says "nothing here".
+ *   hole (holeAfter). The original samples are never moved, dropped or
+ *   altered - the only thing added says "nothing here".
  */
-export function insertGaps(points: MetricPoint[], options: GapOptions = {}): MetricPoint[] {
-  const { factor, floorMs, localWindow } = { ...DEFAULTS, ...options };
+export function insertGaps(points: MetricPoint[]): MetricPoint[] {
   const steps: number[] = [];
   for (let i = 1; i < points.length; i++) {
     steps.push(points[i].t - points[i - 1].t);
@@ -55,13 +62,13 @@ export function insertGaps(points: MetricPoint[], options: GapOptions = {}): Met
     const prev = points[i - 1];
     // A step within the floor is a gap at no cadence. Nearly all of them are,
     // and looking for the cadence around each took a month of a device seconds.
-    if (prev && prev.v != null && point.v != null && point.t - prev.t > floorMs) {
+    if (prev && prev.v != null && point.v != null && point.t - prev.t > FLOOR_MS) {
       // The cadence is measured LOCALLY: when the schedule changes inside the
       // window - the cron was retimed, the agent's interval edited - a single
       // global median makes every ordinary step of the slower era look like an
       // outage and shreds the chart into hundreds of false breaks.
-      const local = medianOf(neighbourSteps(steps, i - 1, localWindow)) ?? global;
-      if (point.t - prev.t > local * factor) {
+      const local = medianOf(neighbourSteps(steps, i - 1, LOCAL_WINDOW)) ?? global;
+      if (point.t - prev.t > holeAfter(local)) {
         out.push({ t: prev.t + local, v: null });
       }
     }

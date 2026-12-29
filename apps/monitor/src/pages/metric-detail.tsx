@@ -31,11 +31,13 @@ import { metricTone } from '@/lib/metric-tone';
 import { trendDelta } from '@/lib/trend';
 import { MetricHelpIcon } from '@/components/metric-help-icon';
 import { ProcessCulprits } from '@/components/process-culprits';
+import { RegionsPanel } from '@/components/regions-panel';
 import { httpMetricsSource } from '@/api/http-source';
 import { appApi, type ChartAnnotation } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import type {
   ChartData,
+  ChartEvent,
   MetricCorrelationsResponse,
   MetricDetail,
   MetricHeatmapResponse,
@@ -43,8 +45,8 @@ import type {
   MetricSeriesResponse,
 } from '@/api/types';
 import { useLanguage } from '@/context/language-context';
-import { convertRate, formatRate, isRateMetric, suggestRateUnit, RATE_UNITS, type RateUnit } from '@/lib/rate-units';
-import { insertGaps, medianStep } from '@/lib/series-gaps';
+import { convertRate, isRateMetric, suggestRateUnit, RATE_UNITS, type RateUnit } from '@/lib/rate-units';
+import { holeAfter, insertGaps, medianStep } from '@/lib/series-gaps';
 import { chartCoverageStart, formatCoverageDay } from '@/lib/window-coverage';
 import { extentOf } from '@/lib/extent';
 import { percentile } from '@/lib/percentiles';
@@ -57,9 +59,12 @@ import { cn } from '@/lib/utils';
 import { LoadingState, ErrorState } from '@/components/ui/states';
 import { LogErrorLines } from '@/components/log-error-lines';
 import { readLogLines, type LogLinesView } from '@/lib/log-lines';
-import { formatMetricValue, formatNumber } from '@/lib/metric-format';
+import { formatMetricValue, formatNumber, formatRate } from '@/lib/metric-format';
 import { metricSubsystem } from '@/lib/metric-groups';
+import { devicePath, metricPath } from '@/lib/metric-path';
+import { monitorAddress } from '@/lib/monitor-type';
 import { pluralForm } from '@/lib/plural';
+import { timelineSeverity, timelineTitle } from '@/lib/timeline-events';
 
 /**
  * Level 3 - detail of a single metric.
@@ -105,19 +110,26 @@ export function MetricDetailPage() {
     },
     [searchParams, setSearchParams]
   );
+  // What the user did on the page is kept with the question it was done for,
+  // not as a bare value: another metric or period starts without it on its
+  // own, with no effect resetting state after a render.
+  const subject = `${monId}|${metric}`;
+  const question = `${subject}|${range}`;
   // The moment the user clicked in the chart - the answer to "what caused it".
-  const [pickedAt, setPickedAt] = React.useState<number | null>(null);
-  /**
-   * Which metric+period the user expanded the correlation list for. Storing the
-   * question rather than a boolean means switching metric or period is back to
-   * the short list on its own, with no effect resetting state after a render.
-   */
+  const [picked, setPicked] = React.useState<{ of: string; at: number } | null>(null);
+  const pickedAt = picked?.of === question ? picked.at : null;
+  // Whether every correlation is listed, or the closest ones only.
   const [corrAllFor, setCorrAllFor] = React.useState<string | null>(null);
-  const corrQuestion = `${monId}|${metric}|${range}`;
-  const corrAll = corrAllFor === corrQuestion;
-  // Same idea for the related chips: "Všechny metriky" is asked per metric.
+  const corrAll = corrAllFor === question;
+  // "Všechny metriky" is asked per metric.
   const [relatedAllFor, setRelatedAllFor] = React.useState<string | null>(null);
-  const [detail, setDetail] = React.useState<MetricDetail | null>(null);
+  const [loaded, setLoaded] = React.useState<{ of: string; days: number; detail: MetricDetail } | null>(null);
+  const detail = loaded?.of === subject ? loaded.detail : null;
+  // The marks reach as far back as the chart. A month at least, so the shorter
+  // periods share one answer.
+  const eventDays = Math.max(30, RANGE_HOURS[range] / 24);
+  const eventsHere = loaded?.of === subject && loaded.days >= eventDays;
+  const [detailAttempt, setDetailAttempt] = React.useState(0);
   const [series, setSeries] = React.useState<MetricSeriesResponse | null>(null);
   /** When the series was received, so "it stops early" is judged against a fixed moment. */
   const [seriesAt, setSeriesAt] = React.useState<number | null>(null);
@@ -125,40 +137,49 @@ export function MetricDetailPage() {
   const [seriesAttempt, setSeriesAttempt] = React.useState(0);
   const [heatmap, setHeatmap] = React.useState<MetricHeatmapResponse | null>(null);
   const [heatmapFailed, setHeatmapFailed] = React.useState(false);
-  const [corr, setCorr] = React.useState<MetricCorrelationsResponse | null>(null);
-  // `null` while loading, `false` once we know this metric cannot have any
-  // (response_time is not stored alongside the agent's metrics).
-  const [corrAvailable, setCorrAvailable] = React.useState<boolean | null>(null);
+  const [heatmapAttempt, setHeatmapAttempt] = React.useState(0);
+  const [corrAnswer, setCorrAnswer] = React.useState<{ of: string; data: MetricCorrelationsResponse } | null>(null);
+  const corr = corrAnswer?.of === question ? corrAnswer.data : null;
+  const [corrError, setCorrError] = React.useState<string | null>(null);
+  const [corrAttempt, setCorrAttempt] = React.useState(0);
+  // The response time is not stored alongside the agent's metrics.
+  const isResponse = metric === 'response_time' || metric === 'latency';
+  const hasCorrelations = !isResponse;
   const [error, setError] = React.useState<string | null>(null);
 
-  // Chart notes. `null` = not loaded (the list stays hidden), [] = none exist.
+  // Chart notes. `null` = not loaded, [] = none exist.
   const [anns, setAnns] = React.useState<ChartAnnotation[] | null>(null);
+  /** Why the notes did not load, or why one of them was not deleted. */
+  const [annsError, setAnnsError] = React.useState<string | null>(null);
+  const annsAsked = React.useRef(0);
   const [annMode, setAnnMode] = React.useState(false);
-  // The clicked moment a note is being written for (unix seconds).
-  const [annDraftTs, setAnnDraftTs] = React.useState<number | null>(null);
+  // The clicked moment a note is being written for (unix seconds). It stays
+  // over a change of the period, and never goes to another metric.
+  const [annDraft, setAnnDraft] = React.useState<{ of: string; ts: number } | null>(null);
+  const annDraftTs = annDraft?.of === subject ? annDraft.ts : null;
   const [annText, setAnnText] = React.useState('');
   const [annBusy, setAnnBusy] = React.useState(false);
   const [annError, setAnnError] = React.useState<string | null>(null);
 
-  // The context (metric description, thresholds, events) loads once - it does
-  // not depend on the period. The series loads separately so switching the
-  // range does not repaint the whole page.
+  // The context (metric description, thresholds, events) loads once, and again
+  // only when the events have to reach further back. The page stays meanwhile.
+  // The series loads separately so switching the range does not repaint it.
   React.useEffect(() => {
+    if (eventsHere) return;
     let active = true;
-    setDetail(null);
     setError(null);
     httpMetricsSource
-      .getMetricDetail(monId, metric)
+      .getMetricDetail(monId, metric, eventDays)
       .then((d) => {
-        if (active) setDetail(d);
+        if (active) setLoaded({ of: subject, days: eventDays, detail: d });
       })
       .catch((e: unknown) => {
-        if (active) setError(e instanceof Error ? e.message : String(e));
+        if (active) setError(reasonOf(e));
       });
     return () => {
       active = false;
     };
-  }, [monId, metric]);
+  }, [monId, metric, subject, eventDays, eventsHere, detailAttempt]);
 
   React.useEffect(() => {
     let active = true;
@@ -174,13 +195,11 @@ export function MetricDetailPage() {
         // render, which is not allowed and would not be stable anyway.
         setSeriesAt(Date.now());
       })
-      .catch((e: unknown) => {
+      .catch(() => {
         // A failing series does not take the page down - the context is still
         // useful - but it has to say so: `series` stays null, which alone reads
         // as still loading, for ever.
-        if (!active) return;
-        setError(e instanceof Error ? e.message : String(e));
-        setSeriesFailed(true);
+        if (active) setSeriesFailed(true);
       });
     return () => {
       active = false;
@@ -206,61 +225,27 @@ export function MetricDetailPage() {
     return () => {
       active = false;
     };
-  }, [monId, metric]);
+  }, [monId, metric, heatmapAttempt]);
 
   // Correlations follow the range picker: "what moved with this" over the last
-  // hour and over the last month are different questions.
+  // hour and over the last month are different questions. The short list stays
+  // while the whole one is on its way, and also when it does not come.
   React.useEffect(() => {
+    if (!hasCorrelations) return;
     let active = true;
-    setCorr(null);
-    setCorrAvailable(null);
+    setCorrError(null);
     httpMetricsSource
       .getMetricCorrelations(monId, metric, range, corrAll)
-      .then((c) => {
-        if (!active) return;
-        setCorr(c);
-        setCorrAvailable(true);
+      .then((data) => {
+        if (active) setCorrAnswer({ of: question, data });
       })
-      .catch(() => {
-        // Either the metric is out of scope or the request failed; both mean
-        // the panel has nothing truthful to show, so it stays hidden.
-        if (active) setCorrAvailable(false);
+      .catch((e: unknown) => {
+        if (active) setCorrError(reasonOf(e));
       });
     return () => {
       active = false;
     };
-  }, [monId, metric, range, corrAll]);
-
-  // Periods the primary link was down, shaded on the two link charts. Bytes
-  // drawn inside them could not have gone over the primary line; whether the
-  // backup carried them is what net_lte shows. Only routers have them.
-  const [linkPeriods, setLinkPeriods] = React.useState<{ from: number; to: number }[] | undefined>(undefined);
-  const monitorType = detail?.monitor.type ?? null;
-  React.useEffect(() => {
-    let active = true;
-    setLinkPeriods(undefined);
-    if (monitorType !== 'openwrt' || (metric !== 'net' && metric !== 'net_lte')) return;
-    httpMetricsSource
-      .getLinkTraffic(monId, 30)
-      .then((lt) => {
-        if (!active) return;
-        const now = Date.now();
-        const windowStart = now - lt.days * 86400 * 1000;
-        setLinkPeriods(
-          lt.wan_down_periods.map((p) => ({
-            from: p.from != null ? p.from * 1000 : windowStart,
-            to: p.to != null ? p.to * 1000 : now,
-          }))
-        );
-      })
-      .catch(() => {
-        // A failed request is not "never on the backup" - the shading simply stays off.
-        if (active) setLinkPeriods(undefined);
-      });
-    return () => {
-      active = false;
-    };
-  }, [monId, metric, monitorType]);
+  }, [hasCorrelations, question, monId, metric, range, corrAll, corrAttempt]);
 
   /**
    * The lines behind the log error count (agent 0.1.8, W1-C3). A count of
@@ -298,16 +283,24 @@ export function MetricDetailPage() {
   const linesReplaceCharts = logLines !== null && logLines !== 'failed' && logLines.kind !== 'absent';
 
   const loadAnnotations = React.useCallback(() => {
+    // The notes of the period before may come after those of this one.
+    const asked = ++annsAsked.current;
     appApi
       .getAnnotations(monId, metric, RANGE_HOURS[range])
-      .then(setAnns)
-      // `null` keeps the list hidden - an empty list would claim "no notes"
-      // about a window nobody could read.
-      .catch(() => setAnns(null));
+      .then((list) => [list, null] as const)
+      // null, because an empty list would claim "no notes" about a window
+      // nobody could read.
+      .catch((e: unknown) => [null, reasonOf(e)] as const)
+      .then(([list, failure]) => {
+        if (asked !== annsAsked.current) return;
+        setAnns(list);
+        setAnnsError(failure);
+      });
   }, [monId, metric, range]);
 
   React.useEffect(() => {
     setAnns(null);
+    setAnnsError(null);
     loadAnnotations();
   }, [loadAnnotations]);
 
@@ -347,6 +340,8 @@ export function MetricDetailPage() {
   }, [rawPoints, series]);
 
   const tone = metricTone(metric);
+  /** 90 days and a year: a point is a whole day. */
+  const daily = series?.resolution === 'daily';
   // A 90-day or one-year window over a shorter history (W1-B2): the daily
   // rollup starts where the monitor's data starts, and the note says where
   // instead of letting the axis quietly shrink to the measured weeks.
@@ -381,13 +376,31 @@ export function MetricDetailPage() {
   );
 
   /**
+   * The days of a 90-day or one-year window. A point there is a day's average,
+   * and the server sends with it the lowest and the highest reading of the day:
+   * without them a day that peaked at 100 % is drawn, and counted, as its 40 %.
+   */
+  const dayRanges = React.useMemo(
+    () =>
+      series?.dailyRange?.map((r) => ({
+        t: r.ts * 1000,
+        min: isRate ? convertRate(r.min, activeUnit) : r.min,
+        max: isRate ? convertRate(r.max, activeUnit) : r.max,
+        samples: r.samples,
+      })),
+    [series, isRate, activeUnit]
+  );
+
+  /**
    * A metric that sat still (W2-4, charts-21): the value never moved, or it
    * only jumped between at most three values. Eight tiles, a heatmap, a
    * histogram and a correlation list about one number were the clutter the
    * audit counted; the page says it in one sentence and keeps the rest behind
    * "Rozbor". Decided on what the chart draws: the server's count for raw
-   * samples, the drawn points on a daily rollup. At least two samples per
-   * value, so three lone samples read as "little data", not as "constant".
+   * samples, the drawn points on a daily rollup, where the days must have been
+   * still inside as well. Averages of 0 were a server with five players on it
+   * one evening. At least two samples per value, so three lone samples read as
+   * "little data", not as "constant".
    */
   const levels = React.useMemo(() => {
     const seen = new Set<number>();
@@ -399,7 +412,8 @@ export function MetricDetailPage() {
     series?.resolution !== 'daily' && typeof series?.distinctValues === 'number'
       ? series.distinctValues
       : levels.length;
-  const constant = distinct >= 1 && distinct <= 3 && drawnCount > distinct * 2;
+  const movedWithinADay = dayRanges?.some((d) => d.min !== d.max) ?? false;
+  const constant = distinct >= 1 && distinct <= 3 && drawnCount > distinct * 2 && !movedWithinADay;
 
   /**
    * The heatmap from the first day with a sample (W2-4, charts-25): the grid
@@ -445,23 +459,21 @@ export function MetricDetailPage() {
    * the metric changes, shifted by the wrong offset - a wrong picture, not a
    * late one.
    */
-  const compareKey = `${monId}|${metric}|${range}`;
   const [compareState, setCompareState] = React.useState<{
     key: string;
     series: MetricSeriesResponse;
   } | null>(null);
   // Fetched whether or not the overlay is on: the "Aktuální" tile's trend
   // compares with this window, and used to appear only after somebody pressed
-  // the toggle (C-3, app-core request). A rollup window has no fixed length.
+  // the toggle (C-3, app-core request).
   const comparable = periodLengthMs(range) != null;
   React.useEffect(() => {
     if (!comparable) return;
     let active = true;
-    const key = compareKey;
     httpMetricsSource
       .getMetricSeries(monId, metric, range, true)
       .then((s) => {
-        if (active) setCompareState({ key, series: s });
+        if (active) setCompareState({ key: question, series: s });
       })
       .catch(() => {
         // No comparable window is a legitimate answer - a monitor added
@@ -470,17 +482,17 @@ export function MetricDetailPage() {
     return () => {
       active = false;
     };
-  }, [comparable, compareKey, monId, metric, range]);
+  }, [comparable, question, monId, metric, range]);
 
   /** The previous window in this window's units - what the trend reads, overlay or not. */
   const previousPoints = React.useMemo(() => {
-    const raw = compareState?.key === compareKey ? compareState.series.points : null;
+    const raw = compareState?.key === question ? compareState.series.points : null;
     if (!raw?.length) return null;
     return raw.map(([, v]) => (isRate ? convertRate(v, activeUnit) : v));
-  }, [compareState, compareKey, isRate, activeUnit]);
+  }, [compareState, question, isRate, activeUnit]);
 
   const comparisonSeries = React.useMemo(() => {
-    const points = compareState?.key === compareKey ? compareState.series.points : null;
+    const points = compareState?.key === question ? compareState.series.points : null;
     if (!compare || !points?.length) return null;
     const shift = periodLengthMs(range);
     if (shift == null) return null;
@@ -497,7 +509,7 @@ export function MetricDetailPage() {
         }))
       ),
     };
-  }, [compare, compareState, compareKey, range, metric, unit, tone, isRate, activeUnit, t]);
+  }, [compare, compareState, question, range, metric, unit, tone, isRate, activeUnit, t]);
 
   /**
    * The capacity forecast as a line: from the last measurement to the day the
@@ -558,61 +570,21 @@ export function MetricDetailPage() {
               ...(comparisonSeries ? [comparisonSeries] : []),
               ...(forecastSeries ? [forecastSeries] : []),
             ],
-            events: detail.events.map((e) => ({
-              t: e.t,
-              label: e.label,
-              // From the recorded type, not from the words: the same event
-              // reads differently in another language.
-              severity: [
-                'status_changed_down',
-                'threshold_exceeded',
-                'ssl_warning',
-                'wan_lost',
-                'lte_backup_lost',
-                'agent_disconnected',
-                'latency_degraded',
-                'dns_lost',
-                // Router statuses of release 0.1.7 (contract X14): without
-                // them a chart of `conntrack_pct` would mark the minute the
-                // table filled up as an ordinary note.
-                'wan_link_degraded',
-                'conntrack_full',
-                'firewall_disabled',
-                'dns_resolver_failed',
-                'public_ipv4_lost',
-                'wan_ipv6_lost',
-                // What a server says of itself (agent_alerts.php).
-                'oom_kill',
-                'ups_on_battery',
-                'service_failed',
-                'unit_failed',
-                'disk_smart_failed',
-                'fs_readonly',
-              ].includes(e.type)
-                ? ('alert' as const)
-                : ('info' as const),
-            })),
+            events: chartEvents(detail.events, daily, t),
             annotations: (anns ?? []).map((a) => ({
               t: a.ts * 1000,
               // The author belongs in the tooltip: a note is a claim and a claim has a claimant.
               label: a.author ? `${a.note} (${a.author})` : a.note,
             })),
             bands: buildBands(detail, sourceUnit, isRate ? activeUnit : null, t),
-            // The label is attached here, not in the effect - `t` changes with the
-            // language and would refetch the periods and blank the shading.
-            periods: linkPeriods?.map((p) => ({
-              ...p,
+            // The primary link was down: what is drawn there did not go over
+            // it. Whether the backup carried it is what net_lte shows.
+            periods: detail.wanDown?.map((p) => ({
+              from: p.from,
+              to: p.to ?? seriesAt ?? p.from,
               label: t('net.link_period_label', 'Primární linka mimo provoz'),
             })),
-            // On a 90d/1y chart a point is a whole day's average. The server
-            // has always sent that day's real minimum and maximum; without the
-            // band a day that peaked at 100 % was drawn at its 40 % average.
-            range: series?.dailyRange?.map((r) => ({
-              t: r.ts * 1000,
-              min: isRate ? convertRate(r.min, activeUnit) : r.min,
-              max: isRate ? convertRate(r.max, activeUnit) : r.max,
-              samples: r.samples,
-            })),
+            range: dayRanges,
           }
         : null,
     [
@@ -626,8 +598,8 @@ export function MetricDetailPage() {
       anns,
       activeUnit,
       isRate,
-      linkPeriods,
-      series,
+      daily,
+      dayRanges,
       forecastSeries,
       comparisonSeries,
       seriesAt,
@@ -646,12 +618,34 @@ export function MetricDetailPage() {
    * the other twenty-three - the chart said one thing and the numbers beside
    * it another.
    */
-  const [zoomWindow, setZoomWindow] = React.useState<{ from: number; to: number } | null>(null);
+  const [zoomed, setZoomed] = React.useState<{
+    of: MetricSeriesResponse | null;
+    window: { from: number; to: number };
+  } | null>(null);
+  // Kept with the answer it was made over. A new one draws a new chart, which
+  // starts with the whole period, also after a return to the same one.
+  const zoomWindow = zoomed?.of === series ? (zoomed?.window ?? null) : null;
+  const onZoom = React.useCallback(
+    (window: { from: number; to: number } | null) => setZoomed(window && { of: series, window }),
+    [series]
+  );
   const shownPoints = React.useMemo(
     () => (zoomWindow ? points.filter((p) => p.t >= zoomWindow.from && p.t <= zoomWindow.to) : points),
     [points, zoomWindow]
   );
-  const stats = computeStats(shownPoints);
+  const shownDays = React.useMemo(
+    () => (dayRanges ?? []).filter((d) => !zoomWindow || (d.t >= zoomWindow.from && d.t <= zoomWindow.to)),
+    [dayRanges, zoomWindow]
+  );
+  const stats = computeStats(shownPoints, shownDays);
+  // What a tile of a daily window is made of, said under it. The day of a
+  // counter is a sum, any other day is an average.
+  const daySums = daily && Boolean(detail?.metric.step || detail?.metric.counter);
+  const ofDays = daySums
+    ? t('metric.per_day', 'za den')
+    : daily
+      ? t('metric.of_daily_averages', 'z denních průměrů')
+      : undefined;
   const direction = betterDirection(metric);
   // Which tail is the bad one depends on the metric: for latency the high end,
   // for signal strength the low one. Labelling both "the worse end" was wrong
@@ -661,7 +655,7 @@ export function MetricDetailPage() {
   // A daily rollup's last point is a whole day, and a series that stops early
   // ends at whenever the agent last spoke: neither is how things are now.
   const currentIsFresh =
-    series?.resolution !== 'daily' &&
+    !daily &&
     !stopsEarly(
       rawPoints.filter((p) => p.v != null),
       seriesAt
@@ -735,6 +729,7 @@ export function MetricDetailPage() {
     values: points.map((p) => p.v).filter((v): v is number => v != null),
     thresholds: detail?.thresholds ?? { warning: null, critical: null },
   });
+  const against = formatMetricValue(verdict?.against, unit, lang, false);
   // Against the same window one period earlier, loaded with the page (not
   // only with the overlay). The old head-vs-tail quarter compared a night with
   // an evening (charts-07); no comparison is better than that one.
@@ -746,12 +741,12 @@ export function MetricDetailPage() {
     thresholds: detail?.thresholds,
   });
 
-  const backTo = detailId ? `/infrastructure/${detailId}` : '/infrastructure';
+  const backTo = detailId ? devicePath(detailId, range) : '/infrastructure';
 
   const protocolSplit = (detail?.related ?? []).filter((r) => r.key === 'net_ipv4' || r.key === 'net_ipv6');
 
   // The header names the metric (the route alone says only "Detail metriky").
-  usePageChrome({ title: detail ? `${detail.metric.label} · ${detail.monitor.name}` : undefined });
+  usePageChrome({ title: detail ? `${detail.metric.label} · ${detail.monitor.name}` : undefined, parent: backTo });
 
   if (error && !detail) {
     return (
@@ -762,10 +757,15 @@ export function MetricDetailPage() {
         >
           <ArrowLeft className="size-3.5" /> {t('metric.back', 'Zpět na zařízení')}
         </Link>
-        <Panel bodyClassName="p-8 text-center">
-          <p className="text-sm font-semibold">{t('metric.load_failed', 'Metriku se nepodařilo načíst')}</p>
-          <p className="text-muted-foreground mt-1 text-xs">{error}</p>
-        </Panel>
+        <ErrorState
+          message={
+            <>
+              {t('metric.load_failed', 'Metriku se nepodařilo načíst')}
+              <p className="text-muted-foreground mt-1 font-normal">{error}</p>
+            </>
+          }
+          onRetry={() => setDetailAttempt((n) => n + 1)}
+        />
       </div>
     );
   }
@@ -782,7 +782,7 @@ export function MetricDetailPage() {
   const relatedSorted = [...(detail?.related ?? [])].sort(
     (a, b) => Number(metricSubsystem(b.key) === ownSubsystem) - Number(metricSubsystem(a.key) === ownSubsystem)
   );
-  const relatedShown = relatedAllFor === `${monId}|${metric}` ? relatedSorted : relatedSorted.slice(0, RELATED_SHOWN);
+  const relatedShown = relatedAllFor === subject ? relatedSorted : relatedSorted.slice(0, RELATED_SHOWN);
 
   // Built once, drawn either in place or inside "Rozbor" (W2-4).
   const analysis = (
@@ -798,19 +798,20 @@ export function MetricDetailPage() {
                 unit={unit}
                 convert={isRate ? (v) => convertRate(v, activeUnit) : undefined}
               />
+            ) : heatmapFailed ? (
+              <ErrorState
+                message={t('metric.heatmap_failed', 'Denní rytmus se nepodařilo načíst.')}
+                onRetry={() => setHeatmapAttempt((n) => n + 1)}
+              />
             ) : (
-              <div className="text-muted-foreground grid h-32 place-items-center text-xs">
-                {heatmapFailed
-                  ? t('metric.heatmap_failed', 'Heatmapu se nepodařilo načíst')
-                  : t('metric.loading', 'Načítám měření…')}
-              </div>
+              <LoadingState label={t('metric.loading', 'Načítám měření…')} />
             )}
             {heatmapSince && (
               <p className="text-muted-foreground text-2xs" data-testid="heatmap-since">
                 {t(
                   'metric.heatmap_since',
                   { date: heatmapSince },
-                  `Measured since ${heatmapSince}; the days before are left out of the grid.`
+                  `Measured since ${heatmapSince}, the days before are left out of the grid.`
                 )}
               </p>
             )}
@@ -826,18 +827,26 @@ export function MetricDetailPage() {
             out of scope (response_time is not stored with the agent's rows) -
             an empty card would suggest "nothing correlates", which is a claim
             nobody measured. */}
-          {corrAvailable !== false && (
-            <Panel icon={GitCompareArrows} title={t('corr.title', 'Co se hýbalo spolu s touto metrikou')}>
-              {corr ? (
+          {hasCorrelations && (
+            <Panel
+              icon={GitCompareArrows}
+              title={t('corr.title', 'Co se hýbalo spolu s touto metrikou')}
+              bodyClassName="space-y-3"
+            >
+              {corr && (
                 <CorrelationPanel
                   data={corrShown ?? corr}
                   detailId={detailId ?? monId}
                   monitorId={monId}
+                  range={range}
                   showingAll={corrAll}
-                  onShowAll={() => setCorrAllFor(corrQuestion)}
+                  onShowAll={() => setCorrAllFor(question)}
                 />
+              )}
+              {corrError ? (
+                <ErrorState message={corrError} onRetry={() => setCorrAttempt((n) => n + 1)} />
               ) : (
-                <LoadingState label={t('metric.loading', 'Načítám měření…')} size="inline" />
+                !corr && <LoadingState label={t('metric.loading', 'Načítám měření…')} size="inline" />
               )}
             </Panel>
           )}
@@ -883,13 +892,9 @@ export function MetricDetailPage() {
             {help && (
               <p className="text-muted-foreground mt-1 max-w-2xl text-2xs leading-relaxed">
                 {help.what} <span className="text-foreground/80">{help.how}</span>{' '}
-                {detail?.monitor.target && (
+                {detail && monitorAddress(detail.monitor) && (
                   <>
-                    {t('metric.on_target', 'Cíl')}:{' '}
-                    <span className="font-mono">
-                      {detail.monitor.target}
-                      {detail.monitor.port ? `:${detail.monitor.port}` : ''}
-                    </span>
+                    {t('common.target', 'Cíl')}: <span className="font-mono">{monitorAddress(detail.monitor)}</span>
                     .{' '}
                   </>
                 )}
@@ -908,9 +913,9 @@ export function MetricDetailPage() {
             {isRate && <UnitPicker value={activeUnit} onChange={setRateUnit} />}
             {/* Two curves on one chart: this window and the one before it, laid
               on top of each other so "is this normal for a Tuesday?" can be
-              answered by looking. Only for the periods whose length is fixed -
-              a rollup window is not a fixed number of days. */}
-            {periodLengthMs(range) != null && (
+              answered by looking. Not over a window nobody measured, as for a
+              monitor added this morning: the button did nothing there. */}
+            {previousPoints !== null && (
               <Button
                 size="sm"
                 variant={compare ? 'primary' : 'outline'}
@@ -958,9 +963,15 @@ export function MetricDetailPage() {
               value={current}
               unit={unit}
               delta={currentIsFresh ? delta : undefined}
-              hint={currentIsFresh ? undefined : t('metric.no_fresh_value', 'bez čerstvého měření')}
+              hint={
+                currentIsFresh
+                  ? undefined
+                  : daily
+                    ? t('metric.not_in_days', 'v denním souhrnu není')
+                    : t('metric.no_fresh_value', 'bez čerstvého měření')
+              }
             />
-            <StatTile label={t('metric.typical', 'Obvykle (medián)')} value={stats.p50} unit={unit} />
+            <StatTile label={t('metric.typical', 'Obvykle (medián)')} value={stats.p50} unit={unit} hint={ofDays} />
             {/* Which tail is the bad one follows the metric. On a dBm scale p95 is
                 the BEST five percent, so calling it "the worse end" - as this page
                 did - was backwards. */}
@@ -976,6 +987,7 @@ export function MetricDetailPage() {
               }
               value={direction === 'higher' ? worseTail : stats.p95}
               unit={unit}
+              hint={ofDays}
             />
             <StatTile
               label={
@@ -987,6 +999,7 @@ export function MetricDetailPage() {
               }
               value={worstValue}
               unit={unit}
+              hint={stats.realExtremes ? undefined : ofDays}
             />
             <StatTile
               label={
@@ -994,11 +1007,13 @@ export function MetricDetailPage() {
               }
               value={stats.avg}
               unit={unit}
+              hint={daySums ? ofDays : undefined}
             />
             <StatTile
               label={direction === 'neutral' ? t('metric.min_neutral', 'Minimum') : t('metric.best_high', 'Nejlepší')}
               value={direction === 'higher' ? stats.max : stats.min}
               unit={unit}
+              hint={stats.realExtremes ? undefined : ofDays}
             />
             {/* A window with holes must say so - the chart shows breaks, the number
                 says how many, and both come from the same points. */}
@@ -1054,28 +1069,28 @@ export function MetricDetailPage() {
                     : verdict.kind === 'threshold_critical'
                       ? t(
                           'metric.verdict_against_limit',
-                          { value: `${verdict.against} ${unit}`.trim() },
-                          `Porovnáno s limitem nastaveným u monitoru (${verdict.against} ${unit}).`
+                          { value: against },
+                          `Porovnáno s limitem nastaveným u monitoru (${against}).`
                         )
                       : verdict.kind.startsWith('threshold')
                         ? t(
                             'metric.verdict_against_band',
                             {
-                              band: `${verdict.against} ${unit}`.trim(),
-                              limit: `${verdict.configured ?? verdict.against} ${unit}`.trim(),
+                              band: against,
+                              limit: formatMetricValue(verdict.configured ?? verdict.against, unit, lang, false),
                             },
                             'Porovnáno s varovným pásmem, které leží pod nastaveným limitem.'
                           )
                         : verdict.kind === 'unusual'
                           ? t(
                               'metric.verdict_against_tail',
-                              { value: `${verdict.against} ${unit}`.trim() },
-                              `Horší konec období je ${verdict.against} ${unit} a aktuální hodnota je za ním.`
+                              { value: against },
+                              `Horší konec období je ${against} a aktuální hodnota je za ním.`
                             )
                           : t(
                               'metric.verdict_against_window',
-                              { value: `${verdict.against} ${unit}`.trim() },
-                              `Porovnáno se zvoleným obdobím, kde obvyklá hodnota je ${verdict.against} ${unit}.`
+                              { value: against },
+                              `Porovnáno se zvoleným obdobím, kde obvyklá hodnota je ${against}.`
                             )}
                 </span>
               </>
@@ -1104,7 +1119,7 @@ export function MetricDetailPage() {
               aria-pressed={annMode}
               onClick={() => {
                 setAnnMode((m) => !m);
-                setAnnDraftTs(null);
+                setAnnDraft(null);
                 setAnnError(null);
               }}
               className="gap-1.5 text-xs"
@@ -1121,13 +1136,16 @@ export function MetricDetailPage() {
               data={chartData}
               height={340}
               minimap={!['15m', '1h', '6h'].includes(range)}
-              onZoom={setZoomWindow}
+              onZoom={onZoom}
               onPickTime={(ms) => {
+                const at = Math.round(ms / 1000);
                 if (annMode) {
-                  setAnnDraftTs(Math.round(ms / 1000));
+                  // Another moment keeps what was typed, another metric does not.
+                  if (annDraftTs === null) setAnnText('');
+                  setAnnDraft({ of: subject, ts: at });
                   setAnnError(null);
                 } else {
-                  setPickedAt(Math.round(ms / 1000));
+                  setPicked({ of: question, at });
                 }
               }}
             />
@@ -1164,7 +1182,7 @@ export function MetricDetailPage() {
                   note,
                 })
                 .then(() => {
-                  setAnnDraftTs(null);
+                  setAnnDraft(null);
                   setAnnText('');
                   setAnnMode(false);
                   loadAnnotations();
@@ -1192,7 +1210,7 @@ export function MetricDetailPage() {
             {annError && <ErrorState size="inline" message={annError} />}
             <div className="flex gap-2">
               <Button type="submit" size="sm" disabled={!annText.trim() || annBusy} className="text-xs">
-                {annBusy ? t('ann.saving', 'Ukládám…') : t('ann.save', 'Uložit poznámku')}
+                {annBusy ? t('common.saving', 'Ukládám…') : t('ann.save', 'Uložit poznámku')}
               </Button>
               <Button
                 type="button"
@@ -1200,7 +1218,7 @@ export function MetricDetailPage() {
                 variant="outline"
                 className="text-xs"
                 onClick={() => {
-                  setAnnDraftTs(null);
+                  setAnnDraft(null);
                   setAnnError(null);
                 }}
               >
@@ -1208,6 +1226,11 @@ export function MetricDetailPage() {
               </Button>
             </div>
           </form>
+        )}
+
+        {/* The marks of the last month are there, those before it are not. */}
+        {error && !eventsHere && (
+          <ErrorState tone="warning" message={error} onRetry={() => setDetailAttempt((n) => n + 1)} />
         )}
 
         <div className="text-muted-foreground space-y-1 text-2xs">
@@ -1242,7 +1265,7 @@ export function MetricDetailPage() {
           )}
           {series?.resolution === 'daily' && (
             <p>
-              {detail?.metric.step
+              {daySums
                 ? t(
                     'metric.daily_note_step',
                     'Pro období delší než 30 dní je jeden bod denní součet - syrová měření se po 30 dnech mažou.'
@@ -1255,25 +1278,28 @@ export function MetricDetailPage() {
           )}
           {/* Counted inside the drawn window (charts-25): "12 za 30 dní" under a
               24-hour chart that shows one of them sent the reader looking for eleven. */}
-          {eventsShown > 0 && (
+          {eventsHere && eventsShown > 0 && (
             <p>
               {t(
                 'metric.events_in_window',
                 { count: eventsShown },
-                `Vertical lines are events (${eventsShown} in the period shown); hover to see which.`
+                `Vertical lines are events (${eventsShown} in the period shown). Hover to see which.`
               )}
             </p>
           )}
         </div>
       </Panel>
 
-      {/* Chart notes. Only rendered once the list actually loaded - `anns`
-          staying null means the window could not be read, and "no notes"
-          must not be claimed about it. */}
-      {anns !== null && anns.length > 0 && (
+      {isResponse && <RegionsPanel key={monId} monitorId={monId} />}
+
+      {/* Chart notes, or why they are not here. */}
+      {((anns !== null && anns.length > 0) || annsError !== null) && (
         <Panel icon={StickyNote} title={t('ann.list_title', 'Poznámky v grafu')} bodyClassName="space-y-3">
-          <ul className="space-y-2">
-            {anns.map((a) => (
+          {annsError !== null && (
+            <ErrorState message={annsError} onRetry={anns === null ? loadAnnotations : undefined} />
+          )}
+          <ul className="space-y-2 empty:hidden">
+            {anns?.map((a) => (
               <li
                 key={a.id}
                 className="bg-inset flex items-start gap-3 rounded-lg border border-border px-3 py-2 text-xs"
@@ -1290,10 +1316,11 @@ export function MetricDetailPage() {
                     title={t('ann.delete', 'Smazat poznámku')}
                     className="text-muted-foreground hover:text-destructive shrink-0 transition-colors"
                     onClick={() => {
+                      setAnnsError(null);
                       appApi
                         .deleteAnnotation(a.id)
                         .then(loadAnnotations)
-                        .catch(() => loadAnnotations());
+                        .catch((e: unknown) => setAnnsError(reasonOf(e)));
                     }}
                   >
                     <Trash2 className="size-3.5" />
@@ -1302,12 +1329,14 @@ export function MetricDetailPage() {
               </li>
             ))}
           </ul>
-          <p className="text-muted-foreground text-2xs">
-            {t(
-              'ann.legend_note',
-              'Poznámky se v grafu kreslí jako plné svislé čáry vlastní barvou; tečkované čáry jsou naměřené události (výpadky, restarty).'
-            )}
-          </p>
+          {anns !== null && anns.length > 0 && (
+            <p className="text-muted-foreground text-2xs">
+              {t(
+                'ann.legend_note',
+                'Poznámka má v grafu vlastní barvu. Výpadky a varování jsou plné červené čáry, ostatní události tečkované.'
+              )}
+            </p>
+          )}
         </Panel>
       )}
 
@@ -1360,21 +1389,22 @@ export function MetricDetailPage() {
           process can be the culprit. */}
       {(metric === 'cpu' || metric === 'ram') && detail && (
         <Panel icon={Crosshair} title={t('culprits.title', 'Co v tu chvíli běželo')} bodyClassName="space-y-3">
-          <p className="text-muted-foreground text-2xs">
-            {pickedAt
-              ? t(
-                  'culprits.at_picked_when',
-                  { when: new Date(pickedAt * 1000).toLocaleString(locale) },
-                  `Okamžik vybraný v grafu: ${new Date(pickedAt * 1000).toLocaleString(locale)}. Klikněte jinam pro jiný.`
-                )
-              : peakAt
+          {(pickedAt !== null || peakAt !== null) && (
+            <p className="text-muted-foreground text-2xs">
+              {pickedAt
                 ? t(
+                    'culprits.at_picked_when',
+                    { when: new Date(pickedAt * 1000).toLocaleString(locale) },
+                    `Okamžik vybraný v grafu: ${new Date(pickedAt * 1000).toLocaleString(locale)}. Klikněte jinam pro jiný.`
+                  )
+                : peakAt &&
+                  t(
                     'culprits.at_peak_when',
                     { when: new Date(peakAt * 1000).toLocaleString(locale) },
                     `Špička zvoleného období: ${new Date(peakAt * 1000).toLocaleString(locale)}. Kliknutím do grafu se podíváte jinam.`
-                  )
-                : t('culprits.pick_moment', 'Klikněte do grafu na okamžik, který vás zajímá.')}
-          </p>
+                  )}
+            </p>
+          )}
           {/* The question is "what caused that peak", so the peak is where this
               starts. It used to render nothing until the user discovered that
               the chart is clickable. */}
@@ -1393,11 +1423,11 @@ export function MetricDetailPage() {
             {protocolSplit.map((r) => (
               <Link
                 key={r.key}
-                to={`/infrastructure/${detailId ?? monId}/metric/${monId}/${r.key}`}
+                to={metricPath(detailId ?? monId, monId, r.key, range)}
                 className="bg-inset hover:bg-raised focus-visible:ring-ring rounded-lg border border-border px-3 py-2 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none"
               >
                 <span className="font-medium">{r.key === 'net_ipv4' ? 'IPv4' : 'IPv6'}</span>
-                <span className="text-muted-foreground figure ml-2">{formatRate(r.latest, activeUnit)}</span>
+                <span className="text-muted-foreground figure ml-2">{formatRate(r.latest, activeUnit, lang)}</span>
               </Link>
             ))}
           </div>
@@ -1417,7 +1447,7 @@ export function MetricDetailPage() {
             {relatedShown.map((r) => (
               <Link
                 key={r.key}
-                to={`/infrastructure/${detailId ?? monId}/metric/${monId}/${r.key}`}
+                to={metricPath(detailId ?? monId, monId, r.key, range)}
                 className="bg-inset hover:bg-raised focus-visible:ring-ring rounded-lg border border-border px-3 py-2 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none"
               >
                 <span className="font-medium">{r.label}</span>
@@ -1426,12 +1456,7 @@ export function MetricDetailPage() {
             ))}
           </div>
           {relatedSorted.length > relatedShown.length && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-xs"
-              onClick={() => setRelatedAllFor(`${monId}|${metric}`)}
-            >
+            <Button size="sm" variant="outline" className="text-xs" onClick={() => setRelatedAllFor(subject)}>
               {t('metric.related_all', { n: relatedSorted.length }, `All metrics (${relatedSorted.length})`)}
             </Button>
           )}
@@ -1473,7 +1498,7 @@ function stopsEarly(measured: Parameters<typeof medianStep>[0], at: number | nul
   if (at == null || measured.length === 0) return false;
   const step = medianStep(measured);
   // A lone sample has no rhythm to fall behind, so it says nothing about being late.
-  return step != null && at - measured[measured.length - 1].t > Math.max(step * 2.5, 90_000);
+  return step != null && at - measured[measured.length - 1].t > holeAfter(step);
 }
 
 function UnitPicker({ value, onChange }: { value: RateUnit; onChange: (u: RateUnit) => void }) {
@@ -1505,12 +1530,50 @@ const RANGES: MetricRange[] = ['15m', '1h', '6h', '24h', '7d', '30d', '90d', '1y
  * How long a period lasts, in milliseconds - the offset that lays the previous
  * window over the current one. The long ranges are daily rollups whose windows
  * are not a fixed number of days, so they get no comparison rather than a
- * misaligned one.
+ * misaligned one. Nor does a month: what was measured is deleted after thirty
+ * days, and the few hours left of the month before said nothing about it.
  */
 function periodLengthMs(range: MetricRange): number | null {
-  const minutes: Record<string, number> = { '15m': 15, '1h': 60, '6h': 360, '24h': 1440, '7d': 10080, '30d': 43200 };
+  const minutes: Record<string, number> = { '15m': 15, '1h': 60, '6h': 360, '24h': 1440, '7d': 10080 };
   const m = minutes[range];
   return m == null ? null : m * 60_000;
+}
+
+/** What the server said about a request that failed. */
+const reasonOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * The marks of what happened. The name and the weight of an event come from
+ * its type: with a change of state the server records its reason alone, or
+ * nothing, and the mark of a recovery read "status_changed_up".
+ *
+ * In a chart of days the events of one kind and one day are one mark, with
+ * their count. An unsteady line made a fence of them.
+ */
+function chartEvents(
+  events: MetricDetail['events'],
+  daily: boolean,
+  t: Parameters<typeof timelineTitle>[1]
+): ChartEvent[] {
+  const marks = new Map<string, ChartEvent & { n: number; name: string }>();
+  events.forEach((e, i) => {
+    const kind = daily ? `${new Date(e.t).toDateString()}|${e.type}` : String(i);
+    const seen = marks.get(kind);
+    if (seen) {
+      seen.n += 1;
+      seen.t = Math.min(seen.t, e.t);
+      return;
+    }
+    const name = timelineTitle(e.type, t);
+    marks.set(kind, {
+      n: 1,
+      name,
+      t: e.t,
+      label: e.label === e.type ? name : e.type.startsWith('status_changed_') ? `${name}: ${e.label}` : e.label,
+      severity: ['down', 'warning'].includes(timelineSeverity(e.type)) ? 'alert' : 'info',
+    });
+  });
+  return [...marks.values()].map(({ n, name, ...mark }) => (n > 1 ? { ...mark, label: `${n}× ${name}` } : mark));
 }
 
 /** A period from the address is user input: anything unknown falls back. */
@@ -1534,8 +1597,16 @@ const RANGE_HOURS: Record<MetricRange, number> = {
   '1y': 365 * 24,
 };
 
-/** Stats are computed from the very points the chart draws - never another window. */
-function computeStats(points: { t: number; v: number | null }[]): {
+/**
+ * Stats are computed from the very points the chart draws - never another
+ * window. Where a point is a day's average, the lowest and the highest number
+ * come from the band the chart draws around it, and the average weighs each
+ * day by how many times it was measured.
+ */
+function computeStats(
+  points: { t: number; v: number | null }[],
+  days: { t: number; min: number | null; max: number | null; samples: number }[]
+): {
   current: number | null;
   avg: number | null;
   min: number | null;
@@ -1544,11 +1615,34 @@ function computeStats(points: { t: number; v: number | null }[]): {
   p95: number | null;
   p99: number | null;
   p5: number | null;
+  /** Whether min and max are readings, not the extremes of daily averages. */
+  realExtremes: boolean;
 } {
   const values = points.map((p) => p.v).filter((v): v is number => v != null);
-  const range = extentOf(values);
-  if (range === null) {
-    return { current: null, avg: null, min: null, max: null, p50: null, p95: null, p99: null, p5: null };
+  const drawn = extentOf(values);
+  if (drawn === null) {
+    return {
+      current: null,
+      avg: null,
+      min: null,
+      max: null,
+      p50: null,
+      p95: null,
+      p99: null,
+      p5: null,
+      realExtremes: false,
+    };
+  }
+  const band = extentOf(days.flatMap((d) => (d.min == null || d.max == null ? [] : [d.min, d.max])));
+  const range = band ?? drawn;
+  const times = new Map(days.map((d) => [d.t, d.samples]));
+  let sum = 0;
+  let weight = 0;
+  for (const p of points) {
+    if (p.v == null) continue;
+    const n = times.get(p.t) || 1;
+    sum += p.v * n;
+    weight += n;
   }
   const round = (n: number) => Math.round(n * 100) / 100;
   const pct = (p: number) => {
@@ -1557,7 +1651,7 @@ function computeStats(points: { t: number; v: number | null }[]): {
   };
   return {
     current: round(values[values.length - 1]),
-    avg: round(values.reduce((s, v) => s + v, 0) / values.length),
+    avg: round(sum / weight),
     min: round(range.min),
     max: round(range.max),
     // Percentiles from the SAME array as the tiles above, so a chart and its
@@ -1570,6 +1664,7 @@ function computeStats(points: { t: number; v: number | null }[]): {
     // The bad tail of a metric where MORE is better (signal strength, free
     // memory): there p95 is the good end and p5 is the one that hurts.
     p5: pct(5),
+    realExtremes: band !== null,
   };
 }
 
@@ -1593,10 +1688,10 @@ function buildBands(
   const crit = scale(critical);
   const top = sourceUnit === '%' ? 100 : crit * 2;
   const bands: NonNullable<ChartData['bands']> = [
-    { from: crit, to: top, tone: 'critical', label: t('metric.band_critical', 'Kritické') },
+    { from: crit, to: top, tone: 'critical', label: t('common.critical', 'Kritické') },
   ];
   if (warning !== null && warning < critical) {
-    bands.unshift({ from: scale(warning), to: crit, tone: 'warning', label: t('metric.band_warning', 'Varování') });
+    bands.unshift({ from: scale(warning), to: crit, tone: 'warning', label: t('common.warning', 'Varování') });
   }
   return bands;
 }

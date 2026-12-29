@@ -7,7 +7,7 @@ import { SubscriptionsCard } from './subscriptions-card';
 const json = (body: unknown, ok = true, status = 200) =>
   ({ ok, status, json: () => Promise.resolve(body) }) as Response;
 
-type Row = { id: number; name: string; email: number; sms: number; whatsapp: number };
+type Row = { id: number; name: string; email: number; sms: number; whatsapp: number; telegram?: number };
 
 /**
  * Serves the loaded rows (`reloaded` from the second load on, null = HTTP 500)
@@ -15,7 +15,7 @@ type Row = { id: number; name: string; email: number; sms: number; whatsapp: num
  */
 function stubApi(rows: Row[], saveOk = true, reloaded: Row[] | null = rows) {
   let loads = 0;
-  const posts: { subscriptions: (Row & { shown?: Pick<Row, 'email' | 'sms' | 'whatsapp'> })[] }[] = [];
+  const posts: { subscriptions: (Row & { shown?: Omit<Row, 'id' | 'name'> })[] }[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -55,7 +55,7 @@ const ROWS: Row[] = [
   { id: 2, name: 'Router', email: 1, sms: 0, whatsapp: 1 },
 ];
 
-/** The checkbox of one channel in one monitor's row (columns: e-mail, SMS, WhatsApp). */
+/** The checkbox of one channel in one monitor's row (columns: e-mail, SMS, WhatsApp, Telegram). */
 async function box(name: string, column: number) {
   const row = (await screen.findByText(name)).parentElement as HTMLElement;
   return row.querySelectorAll('input[type="checkbox"]')[column] as HTMLInputElement;
@@ -129,7 +129,7 @@ describe('SubscriptionsCard', () => {
     const profileSaved = renderCard('sms:0 whatsapp:1');
     fireEvent.click(await box('Web', 1));
     profileSaved('sms:0 whatsapp:0');
-    expect(await screen.findByText(/Profil změnil přepínač SMS nebo WhatsApp/)).toBeTruthy();
+    expect(await screen.findByText(/Profil se mezitím změnil/)).toBeTruthy();
     expect(loads()).toBe(1);
     expect((await box('Web', 1)).checked).toBe(true);
     expect((await box('Router', 2)).checked).toBe(true);
@@ -139,7 +139,7 @@ describe('SubscriptionsCard', () => {
     expect(posts[0].subscriptions[0]).toMatchObject({ sms: 1, shown: { sms: 0 } });
     await waitFor(() => expect(loads()).toBe(2));
     await waitFor(async () => expect((await box('Router', 2)).checked).toBe(false));
-    expect(screen.queryByText(/Profil změnil přepínač SMS nebo WhatsApp/)).toBeNull();
+    expect(screen.queryByText(/Profil se mezitím změnil/)).toBeNull();
   });
 
   it('says a failed first load failed, not that there is nothing to subscribe to, and retries', async () => {
@@ -172,6 +172,39 @@ describe('SubscriptionsCard', () => {
     expect(await screen.findByText(/SMS máte v profilu vypnuté/)).toBeTruthy();
     profileSaved('sms:1 whatsapp:1');
     await waitFor(() => expect(screen.queryByText(/SMS máte v profilu vypnuté/)).toBeNull());
+  });
+
+  it('has a column for Telegram only when the server offers it, and posts it like the others', async () => {
+    const posts = stubApi([
+      { id: 1, name: 'Web', email: 1, sms: 0, whatsapp: 0, telegram: 1 },
+      { id: 2, name: 'Router', email: 1, sms: 0, whatsapp: 0, telegram: 0 },
+    ]);
+    renderCard('sms:1 whatsapp:1 telegram:1');
+    fireEvent.click(await screen.findByLabelText('Web: Telegram'));
+    fireEvent.click(screen.getByRole('button', { name: 'Uložit odběry' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0].subscriptions.map((s) => [s.telegram, s.shown?.telegram])).toEqual([
+      [0, 1],
+      [0, 0],
+    ]);
+
+    cleanup();
+    const without = stubApi(ROWS);
+    renderCard('sms:1 whatsapp:1');
+    fireEvent.click(await box('Web', 1));
+    expect(screen.queryByLabelText('Web: Telegram')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Uložit odběry' }));
+    await waitFor(() => expect(without).toHaveLength(1));
+    // The server takes the channel only from a form that showed it.
+    expect(without[0].subscriptions.every((s) => !('telegram' in s) && !('telegram' in s.shown!))).toBe(true);
+  });
+
+  it("says the profile's Telegram switch is off", async () => {
+    stubApi([{ id: 1, name: 'Web', email: 1, sms: 0, whatsapp: 0, telegram: 1 }]);
+    const profileSaved = renderCard('sms:1 whatsapp:1 telegram:0');
+    expect(await screen.findByText(/Telegram máte v profilu vypnutý/)).toBeTruthy();
+    profileSaved('sms:1 whatsapp:1 telegram:1');
+    await waitFor(() => expect(screen.queryByText(/Telegram máte v profilu vypnutý/)).toBeNull());
   });
 
   it.each([

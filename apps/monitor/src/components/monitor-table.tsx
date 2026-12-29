@@ -23,8 +23,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useLanguage } from '@/context/language-context';
 import { metricSeverity, thresholdFor } from '@/lib/attention';
-import { formatDuration } from '@/lib/metric-format';
+import { formatDuration, formatMetricValue } from '@/lib/metric-format';
 import { nestUnderServers, processUsage } from '@/lib/monitor-grouping';
+import { typeAndAddress } from '@/lib/monitor-type';
+import { plainText } from '@/lib/plain-text';
 import { STATUS_RANK, statusLabel } from '@/lib/status';
 import { cn, formatMs, formatPercent, formatRelative } from '@/lib/utils';
 
@@ -75,15 +77,10 @@ export function MonitorsPanel({
   const count = (n: number): number | string => (listKnown ? n : '—');
 
   const visibleMonitors = React.useMemo(() => {
-    const needle = query.trim().toLowerCase();
+    const needle = plainText(query.trim());
     const matched = monitors.filter((m) => {
       const matchesStatus = filter === 'all' || m.status === filter;
-      const matchesQuery =
-        !needle ||
-        m.name.toLowerCase().includes(needle) ||
-        (m.target ?? '').toLowerCase().includes(needle) ||
-        (m.type ?? '').toLowerCase().includes(needle);
-      return matchesStatus && matchesQuery;
+      return matchesStatus && plainText(`${m.name} ${m.target ?? ''} ${m.type}`).includes(needle);
     });
     return [...matched].sort((a, b) => {
       const rank = STATUS_RANK[a.status] - STATUS_RANK[b.status];
@@ -127,11 +124,12 @@ export function MonitorsPanel({
                 ['warning', statusLabel('warning', t), counts.warning],
                 ['down', statusLabel('down', t), counts.down],
                 ['paused', statusLabel('paused', t), counts.paused],
-                // Silent agents had no tab - they were invisible in every filter but "all".
-                ['unknown', t('status.unknown', 'Neznámý'), counts.unknown],
+                // Neither of the two had a tab, so the numbers did not add up to "all".
+                ['maintenance', statusLabel('maintenance', t), counts.maintenance],
+                ['unknown', t('common.unknown', 'Neznámý'), counts.unknown],
               ] as const
             )
-              .filter(([key, , n]) => key !== 'unknown' || n > 0 || filter === 'unknown')
+              .filter(([key, , n]) => !['maintenance', 'unknown'].includes(key) || n > 0 || filter === key)
               .map(([key, label, n]) => (
                 <TabsTrigger key={key} value={key}>
                   {/* "Vše (0)" before the list arrived is a zero nobody measured (V-18). */}
@@ -157,7 +155,7 @@ export function MonitorsPanel({
                   className="mx-5 mt-3"
                 />
               )}
-              <MonitorTable rows={visibleMonitors} latencySeries={latencySeries} />
+              <MonitorTable rows={visibleMonitors} monitors={monitors} latencySeries={latencySeries} />
             </>
           )}
         </TabsContent>
@@ -176,7 +174,16 @@ export function MonitorsPanel({
 /** Figures in the table: mono, tabular, and never broken over two lines ("48 / ms"). */
 const NUM = 'px-2 font-mono text-xs tabular-nums whitespace-nowrap';
 
-function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeries: Traces }) {
+function MonitorTable({
+  rows,
+  monitors,
+  latencySeries,
+}: {
+  rows: ApiMonitor[];
+  /** The whole list: the figures of a service are in the report of its server, which a filter may hide. */
+  monitors: ApiMonitor[];
+  latencySeries: Traces;
+}) {
   const { t, lang } = useLanguage();
 
   if (rows.length === 0) {
@@ -189,7 +196,7 @@ function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeri
           390 px screen even with a horizontal scroll. */}
       <div className="flex flex-col gap-2 px-4 pt-3 pb-4 md:hidden">
         {nestUnderServers(rows).map(({ row: monitor, child }) => {
-          const usage = processUsage(monitor, rows);
+          const usage = processUsage(monitor, monitors);
           return (
             <Link
               key={monitor.id}
@@ -211,13 +218,13 @@ function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeri
                 <span className="min-w-0 truncate text-sm font-semibold">{monitor.name}</span>
               </div>
               <div className="text-muted-foreground mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-xs tabular-nums">
-                <span>{monitor.responseMs != null ? formatMs(monitor.responseMs) : '—'}</span>
+                <span>{formatMs(monitor.responseMs, lang)}</span>
                 {usage.cpu != null && <span>CPU {formatPercent(usage.cpu, 0, lang)}</span>}
                 {usage.ram != null && (
                   <span>
                     RAM{' '}
                     {(monitor.type || '').toLowerCase() === 'agent_service'
-                      ? `${usage.ram} MB`
+                      ? formatMetricValue(usage.ram, 'MB', lang)
                       : formatPercent(usage.ram, 0, lang)}
                   </span>
                 )}
@@ -239,7 +246,7 @@ function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeri
         <Table aria-label={t('dashboard.monitors_card_title', 'Sledované monitory a služby')}>
           <TableHeader>
             <TableRow>
-              <TableHead className="pl-5">{t('dashboard.col_monitor_name', 'Monitor')}</TableHead>
+              <TableHead className="pl-5">{t('common.monitor', 'Monitor')}</TableHead>
               <TableHead className="px-2">{t('common.status', 'Stav')}</TableHead>
               <TableHead className="px-2">{t('common.response', 'Odezva')}</TableHead>
               <TableHead className="px-2">CPU</TableHead>
@@ -280,11 +287,8 @@ function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeri
                       >
                         {monitor.name}
                       </Link>
-                      <p
-                        className="text-muted-foreground text-xs truncate"
-                        title={`${monitor.type} · ${monitor.target}`}
-                      >
-                        {monitor.type} · {monitor.target}
+                      <p className="text-muted-foreground text-xs truncate" title={typeAndAddress(monitor)}>
+                        {typeAndAddress(monitor)}
                       </p>
                     </div>
                   </div>
@@ -295,10 +299,10 @@ function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeri
                 </TableCell>
                 <TableCell className={NUM}>
                   <div className="flex items-center gap-1.5">
-                    <span>{formatMs(monitor.responseMs)}</span>
+                    <span>{formatMs(monitor.responseMs, lang)}</span>
                     {(latencySeries.points[monitor.id]?.length ?? 0) >= 2 && (
                       <Sparkline
-                        points={latencySeries.points[monitor.id]}
+                        points={latencySeries.points[monitor.id] ?? []}
                         window={latencySeries.window}
                         tone="neutral"
                         unit="ms"
@@ -310,7 +314,7 @@ function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeri
                 {(() => {
                   // An agent-side check has no machine CPU/RAM of its own - show
                   // ITS process's consumption from the agent rankings (user request).
-                  const usage = processUsage(monitor, rows);
+                  const usage = processUsage(monitor, monitors);
                   const isProc = (monitor.type || '').toLowerCase() === 'agent_service';
                   return (
                     <>
@@ -319,11 +323,7 @@ function MonitorTable({ rows, latencySeries }: { rows: ApiMonitor[]; latencySeri
                       </TableCell>
                       <TableCell className={NUM}>
                         {isProc ? (
-                          usage.ram != null ? (
-                            <span className="text-muted-foreground">{usage.ram} MB</span>
-                          ) : (
-                            <span className="text-muted-foreground">—</span>
-                          )
+                          <span className="text-muted-foreground">{formatMetricValue(usage.ram, 'MB', lang)}</span>
                         ) : (
                           <ThresholdValue value={usage.ram} limit={thresholdFor(monitor, 'ram')} />
                         )}

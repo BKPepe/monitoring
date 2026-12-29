@@ -1,15 +1,37 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { channelLabel, deliveryLabel, deliveryOf, kindLabel } from './outgoing-message';
+import { channelLabel, deliveryLabel, deliveryOf, kindLabel, recipientText } from './outgoing-message';
 
 /** Answers with the key, so a test sees which label was chosen, whatever the language. */
 const key = (k: string) => k;
 /** Answers with the Czech fallback, the text a Czech reader gets. */
 const cs = (k: string, fallback?: string) => fallback ?? k;
 
+describe('recipientText', () => {
+  it('k číslu vlastního chatu dá jméno, zbytek nechá, jak je', () => {
+    expect(recipientText({ recipient: '777000111', account: 'jana' })).toBe('jana (777000111)');
+    expect(recipientText({ recipient: '-1001', account: null })).toBe('-1001');
+    // An older server sends no `account`, a webhook has no recipient.
+    expect(recipientText({ recipient: 'jana@example.com' })).toBe('jana@example.com');
+    expect(recipientText({ recipient: null, account: null })).toBeNull();
+  });
+});
+
+describe('channelLabel', () => {
+  it('kanál se jmenuje stejně jako ve zprávách ze serveru (bk_channel_name)', () => {
+    const php = readFileSync(join(__dirname, '../../../status/functions.php'), 'utf8');
+    const body = php.match(/function bk_channel_name\([^)]*\): string \{([\s\S]*?)\n\}/)![1];
+    const names = [...body.matchAll(/'(\w+)' => '([^']+)'/g)].map((m) => [m[1], m[2]]);
+    expect(names.length).toBeGreaterThanOrEqual(8);
+    expect(names.map(([code]) => [code, channelLabel(code, cs)])).toEqual(names);
+  });
+});
+
 describe('kindLabel', () => {
   it('pojmenuje výstrahu podle tónu, ne jen podle druhu', () => {
     expect(kindLabel('alert', key, 'bad', 'down')).toBe('outgoing.kind_alert_bad');
-    expect(kindLabel('alert', key, 'warn', 'storage_warning')).toBe('outgoing.kind_alert_warn');
+    expect(kindLabel('alert', key, 'warn', 'storage_warning')).toBe('common.warning');
     expect(kindLabel('alert', key, 'good', 'storage_recovered')).toBe('outgoing.kind_alert_good');
   });
 
@@ -24,7 +46,7 @@ describe('kindLabel', () => {
   });
 
   it('údržba ani zpráva po tichých hodinách není varování, i když má tón varování', () => {
-    expect(kindLabel('alert', key, 'warn', 'maintenance')).toBe('outgoing.kind_alert_maintenance');
+    expect(kindLabel('alert', key, 'warn', 'maintenance')).toBe('common.maintenance');
     expect(kindLabel('alert', key, 'warn', 'quiet_hours')).toBe('outgoing.kind_alert_quiet');
   });
 

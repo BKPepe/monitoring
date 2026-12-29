@@ -75,7 +75,7 @@ export function SubscribePanel({
                 setState('done');
               } catch (err) {
                 setState('idle');
-                setError(err instanceof Error ? err.message : t('pubsub.failed', 'Odběr se nepodařilo založit.'));
+                setError(err instanceof Error ? err.message : t('common.failed', 'Odběr se nepodařilo založit.'));
               }
             }}
           >
@@ -95,7 +95,7 @@ export function SubscribePanel({
               disabled={state === 'busy'}
               className="bg-foreground text-background hover:bg-foreground/85 focus-visible:ring-ring h-11 shrink-0 rounded-md px-5 text-sm font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-60"
             >
-              {state === 'busy' ? t('pubsub.box_sending', 'Odesílám…') : t('pubsub.box_subscribe', 'Odebírat')}
+              {state === 'busy' ? t('settings.sending', 'Odesílám…') : t('pubsub.box_subscribe', 'Odebírat')}
             </button>
           </form>
         )}

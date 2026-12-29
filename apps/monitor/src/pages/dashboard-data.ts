@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useOutletContext } from 'react-router';
 import { appApi, type ApiMonitor } from '@/api/app-api';
+import type { Finding } from '@/api/types';
 import { usePublicStatus } from '@/api/use-asset-charts';
 import { useSession } from '@/api/use-session';
 import { usePageChrome } from '@/components/layout/shell-context';
@@ -8,10 +9,12 @@ import { useLanguage } from '@/context/language-context';
 import type { DayUptime } from '@/data/model';
 import { buildNeedsAttention } from '@/lib/attention';
 import { everyWhileVisible } from '@/lib/every-while-visible';
+import { findingsFrom } from '@/lib/findings';
 import { isProbeMonitor } from '@/lib/monitor-type';
 
 /** One stable empty list for "not loaded yet", so memo dependencies do not churn. */
 const NO_MONITORS: ApiMonitor[] = [];
+const NO_FINDINGS: Finding[] = [];
 
 /**
  * What every part of the dashboard reads: the monitor list on its minute
@@ -146,6 +149,10 @@ export function useDashboardData() {
               return server
                 ? t('attention.down_alone', { name: server.name }, `Nedostupná, i když ${server.name} běží`)
                 : t('attention.down_alone_server', 'Nedostupná, i když její server běží');
+            if (advice === 'closed')
+              return server
+                ? t('attention.down_outside', { name: server.name }, `Neodpovídá zvenku, i když na ${server.name} běží`)
+                : t('attention.down_outside_server', 'Neodpovídá zvenku, i když na svém serveru běží');
             if (advice !== 'out') return t('attention.down', 'Služba je nedostupná');
             return server
               ? t('attention.down_with', { name: server.name }, `Nedostupná, protože ${server.name} má výpadek`)
@@ -154,7 +161,7 @@ export function useDashboardData() {
           warning: t('attention.warning', 'Monitor hlásí varování'),
           silent: t('attention.silent', 'Agent přestal hlásit data'),
           unreachable: t('attention.unreachable', 'Cíl je trvale nedosažitelný — zvažte kontrolu agentem'),
-          sslExpired: t('attention.ssl_expired', 'SSL certifikát vypršel!'),
+          sslExpired: t('asset.ssl_expired', 'SSL certifikát vypršel!'),
           sslExpiring: (days) =>
             days > 0
               ? t('attention.ssl_expiring', { days }, `SSL certifikát vyprší za ${days} dní`)
@@ -210,6 +217,34 @@ function useStateChanges(monitors: ApiMonitor[] | null): number {
     return everyWhileVisible(() => setCount((n) => n + 1), 600_000);
   }, []);
   return count;
+}
+
+/**
+ * The server's findings, for the rows of the overview. The server puts the
+ * whole list together anew for each request, so it is asked for when the count
+ * at the bell changes or the history goes out of date, not every minute, and
+ * not at all when the bell counts nothing. After a failure the last answer
+ * stays. The bell counts on, and the sentence at the top says how many.
+ *
+ * @param alerts What the bell counts, null while it is not known.
+ */
+export function useServerFindings(alerts: number | null, refreshKey: number): Finding[] {
+  const { lang } = useLanguage();
+  const [findings, setFindings] = React.useState(NO_FINDINGS);
+  React.useEffect(() => {
+    if (!alerts) return;
+    let active = true;
+    appApi
+      .getFindings(lang, { limit: 500 })
+      .then((data) => {
+        if (active) setFindings(findingsFrom(data));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [lang, alerts, refreshKey]);
+  return alerts ? findings : NO_FINDINGS;
 }
 
 /** The last 30 days of every monitor, one state per day. */

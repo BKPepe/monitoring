@@ -43,12 +43,6 @@ export function convertRate(kbps: number | null | undefined, unit: RateUnit): nu
   return Math.round(value * factor) / factor;
 }
 
-/** Formatted value with its unit; unmeasured renders as a dash. */
-export function formatRate(kbps: number | null | undefined, unit: RateUnit): string {
-  const value = convertRate(kbps, unit);
-  return value === null ? '—' : `${value} ${unit}`;
-}
-
 /**
  * The unit that shows the value most readably.
  *

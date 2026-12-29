@@ -11,6 +11,7 @@ import { LoadingState } from '@/components/ui/states';
 import { useLanguage } from '@/context/language-context';
 import { isStateItem, type AttentionItem } from '@/lib/attention';
 import type { DashboardView } from '@/lib/dashboard-view';
+import { withServerFindings } from '@/lib/findings';
 import { statusCounts, verdictSentence } from '@/lib/fleet-verdict';
 import { formatDuration, localeFor } from '@/lib/metric-format';
 import {
@@ -23,7 +24,7 @@ import {
 } from '@/lib/service-rows';
 import type { SparkSample } from '@/lib/sparkline-segments';
 import { cn, formatPercentValue } from '@/lib/utils';
-import { useDailyUptime, useUptimeWindows, type DashboardData } from './dashboard-data';
+import { useDailyUptime, useServerFindings, useUptimeWindows, type DashboardData } from './dashboard-data';
 
 // Not with the first screen: the summary is what opens, the critical path has a byte budget.
 const MonitorsPanel = React.lazy(() =>
@@ -45,12 +46,16 @@ export function DashboardOverview({
   onView: (view: DashboardView, remember?: boolean) => void;
 }) {
   const { t } = useLanguage();
-  const { monitors, monitorsLoading, monitorsError, needsAttention, counts, historyKey, refresh } = data;
+  const { monitors, monitorsLoading, monitorsError, needsAttention, alerts, counts, historyKey, refresh } = data;
   const daily = useDailyUptime(historyKey);
   const windows = useUptimeWindows(historyKey);
+  const findings = useServerFindings(alerts, historyKey);
   const [filter, setFilter] = React.useState<ServiceFilter>(EVERY_SERVICE);
 
-  const rows = React.useMemo(() => serviceRows(monitors, needsAttention), [monitors, needsAttention]);
+  const rows = React.useMemo(
+    () => serviceRows(monitors, withServerFindings(needsAttention, findings, monitors)),
+    [monitors, needsAttention, findings]
+  );
   const traces = React.useMemo(
     () =>
       fleetDays(

@@ -12,6 +12,7 @@ import { SpeedHistory, useSpeedtestHistory, type SpeedAverage } from '@/componen
 import { appApi } from '@/api/app-api';
 import type { WanBottleneckResponse, WanBottleneckTest, WanVerdict } from '@/api/types';
 import { useLanguage } from '@/context/language-context';
+import { formatMetricValue, formatNumber } from '@/lib/metric-format';
 import { pluralForm } from '@/lib/plural';
 import {
   confidenceKey,
@@ -62,8 +63,8 @@ type TranslateFn = ReturnType<typeof useLanguage>['t'];
 const LOADING: CardState = { status: 'loading' };
 
 /** A rate on the page, in "Mbit/s" like every other rate (charts-23). Unmeasured stays a dash - never a zero. */
-function mbit(value: number | null | undefined): string {
-  return value === null || value === undefined ? '—' : `${Math.round(value * 10) / 10} Mbit/s`;
+function mbit(value: number | null | undefined, lang: string): string {
+  return formatMetricValue(value, 'Mbit/s', lang);
 }
 
 /** Newest first; the response does not promise an order and the header names the last test. */
@@ -127,10 +128,10 @@ export function useWanBottleneck(monitorId: number | null): WanBottleneckSource 
 
 /** Measured vs plan vs port vs shaper, all on the largest known scale. */
 function RateBar({ data, direction }: { data: WanBottleneckResponse; direction: WanDirection }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const tests = sortedTests(data.tests);
   const measured =
-    verdictNumber(data.verdict[direction], 'speed_mbps') ??
+    verdictNumber(data.verdict[direction], 's_mbps') ??
     (direction === 'dl' ? (tests[0]?.downloadMbps ?? null) : (tests[0]?.uploadMbps ?? null));
   const marks = rateMarks({
     measured,
@@ -153,7 +154,7 @@ function RateBar({ data, direction }: { data: WanBottleneckResponse; direction: 
         <li key={mark.key} className="space-y-0.5">
           <div className="flex items-baseline justify-between gap-3 text-2xs">
             <span className="text-muted-foreground">{label(mark.key)}</span>
-            <span className="tabular-nums">{mbit(mark.mbit)}</span>
+            <span className="tabular-nums">{mbit(mark.mbit, lang)}</span>
           </div>
           <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full">
             <div
@@ -184,7 +185,12 @@ interface EvidenceItem {
  * all - so these read "not measured", and that is the honest answer, not a
  * zero.
  */
-function evidenceOf(test: WanBottleneckTest | undefined, direction: WanDirection, t: TranslateFn): EvidenceItem[] {
+function evidenceOf(
+  test: WanBottleneckTest | undefined,
+  direction: WanDirection,
+  t: TranslateFn,
+  lang: string
+): EvidenceItem[] {
   const phase = phaseOf(test, direction);
   const diagnostics = test?.diagnostics ?? null;
   const squeeze = num(phase?.squeeze_per_s);
@@ -198,36 +204,36 @@ function evidenceOf(test: WanBottleneckTest | undefined, direction: WanDirection
     {
       key: 'squeeze',
       label: t('wan.ev_squeeze', 'Přetížení fronty paketů'),
-      value: squeeze === null ? null : `${squeeze}/s`,
+      value: squeeze === null ? null : `${formatNumber(squeeze, lang)}/s`,
     },
     {
       key: 'drops',
       label: t('wan.ev_drops', 'Zahozené pakety při zpracování'),
-      value: drops === null ? null : String(drops),
+      value: drops === null ? null : formatNumber(drops, lang),
     },
   ];
   if (direction === 'dl') {
     items.push({
       key: 'ring',
       label: t('wan.ev_ring_drops', 'Přetečení fronty síťovky'),
-      value: ring === null ? null : String(ring),
+      value: ring === null ? null : formatNumber(ring, lang),
     });
   }
   items.push(
     {
       key: 'retrans',
       label: t('wan.ev_retrans', 'Opakované odeslání'),
-      value: retrans === null ? null : `${retrans} %`,
+      value: retrans === null ? null : formatMetricValue(retrans, '%', lang),
     },
     {
       key: 'background',
       label: t('wan.ev_background', 'Provoz na pozadí'),
-      value: background === null ? null : mbit(background),
+      value: background === null ? null : mbit(background, lang),
     },
     {
       key: 'path',
       label: t('wan.ev_path', 'Ověřeno, že měření šlo přes WAN'),
-      value: verified === null ? null : verified ? t('wan.yes', 'ano') : t('wan.no', 'ne'),
+      value: verified === null ? null : verified ? t('common.yes', 'ano') : t('wan.no', 'ne'),
     }
   );
   return items;
@@ -239,7 +245,7 @@ function EvidenceRow({ label, value }: { label: string; value: React.ReactNode }
   return (
     <div className="flex items-baseline justify-between gap-3">
       <span className="text-muted-foreground">{label}</span>
-      <span className="tabular-nums">{value ?? t('wan.not_measured', 'neměřeno')}</span>
+      <span className="tabular-nums">{value ?? t('common.not_measured', 'neměřeno')}</span>
     </div>
   );
 }
@@ -268,11 +274,11 @@ function weekLine(
     const pct = Math.round((avg / plan) * 100);
     return t(
       'wan.week_avg_plan',
-      { avg: mbit(avg), pct, samples },
-      `Week: average ${mbit(avg)} = ${pct} % of the plan · ${samples}`
+      { avg: mbit(avg, lang), pct, samples },
+      `Week: average ${mbit(avg, lang)} = ${pct} % of the plan · ${samples}`
     );
   }
-  return t('wan.week_avg', { avg: mbit(avg), samples }, `Week: average ${mbit(avg)} · ${samples}`);
+  return t('wan.week_avg', { avg: mbit(avg, lang), samples }, `Week: average ${mbit(avg, lang)} · ${samples}`);
 }
 
 /** The verdict of one direction: its class, one line (or the reason when it is conclusive), and the bars. */
@@ -303,7 +309,7 @@ function DirectionBlock({
         );
   const summary = tests.length > 0 ? weekLine(week, planRate(data.plan, direction), direction, t, lang) : null;
   // Only what was measured stays visible; the rest is in the card's one disclosure.
-  const measured = evidenceOf(tests[0], direction, t).filter((item) => item.value !== null);
+  const measured = evidenceOf(tests[0], direction, t, lang).filter((item) => item.value !== null);
 
   return (
     <section className="border-border rounded-lg border p-3">
@@ -314,7 +320,7 @@ function DirectionBlock({
           <ArrowUp aria-hidden="true" className="text-muted-foreground size-4" />
         )}
         <h3 className="text-sm font-semibold">
-          {direction === 'dl' ? t('wan.download', 'Stahování') : t('wan.upload', 'Odesílání')}
+          {direction === 'dl' ? t('speed.download', 'Stahování') : t('speed.upload', 'Odesílání')}
         </h3>
         <Badge variant={verdictTone(verdict.class)}>{t(verdictClassKey(verdict.class))}</Badge>
         {confKey && <span className="text-muted-foreground text-2xs">{t(confKey)}</span>}
@@ -333,11 +339,6 @@ function DirectionBlock({
           {verdictFlag(verdict, 'no_cpu_headroom') && (
             <p className="text-muted-foreground mt-1 text-2xs">
               {t('wan.flag_no_cpu_headroom', 'Tarif sice vyšel, ale router při tom neměl volné jádro – rezervu nemá.')}
-            </p>
-          )}
-          {verdictFlag(verdict, 'negotiated_below_port_max') && (
-            <p className="text-muted-foreground mt-1 text-2xs">
-              {t('wan.flag_negotiated_below_port_max', 'Port se domluvil na nižší rychlosti, než umí.')}
             </p>
           )}
           <p className="text-muted-foreground mt-1.5 text-2xs">{summary ?? basedOn}</p>
@@ -374,7 +375,7 @@ function CorePhase({ direction, phase }: { direction: WanDirection; phase: Recor
     <div className="space-y-1">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-2xs">
         <span className="font-semibold">
-          {direction === 'dl' ? t('wan.download', 'Stahování') : t('wan.upload', 'Odesílání')}
+          {direction === 'dl' ? t('speed.download', 'Stahování') : t('speed.upload', 'Odesílání')}
           {core === null ? '' : ` · ${t('wan.cpu_core', { n: core }, `core ${core}`)}`}
         </span>
         <span className="tabular-nums">{busy === null ? '—' : `${Math.round(busy)} %`}</span>
@@ -435,7 +436,7 @@ function Unmeasured({ test, cpuReason }: { test: WanBottleneckTest | undefined; 
   const { t, lang } = useLanguage();
   const groups = (['dl', 'ul'] as const).map((direction) => ({
     direction,
-    items: evidenceOf(test, direction, t).filter((item) => item.value === null),
+    items: evidenceOf(test, direction, t, lang).filter((item) => item.value === null),
   }));
   const n = groups.reduce((sum, g) => sum + g.items.length, 0) + (cpuReason ? 1 : 0);
   if (n === 0) return null;
@@ -462,7 +463,7 @@ function Unmeasured({ test, cpuReason }: { test: WanBottleneckTest | undefined; 
           .map((g) => (
             <div key={g.direction} className="space-y-0.5">
               <p className="font-semibold">
-                {g.direction === 'dl' ? t('wan.download', 'Stahování') : t('wan.upload', 'Odesílání')}
+                {g.direction === 'dl' ? t('speed.download', 'Stahování') : t('speed.upload', 'Odesílání')}
               </p>
               {g.items.map((item) => (
                 <EvidenceRow key={item.key} label={item.label} value={null} />
@@ -491,7 +492,7 @@ function PathRow({ label, value }: { label: string; value: React.ReactNode }) {
 
 /** How packets travel through this router: what is on, what is only configured, what shapes them. */
 function PathLine({ data }: { data: WanBottleneckResponse }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const path = data.wanPath;
   const dlSqm = sqmRate(path, 'dl');
   const ulSqm = sqmRate(path, 'ul');
@@ -500,7 +501,7 @@ function PathLine({ data }: { data: WanBottleneckResponse }) {
       ? t('wan.unknown', 'neznámo')
       : dlSqm === null && ulSqm === null
         ? t('wan.off', 'vypnuto')
-        : `↓ ${mbit(dlSqm)} · ↑ ${mbit(ulSqm)}`;
+        : `↓ ${mbit(dlSqm, lang)} · ↑ ${mbit(ulSqm, lang)}`;
 
   return (
     <section className="border-border rounded-lg border p-3 text-2xs">
@@ -508,7 +509,7 @@ function PathLine({ data }: { data: WanBottleneckResponse }) {
       <div className="mt-1.5 space-y-0.5">
         <PathRow
           label={t('wan.path_port', 'WAN port')}
-          value={`${data.linkDev ?? t('wan.unknown', 'neznámo')} · ${mbit(data.linkMbit)}`}
+          value={`${data.linkDev ?? t('wan.unknown', 'neznámo')} · ${mbit(data.linkMbit, lang)}`}
         />
         <PathRow
           label={t('wan.path_steering', 'Rozdělování paketů mezi jádra')}
@@ -695,7 +696,7 @@ function PlanDialog({ data, onSaved }: { data: WanBottleneckResponse; onSaved: (
         {known ? t('wan.plan_edit', 'Upravit tarif') : t('wan.plan_enter', 'Zadat tarif')}
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <DialogContent holdsInput>
           <DialogHeader>
             <DialogTitle>{t('wan.plan_title', 'Rychlost tarifu')}</DialogTitle>
             <DialogDescription className="text-2xs leading-relaxed">

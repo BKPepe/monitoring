@@ -25,19 +25,13 @@ const ASSETS = join(DIST, 'assets');
 /**
  * Strop pro součet skriptů na kritické cestě, v kB.
  *
- * 750 -> 800 v 09/2026: samotná aktualizace knihoven (React, lucide-react,
- * novější bundler) přidala ~35 kB a vrácení kterékoli jedné z nich zpět
- * skončí pořád na 753 kB. Strop tedy neodpovídal skutečnosti, ne že by
- * appka ztloustla nedbalostí. Skutečný kandidát na zmenšení je slovník
- * (247 kB na kritické cestě), ale to je zásah do appky, ne do závislostí.
+ * Never raise it to make room, find the weight instead. It went up from 750 to
+ * 802 kB in September 2026, for newer libraries and a growing dictionary. Then
+ * the build put the English half of the dictionary into a chunk of its own,
+ * and in December it left out the Czech texts that the code says itself
+ * (scripts/i18n-split.ts). That took the path from 791 to 632 kB.
  */
-// 800 -> 801: agent 0.1.9 on top of the live fixes is 142 B over, all dictionary strings; UX wave 2 loads one language.
-// 801 -> 802: the router port panel (phase 1) adds 21 short cs+en dictionary entries, 1.3 kB, all on
-// the critical path because the dictionary is; the panel's own code is in the lazy asset-detail chunk.
-// 802 -> 800 (UX wave 2, PA-5): the build splits the dictionary by language (scripts/i18n-split.ts),
-// the English half is a lazy chunk, and the critical path measured 705 kB. Back to 800 - never raise
-// it again to make room; find the weight instead.
-const CRITICAL_JS_LIMIT_KB = 800;
+const CRITICAL_JS_LIMIT_KB = 700;
 
 /** Strop pro CSS na kritické cestě. Blokuje vykreslení stejně jako skript. */
 const CRITICAL_CSS_LIMIT_KB = 120;

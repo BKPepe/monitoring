@@ -28,7 +28,7 @@ describe('MinecraftCard TPS', () => {
 
   it('shows the values without any advice', () => {
     show({ tps_1m: 20, tps_5m: 19.9, tps_15m: 18.5, tps_error: null });
-    expect(screen.getByText('18.5')).toBeTruthy();
+    expect(screen.getByText('18,5')).toBeTruthy();
     expect(screen.queryByText(/RCON/)).toBeNull();
   });
 });

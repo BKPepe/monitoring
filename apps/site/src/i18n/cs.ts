@@ -172,7 +172,7 @@ const raw: Dict = {
         items: [
           {
             name: 'Odpověď',
-            text: 'Jestli web odpovídá, jak rychle, a když chcete, jestli je na stránce určité slovo.',
+            text: 'Jestli web odpovídá a jak rychle. Když chcete, i jestli je na stránce určitý text, nebo jestli tam naopak není třeba chyba databáze.',
           },
           {
             name: 'Certifikát',
@@ -242,7 +242,7 @@ const raw: Dict = {
         items: [
           {
             name: 'Kam přijdou',
-            text: 'E-\u2060mail, SMS (Twilio nebo SMSbrána.cz), WhatsApp (CallMeBot), Telegram, Discord, Slack, Pushover a PagerDuty.',
+            text: 'E-\u2060mail, SMS (Twilio nebo SMSbrána.cz), WhatsApp (CallMeBot), Telegram, Discord, Slack, Pushover a PagerDuty. V Telegramu má každý vlastní chat.',
           },
           {
             name: 'Méně zpráv',
@@ -334,7 +334,7 @@ const raw: Dict = {
         lineNone:
           'Zatím nevyšlo žádné vydání, takže tlačítko nemá co stáhnout. Do prvního vydání si ho sestavte ze zdrojového kódu podle postupu níže.',
         lineError: 'Poslední verzi se nepodařilo načíst. Tlačítko přesto stáhne poslední vydání, pokud nějaké je.',
-        text: 'Rozbalte `bloodkings-monitoring.zip` a složky `status/` a `app/` nahrajte do kořene webu, většinou je to `public_html/`. Nevynechejte skrytý soubor `app/.htaccess`.',
+        text: 'Rozbalte `bloodkings-monitoring.zip` a složky `status/` a `app/` nahrajte do kořene webu, většinou je to `public_html/`. Nevynechejte skryté soubory `app/.htaccess`, `status/.htaccess`, `status/.user.ini` a `status/uploads/.htaccess`. Programy pro FTP je často neukazují.',
       },
       setup: {
         title: 'Otevřete instalátor',
@@ -372,7 +372,7 @@ const raw: Dict = {
         panel:
           'V administraci hostingu zadejte tenhle příkaz a opakování každou minutu. `USER` je váš účet na hostingu:',
         url: 'Některé hostingy příkaz nespustí a místo něj volají adresu. Celou, i s klíčem, ji ukáže instalátor a potom aplikace v části Nastavení → Obecné:',
-        crontab: 'Na vlastním serveru přidejte příkaz do crontabu, i s hvězdičkami:',
+        crontab: 'Na vlastním serveru přidejte příkaz do crontabu uživatele, pod kterým běží web, i s hvězdičkami:',
       },
       source: {
         title: 'Sestavit ze zdrojového kódu',
@@ -471,6 +471,7 @@ const raw: Dict = {
     releases: {
       title: 'Vydání',
       waiting: 'Načítám vydání…',
+      noScript: 'Seznam vydání potřebuje JavaScript, který v tomhle prohlížeči neběží.',
       old: 'GitHub teď neodpovídá. Seznam je z {date}, novější vydání v něm může chybět.',
       none: 'Zatím nevyšla žádná verze.',
       error: 'Vydání se nepodařilo načíst.',

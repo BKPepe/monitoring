@@ -9,10 +9,12 @@ import { useLanguage } from '@/context/language-context';
 import type { DayUptime } from '@/data/model';
 import { formatDuration, formatNumber } from '@/lib/metric-format';
 import { monitorTypeLabel } from '@/lib/monitor-type';
+import type { ReportPeriod } from '@/lib/report-period';
 import { cn, formatPercentValue } from '@/lib/utils';
+import { coverageStart, formatCoverageDay } from '@/lib/window-coverage';
 import { SlaDetail, type MonitorSla } from './sla-detail';
 
-/** The 30-day strips of every row, fetched once for the table. */
+/** The day strips of every row, fetched once for the table. */
 export type StripsState =
   { status: 'loading' } | { status: 'error' } | { status: 'ready'; series: Record<string, DayUptime[]> };
 
@@ -30,7 +32,7 @@ function worstFirst(a: MonitorSla, b: MonitorSla): number {
 
 /**
  * The SLA report as one table (W2-7): type, name, SLA, downtime against the
- * goal's allowance, incidents and the last 30 days, worst first.
+ * goal's allowance, incidents and the days one by one, worst first.
  *
  * Fifteen bordered cards used to say this, each with its own 90-100 % bar
  * whose scale was printed fifteen times, and the bar ranked nothing: every
@@ -41,13 +43,20 @@ function worstFirst(a: MonitorSla, b: MonitorSla): number {
 export function SlaTable({
   rows,
   slaGoal,
-  days,
+  period,
+  windowStart,
+  coveredFrom,
   strips,
+  stripsTitle,
 }: {
   rows: MonitorSla[];
   slaGoal: number;
-  days: number;
+  period: ReportPeriod;
+  windowStart?: string | null;
+  /** The first measured day of the whole report, when the page above already says it. */
+  coveredFrom: string | null;
   strips: StripsState;
+  stripsTitle: string;
 }) {
   const { t, lang } = useLanguage();
   const [open, setOpen] = React.useState<number | null>(null);
@@ -83,8 +92,8 @@ export function SlaTable({
             <TableHead className="text-right whitespace-normal">
               {t('reports.col_budget', 'Výpadek z rozpočtu')}
             </TableHead>
-            <TableHead className="hidden text-right sm:table-cell">{t('reports.col_incidents', 'Incidenty')}</TableHead>
-            <TableHead className="hidden lg:table-cell">{t('reports.col_days', 'Posledních 30 dní')}</TableHead>
+            <TableHead className="hidden text-right sm:table-cell">{t('nav.incidents', 'Incidenty')}</TableHead>
+            <TableHead className="hidden lg:table-cell">{stripsTitle}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -94,7 +103,8 @@ export function SlaTable({
             const budget = item.budgetMinutes;
             const overBudget = budget != null && item.outageMinutes != null && item.outageMinutes > budget;
             const expanded = open === item.id;
-            const days30 = strips.status === 'ready' ? strips.series[String(item.id)] : undefined;
+            const cells = strips.status === 'ready' ? strips.series[String(item.id)] : undefined;
+            const from = coverageStart(item.since, windowStart);
             const detailId = `sla-detail-${item.id}`;
             return (
               <React.Fragment key={item.id}>
@@ -125,6 +135,16 @@ export function SlaTable({
                         )}
                       />
                     </button>
+                    {/* A service added yesterday has its 100 % from one day. */}
+                    {from && from !== coveredFrom && (
+                      <span className="text-muted-foreground text-3xs block">
+                        {t(
+                          'reports.row_since',
+                          { date: formatCoverageDay(from, lang) },
+                          `měří se od ${formatCoverageDay(from, lang)}`
+                        )}
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell
                     className={cn('text-right font-semibold whitespace-nowrap tabular-nums', missed && 'text-down')}
@@ -153,9 +173,9 @@ export function SlaTable({
                     {item.incidentCount == null ? '—' : formatNumber(item.incidentCount, lang, 0)}
                   </TableCell>
                   <TableCell className="hidden lg:table-cell">
-                    {days30 && days30.length > 0 ? (
+                    {cells && cells.length > 0 ? (
                       <DayStrip
-                        days={days30}
+                        days={cells}
                         size="sm"
                         detail="caption"
                         label={t('reports.strip_label', { name: item.name }, `Dostupnost ${item.name} po dnech`)}
@@ -170,7 +190,7 @@ export function SlaTable({
                   className={cn('hover:bg-transparent', expanded ? 'table-row' : 'hidden print:table-row')}
                 >
                   <TableCell colSpan={columns} className="bg-secondary/20">
-                    <SlaDetail item={item} days={days} />
+                    <SlaDetail item={item} period={period} />
                   </TableCell>
                 </TableRow>
               </React.Fragment>

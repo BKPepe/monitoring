@@ -178,7 +178,7 @@ describe('Router: karty nahlášené vlastníkem', () => {
   });
 
   it('LTE: RSRP -101 dBm čte řádek Síť slovem „špatný“ a úložiště ho nevypisuje (W1-C1, W2-3)', async () => {
-    details = { ...baseDetails, lte_rsrp: -101, lte_rsrq: -9, lte_sinr: 15 };
+    details = { ...baseDetails, storage_disks: [], lte_rsrp: -101, lte_rsrq: -9, lte_sinr: 15 };
     renderDetail();
     // The service chips of the old third tab are rows of the Network tab's
     // sections now (W2-3); the storage tab keeps only the disks.

@@ -37,14 +37,17 @@ function serveSettings(settings: Record<string, string>) {
   );
 }
 
-async function openTab(name: RegExp) {
+const page = (address = '/settings') =>
   render(
     <LanguageProvider>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[address]}>
         <SettingsPage />
       </MemoryRouter>
     </LanguageProvider>
   );
+
+async function openTab(name: RegExp) {
+  page();
   fireEvent.click(await screen.findByRole('button', { name }));
 }
 
@@ -133,6 +136,34 @@ describe('Nastavení → Notifikace: kanály po řádcích (W2-11)', () => {
     const status = await within(row('Discord Webhook')).findByRole('status');
     expect(status.textContent).toContain('Test selhal.');
     expect(status.textContent).toContain('HTTP 404');
+  });
+
+  it('Telegramu stačí token bota, Test patří ke společnému chatu', async () => {
+    serveSettings({ telegram_bot_token: '••••••1234', telegram_chat_id: '' });
+    await openTab(/Notifikace/);
+    expect(within(row('Telegram')).getByText('Nastaveno')).toBeTruthy();
+    expect(within(row('Telegram')).queryByRole('button', { name: 'Test' })).toBeNull();
+    cleanup();
+    serveSettings({ telegram_bot_token: '••••••1234', telegram_chat_id: '-1001' });
+    await openTab(/Notifikace/);
+    expect(within(row('Telegram')).getByRole('button', { name: 'Test' })).toBeTruthy();
+    cleanup();
+    // A chat without a bot sends nothing.
+    serveSettings({ telegram_bot_token: '', telegram_chat_id: '-1001' });
+    await openTab(/Notifikace/);
+    expect(within(row('Telegram')).getByText('Nenastaveno')).toBeTruthy();
+  });
+
+  it('odkaz z profilu otevře rovnou Telegram a po uložení tokenu vede zpátky', async () => {
+    serveSettings({ telegram_bot_token: '' });
+    page('/settings#telegram');
+    expect(await screen.findByLabelText('Token bota')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Propojit svůj chat v profilu' })).toBeNull();
+    cleanup();
+    serveSettings({ telegram_bot_token: '••••••1234' });
+    page('/settings#telegram');
+    const back = await screen.findByRole('link', { name: 'Propojit svůj chat v profilu' });
+    expect(back.getAttribute('href')).toBe('/profile#telegram');
   });
 
   it('limit agenta a registrační token jsou v Obecné, ne v Notifikacích', async () => {

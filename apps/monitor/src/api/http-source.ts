@@ -1,7 +1,7 @@
 import { windowFor } from '@/lib/chart-window';
 import { metricTone } from '@/lib/metric-tone';
 import { insertGaps } from '@/lib/series-gaps';
-import { uiLang, uiText } from './ui-text';
+import { uiLang, uiText, unreadableText } from './ui-text';
 import type {
   ChartData,
   MetricDetail,
@@ -99,7 +99,7 @@ interface MetricSeriesBatchResponse {
 }
 
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  return readOk<T>(await fetch(`${STATUS_API}/${path}`, { signal }), path);
+  return readOk<T>(await fetch(`${STATUS_API}/${path}`, { signal }));
 }
 
 /**
@@ -109,11 +109,18 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
  * string. Read as data, that empty list became "no data" in the charts, so a
  * named error is a failure whatever the status code says (W1-A5).
  */
-async function readOk<T>(res: Response, path: string): Promise<T> {
-  if (!res.ok) throw new Error(`${path} → HTTP ${res.status}`);
-  const body = (await res.json()) as T;
-  const named = (body as { error?: unknown } | null)?.error;
-  if (typeof named === 'string' && named !== '') throw new Error(named);
+async function readOk<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    // The sentence of the server. A page printed the address of its request
+    // instead. A bare code ("database_unavailable") is no sentence either.
+    const said = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
+    const sentence = said?.message || said?.error;
+    throw new Error(sentence && /\s/.test(sentence) ? sentence : `HTTP ${res.status}`);
+  }
+  const body = await res.json().catch(() => {
+    throw new Error(unreadableText(res.status));
+  });
+  if (typeof body?.error === 'string' && body.error !== '') throw new Error(body.error);
   return body;
 }
 
@@ -238,9 +245,10 @@ export const httpMetricsSource = {
     return validCharts;
   },
 
-  async getMetricDetail(monitorId: number, metric: string): Promise<MetricDetail> {
+  /** @param days How far back its events go. */
+  async getMetricDetail(monitorId: number, metric: string, days: number): Promise<MetricDetail> {
     return getJson<MetricDetail>(
-      `api.php?action=metric_detail&monitor_id=${monitorId}&metric=${encodeURIComponent(metric)}&lang=${uiLang()}`
+      `api.php?action=metric_detail&monitor_id=${monitorId}&metric=${encodeURIComponent(metric)}&days=${days}&lang=${uiLang()}`
     );
   },
 

@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { useLanguage } from '@/context/language-context';
+import { ErrorState } from '@/components/ui/states';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { formatMetricValue } from '@/lib/metric-format';
 
 interface Sample {
   at: string;
@@ -39,34 +41,29 @@ export function ProcessCulprits({
   /** Centre of the window, unix seconds. `null` = nothing picked yet. */
   at: number | null;
 }) {
-  const { t } = useLanguage();
-  const [data, setData] = React.useState<Response | null>(null);
-  const [loading, setLoading] = React.useState(false);
+  const { t, lang } = useLanguage();
+  const [attempt, setAttempt] = React.useState(0);
+  // The answer is kept with what it answers, so another moment starts as "being
+  // looked up" and not with the processes of the one before. Null = it failed.
+  const question = `${monitorId}|${kind}|${at}|${attempt}`;
+  const [answer, setAnswer] = React.useState<{ of: string; data: Response | null } | null>(null);
 
   React.useEffect(() => {
-    if (at === null) {
-      setData(null);
-      return;
-    }
+    if (at === null) return;
     let active = true;
-    setLoading(true);
+    const keep = (data: Response | null) => {
+      if (active) setAnswer({ of: question, data });
+    };
     fetch(`/status/api.php?action=process_history&monitor_id=${monitorId}&kind=${kind}&at=${at}&radius=10`, {
       credentials: 'include',
     })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((d: Response) => {
-        if (active) setData(d);
-      })
-      .catch(() => {
-        if (active) setData(null);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+      .then(keep)
+      .catch(() => keep(null));
     return () => {
       active = false;
     };
-  }, [monitorId, kind, at]);
+  }, [monitorId, kind, at, question]);
 
   if (at === null) {
     return (
@@ -76,12 +73,15 @@ export function ProcessCulprits({
     );
   }
 
-  if (loading) {
+  if (answer?.of !== question) {
     return <p className="text-muted-foreground text-2xs">{t('culprits.loading', 'Hledám, co běželo…')}</p>;
   }
 
-  if (!data) {
-    return <p className="text-muted-foreground text-2xs">{t('culprits.failed', 'Nepodařilo se načíst.')}</p>;
+  const data = answer.data;
+  if (data === null) {
+    return (
+      <ErrorState message={t('culprits.failed', 'Nepodařilo se načíst.')} onRetry={() => setAttempt((n) => n + 1)} />
+    );
   }
 
   // Three different reasons for an empty table, and they mean different things.
@@ -91,7 +91,7 @@ export function ProcessCulprits({
     return (
       <p className="text-muted-foreground text-2xs leading-relaxed">
         {t(
-          'culprits.disabled',
+          'proctop.disabled',
           'Historie procesů je vypnutá (Nastavení → Obecné → Historie procesů), takže tuhle otázku zatím zodpovědět nejde.'
         )}
       </p>
@@ -132,9 +132,9 @@ export function ProcessCulprits({
       <Table dense>
         <TableHeader>
           <TableRow>
-            <TableHead>{t('culprits.process', 'Proces')}</TableHead>
+            <TableHead>{t('asset.process', 'Proces')}</TableHead>
             <TableHead>CPU</TableHead>
-            <TableHead>{t('culprits.memory', 'Paměť')}</TableHead>
+            <TableHead>{t('proctop.ram', 'Paměť')}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -146,8 +146,8 @@ export function ProcessCulprits({
               </TableCell>
               {/* A dash means the agent did not report that dimension for
                   this process - not that it used nothing. */}
-              <TableCell className="tabular-nums">{r.cpu === null ? '—' : `${r.cpu} %`}</TableCell>
-              <TableCell className="tabular-nums">{r.ram === null ? '—' : `${r.ram} MB`}</TableCell>
+              <TableCell className="tabular-nums">{formatMetricValue(r.cpu, '%', lang)}</TableCell>
+              <TableCell className="tabular-nums">{formatMetricValue(r.ram, 'MB', lang)}</TableCell>
             </TableRow>
           ))}
         </TableBody>

@@ -24,10 +24,10 @@ installStaleBuildRecovery(__APP_VERSION__);
 const rootElement = document.getElementById('root');
 if (!rootElement) throw new Error('Chybí #root — zkontroluj index.html.');
 
-const render = () =>
+const render = (noEnglish = false) =>
   createRoot(rootElement).render(
     <StrictMode>
-      <LanguageProvider>
+      <LanguageProvider noEnglish={noEnglish}>
         <TooltipProvider delayDuration={200}>
           <RouterProvider router={router} />
         </TooltipProvider>
@@ -37,7 +37,12 @@ const render = () =>
 
 // An English session waits for the English half of the dictionary before the
 // first paint, so it never flashes Czech; a Czech one renders at once. If the
-// half cannot be loaded, the page still renders - in Czech - rather than not at all.
+// half cannot be loaded, the page still renders - in Czech, and says so - rather
+// than not at all.
 const languageReady = prepareLanguage(readInitialLanguage());
-if (languageReady) languageReady.then(render, render);
+if (languageReady)
+  languageReady.then(
+    () => render(),
+    () => render(true)
+  );
 else render();

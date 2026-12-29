@@ -64,7 +64,7 @@ describe('Prometheus token v Nastavení (W2-7)', () => {
     press('Vygenerovat nový');
     await screen.findByText(/token=abcd1234$/);
     press('Kopírovat URL metrik');
-    expect(await screen.findByRole('button', { name: 'Zkopírováno!' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Zkopírováno' })).toBeTruthy();
     expect(submit).not.toHaveBeenCalled();
   });
 

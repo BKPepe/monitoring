@@ -3,12 +3,13 @@ import { Link } from 'react-router';
 import { PageHeader } from '@/components/layout/page-header';
 import { usePageChrome } from '@/components/layout/shell-context';
 import { Globe, Plus, ExternalLink, ShieldCheck, Activity, Clock, Lock, Server, CircleX } from 'lucide-react';
-import { apiBody, appApi } from '@/api/app-api';
+import { ApiError, apiAnswer, appApi } from '@/api/app-api';
 import { useSession } from '@/api/use-session';
 import { useLanguage } from '@/context/language-context';
 import { certificateProblem } from '@/lib/certificate';
 import { everyWhileVisible } from '@/lib/every-while-visible';
 import { pluralForm } from '@/lib/plural';
+import { hostingLabel, hostingUsage } from '@/lib/hosting-usage';
 import { formatNumber } from '@/lib/metric-format';
 import { LoadingState, ErrorState } from '@/components/ui/states';
 import { Button } from '@/components/ui/button';
@@ -51,6 +52,7 @@ export function WebsitesPage() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [newName, setNewName] = useState('');
   const [newUrl, setNewUrl] = useState('');
+  const [newPublic, setNewPublic] = useState(true);
   const [saving, setSaving] = useState(false);
   const [slaGoal, setSlaGoal] = useState<number | null>(null);
   const [slaByMonitor, setSlaByMonitor] = useState<
@@ -175,16 +177,23 @@ export function WebsitesPage() {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: 0, name: newName, type: 'web', target: formattedUrl }),
+        body: JSON.stringify({
+          id: 0,
+          name: newName,
+          type: 'web',
+          target: formattedUrl,
+          // Left out, the type decides, and a website is public.
+          ...(newPublic ? {} : { is_public: false }),
+        }),
       });
-      const data = await apiBody(res);
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      await apiAnswer(res);
       setNewName('');
       setNewUrl('');
+      setNewPublic(true);
       setShowAddModal(false);
       reload();
-    } catch {
-      setSaveError(t('websites.save_error', 'Web se nepodařilo uložit.'));
+    } catch (err) {
+      setSaveError(err instanceof ApiError ? err.message : t('websites.save_error', 'Web se nepodařilo uložit.'));
     } finally {
       setSaving(false);
     }
@@ -207,7 +216,7 @@ export function WebsitesPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={t('websites.page_title', 'Weby a HTTP')}
+        title={t('nav.websites', 'Weby a HTTP')}
         // cPanel statistics appear only where a cPanel token is set, so the
         // subtitle no longer promises them on every install (W2-10).
         subtitle={t(
@@ -407,6 +416,15 @@ export function WebsitesPage() {
                 />
               </label>
             </div>
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold max-sm:min-h-11">
+              <input
+                type="checkbox"
+                checked={newPublic}
+                onChange={(e) => setNewPublic(e.target.checked)}
+                className="border-border rounded"
+              />
+              {t('infra.public_label', 'Zobrazit na veřejné stavové stránce')}
+            </label>
             <div className="flex items-center justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setShowAddModal(false)}>
                 {t('common.cancel', 'Zrušit')}
@@ -458,7 +476,7 @@ export function WebsitesPage() {
                     <p className="figure mt-1 text-lg font-semibold">
                       {web.response_time != null ? (
                         <>
-                          {web.response_time}
+                          {formatNumber(web.response_time, lang, 0)}
                           <span className="text-muted-foreground font-sans text-xs font-medium"> ms</span>
                         </>
                       ) : (
@@ -562,15 +580,15 @@ export function WebsitesPage() {
                           )}
                         </p>
                         <div className="mt-1 grid grid-cols-3 gap-2">
-                          {cell(t('websites.sla_7d', '7 dní'), sla.sla7)}
-                          {cell(t('websites.sla_30d', '30 dní'), sla.sla30)}
+                          {cell(t('common.days_7', '7 dní'), sla.sla7)}
+                          {cell(t('common.days_30', '30 dní'), sla.sla30)}
                           {/* Until the history exceeds a year, the real range is
                               written - "a year" over 47 days of data would be fiction. */}
                           {cell(
                             sla.longTermDays == null || sla.longTermDays >= 365
                               ? t('websites.sla_365d', 'rok')
                               : sla.longTermDays <= 1
-                                ? t('websites.sla_today', 'dnes')
+                                ? t('public.today', 'dnes')
                                 : pluralForm(lang, sla.longTermDays) === 'few'
                                   ? t('websites.sla_since_few', { days: sla.longTermDays }, `${sla.longTermDays} dny`)
                                   : t('websites.sla_since', { days: sla.longTermDays }, `${sla.longTermDays} dní`),
@@ -586,7 +604,7 @@ export function WebsitesPage() {
                   <div role="alert" className="bg-down/10 border-down/40 space-y-0.5 rounded-lg border p-2.5 text-2xs">
                     <p className="text-down flex items-center gap-1 font-bold">
                       <CircleX className="size-3 shrink-0" aria-hidden="true" />
-                      {t('websites.cpanel_error', 'Sběr cPanel statistik selhává')}
+                      {t('asset.cpanel_error_title', 'Sběr cPanel statistik selhává')}
                     </p>
                     <p className="text-down font-mono">{web.details.cpanel_stats_error.error}</p>
                   </div>
@@ -629,21 +647,12 @@ export function WebsitesPage() {
                       })()}
                     </div>
                     <div className="grid grid-cols-2 gap-1.5">
-                      {(
-                        [
-                          ['disk', t('websites.disk_label', 'Disk:'), web.details.cpanel_stats.disk?.formatted],
-                          ['ram', t('websites.ram_label', 'RAM:'), web.details.cpanel_stats.memory?.formatted],
-                          ['db', t('websites.mysql_label', 'MySQL:'), web.details.cpanel_stats.database?.formatted],
-                          [
-                            'bw',
-                            t('websites.bandwidth_label', 'Bandwidth:'),
-                            web.details.cpanel_stats.bandwidth?.formatted,
-                          ],
-                        ] as const
-                      ).map(([key, label, value]) => (
+                      {(['disk', 'memory', 'database', 'bandwidth'] as const).map((key) => (
                         <div key={key}>
-                          <span className="text-muted-foreground">{label} </span>
-                          <span className="figure font-semibold">{value ?? '—'}</span>
+                          <span className="text-muted-foreground">{hostingLabel(key, t)}: </span>
+                          <span className="figure font-semibold">
+                            {hostingUsage(key, web.details!.cpanel_stats[key], lang, t) ?? '—'}
+                          </span>
                         </div>
                       ))}
                     </div>

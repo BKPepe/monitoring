@@ -15,6 +15,7 @@ require_once __DIR__ . '/assert_helpers.php';
 // The whole library, as the app loads it: a renamed or removed function is an
 // error at its call below, not a block of checks that quietly stops running.
 require_once __DIR__ . '/../functions.php';
+require_once __DIR__ . '/../lang.php';
 
 // --- The loader itself: a name it cannot find stops the run -----------------
 // It used to skip such a name without a sound, so a renamed function took its
@@ -31,7 +32,7 @@ check_true('neznámé jméno v načítání funkcí shodí běh', $loader_error 
 
 // The library reads its settings through db.php. Nothing is stored here, so
 // each one answers its default until a test puts it into $system_settings.
-bk_test_load_functions(__DIR__ . '/../db.php', ['get_setting', 'bk_settings_defaults', 'bk_monitor_details', 'bk_password_mark', 'bk_session_role']);
+bk_test_load_functions(__DIR__ . '/../db.php', ['get_setting', 'bk_settings_defaults', 'bk_monitor_details', 'bk_password_mark', 'bk_session_role', 'bk_config_output_excerpt', 'bk_request_is_https']);
 
 // --- functions.php is a library, bootstrap.php starts the app ----------------
 // functions.php set a session ini value, required db.php (config.php, the
@@ -63,14 +64,14 @@ $boot_users = [];
 $lib_users = [];
 foreach (glob(__DIR__ . '/../*.php') ?: [] as $entry) {
     $entry_src = (string)file_get_contents($entry);
-    if (preg_match("~require(_once)?\\s+__DIR__\\s*\\.\\s*'/(functions|alerts)\\.php'~", $entry_src)) {
+    if (preg_match("~require(_once)?\\s+__DIR__\\s*\\.\\s*'/(functions|telegram|alerts)\\.php'~", $entry_src)) {
         $lib_users[] = basename($entry);
     }
     if (preg_match("~require(_once)?\\s+__DIR__\\s*\\.\\s*'/bootstrap\\.php'~", $entry_src)) {
         $boot_users[] = basename($entry);
     }
 }
-check('functions.php a alerts.php načítá jen bootstrap.php, žádná stránka napřímo', $lib_users, ['bootstrap.php']);
+check('functions.php, telegram.php a alerts.php načítá jen bootstrap.php, žádná stránka napřímo', $lib_users, ['bootstrap.php']);
 check('každá stránka a endpoint s funkcemi startuje přes bootstrap.php', $boot_users,
     ['admin.php', 'agent_api.php', 'api.php', 'cron.php', 'index.php', 'monitor.php', 'node_api.php', 'rss.php']);
 // heartbeat.php, metrics.php and health.php need the database alone: none may
@@ -97,7 +98,8 @@ check('heartbeat.php, metrics.php a health.php nesahají na nic z functions.php,
 // status it set and what went to the error log (stderr on the command line).
 $api_answer = function (string $call, string $action = 'zkouska'): array {
     $php = 'require ' . var_export(__DIR__ . '/assert_helpers.php', true) . ';'
-        . 'bk_test_load_functions(' . var_export(__DIR__ . '/../api.php', true) . ', ["bk_api_json", "bk_api_error", "bk_api_printable"]);'
+        . 'require ' . var_export(__DIR__ . '/../functions.php', true) . ';'
+        . 'bk_test_load_functions(' . var_export(__DIR__ . '/../api.php', true) . ', ["bk_api_json", "bk_api_said", "bk_api_error", "bk_api_fail", "bk_api_printable"]);'
         . '$action = ' . var_export($action, true) . ';'
         . 'register_shutdown_function(function () { fwrite(STDERR, "\nHTTP=" . http_response_code()); });'
         . $call . ';';
@@ -125,6 +127,14 @@ check('nezakódovatelná odpověď je 500 s chybou, ne prázdná 200',
     [$api_code, $api_body], [500, $api_pair(['error' => 'Odpověď serveru se nepodařilo sestavit.'])]);
 check_true('a log řekne proč (' . $api_log . ')', str_contains($api_log, 'HTTP 200 answer not encoded: Malformed UTF-8')
     && str_contains($api_log, 'HTTP 500: Odpověď serveru se nepodařilo sestavit.'));
+// The page that asked in English gets the sentence in English, and the log of
+// the server keeps the Czech one, which is the one to look for in the code.
+check('anglické stránce anglicky, do logu česky', $api_answer('$GLOBALS["BK_LANG"] = "en"; bk_api_error(500, "Účet se nepodařilo založit.", ["id" => 7])'),
+    [500, $api_pair(['error' => 'The account could not be created.', 'id' => 7]), '[api.php action=zkouska] HTTP 500: Účet se nepodařilo založit.']);
+check('nepovedené čtení nechá kód a přeloží větu', $api_answer('$GLOBALS["BK_LANG"] = "en"; bk_api_fail("users_failed", 500, new Exception("sloupec"), "Seznam uživatelů se nepodařilo načíst.")'),
+    [500, $api_pair(['error' => 'users_failed', 'message' => 'The list of users could not be loaded.']), '[api.php action=zkouska] users_failed: sloupec']);
+check('větu bez angličtiny pošle, jak je', $api_answer('$GLOBALS["BK_LANG"] = "en"; bk_api_error(400, "Tuhle větu nikdo nepřeložil.")')[1],
+    $api_pair(['error' => 'Tuhle větu nikdo nepřeložil.']));
 // $action comes from the query string unchecked, and the unknown-action
 // sentence carries it: invalid UTF-8 in it makes that answer unencodable,
 // which logs the action twice. A newline in it wrote lines of the caller's
@@ -132,7 +142,7 @@ check_true('a log řekne proč (' . $api_log . ')', str_contains($api_log, 'HTTP
 $api_forged = "x\xB1\n[api.php action=save_user] HTTP 500: podvrh\r\x1B" . str_repeat('y', 300);
 $api_shown = 'x\xB1\x0A[api.php action=save_user] HTTP 500: podvrh\x0D\x1B' . str_repeat('y', 52) . '…';
 check('akce z požadavku jde do logu opsaná v \xNN a zkrácená, žádný řádek navíc',
-    $api_answer('bk_api_error(400, sprintf(\'Neznámá akce „%s".\', $action))', $api_forged),
+    $api_answer('bk_api_error(400, bk_say(\'Neznámá akce „%s".\', $action))', $api_forged),
     [500, $api_pair(['error' => 'Odpověď serveru se nepodařilo sestavit.']),
         "[api.php action={$api_shown}] HTTP 400 answer not encoded: Malformed UTF-8 characters, possibly incorrectly encoded\n"
         . "[api.php action={$api_shown}] HTTP 500: Odpověď serveru se nepodařilo sestavit."]);
@@ -140,6 +150,80 @@ bk_test_load_functions(__DIR__ . '/../api.php', ['bk_api_printable']);
 check('akce z požadavku: obyčejný název zůstane, jiný typ se jen pojmenuje, 100 bajtů se nezkrátí',
     [bk_api_printable('save_user'), bk_api_printable(['x']), bk_api_printable(str_repeat('a', 100))],
     ['save_user', 'array', str_repeat('a', 100)]);
+
+// --- bk_say: every sentence of the API has its English -----------------------
+// The code says it in Czech and lang/api.en.php holds its English. Nothing but
+// this test keeps the two together: a new refusal without its English would
+// speak Czech to an English page, and nobody would notice.
+$as_map = require __DIR__ . '/../lang/api.en.php';
+$as_czech = '/[áčďéěíňóřšťúůýžÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ„“]/u';
+// Kept in Czech on purpose: history and logs are stored in one language, and a
+// category is a name the monitor keeps.
+$as_stored = ['bk_audit_log', 'log_monitor_event', 'error_log', 'bk_incident_update_add', 'bk_incident_close', 'prepare'];
+$as_kept = ["'Webové Portály & API'", "'Komunikační & Herní Servery'", "'Síťová Infrastruktura & Routery'", "'Ostatní'",
+    // the badge has both languages beside each other, the rest are the parts of a line in the audit log
+    "'výpadek'", "'zhoršeno'", "'údržba'", "'neznámý'", "'vše online'", "'telefon změněn'", 'jméno ', 'přístup k monitorům: '];
+$as_said = $as_loose = [];
+foreach (['api.php', 'functions.php'] as $as_file) {
+    $as_calls = [];
+    $as_tokens = array_values(array_filter(token_get_all((string)file_get_contents(__DIR__ . '/../' . $as_file)),
+        fn ($tok): bool => !is_array($tok) || !in_array($tok[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)));
+    foreach ($as_tokens as $as_i => $as_tok) {
+        $as_text = is_array($as_tok) ? $as_tok[1] : $as_tok;
+        if ($as_text === '(') {
+            $as_before = $as_tokens[$as_i - 1] ?? '';
+            $as_calls[] = is_array($as_before) ? $as_before[1] : '';
+        } elseif ($as_text === ')') {
+            array_pop($as_calls);
+        } elseif (is_array($as_tok) && in_array($as_tok[0], [T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE], true)) {
+            $as_helper = array_intersect($as_calls, ['bk_api_error', 'bk_api_fail', 'bk_require_row', 'bk_require_fit', 'bk_say']) !== [];
+            $as_whole = $as_tok[0] === T_CONSTANT_ENCAPSED_STRING;
+            $as_is_czech = preg_match($as_czech, $as_text) === 1;
+            // A sentence or a name of a field, not a key or a code.
+            $as_for_people = $as_is_czech || preg_match('/^.[A-Z]|[a-z] [a-z]/', $as_text) === 1;
+            if (array_intersect($as_calls, $as_stored) !== [] || in_array($as_text, $as_kept, true) || (!$as_helper && ($as_file !== 'api.php' || !$as_is_czech))) {
+                continue;
+            }
+            if ($as_whole && $as_for_people) {
+                $as_said[] = (string)eval("return {$as_text};");
+            } elseif (!$as_whole && $as_is_czech) {
+                $as_loose[] = "{$as_file}:{$as_tok[2]} {$as_text}";
+            }
+        }
+    }
+}
+// These read the same in both languages.
+$as_same = ['E-mail', 'Port', 'RCON port', 'FileTransfer port', 'ServerQuery port', 'Discord webhook URL', 'Slack webhook URL', 'Telegram bot token', 'Telegram chat ID', 'SMTP Port'];
+bk_test_load_functions(__DIR__ . '/../db.php', ['bk_settings_whole_number_keys']);
+$as_said = array_values(array_unique([...$as_said, ...array_values(bk_settings_whole_number_keys())]));
+check('každá věta API má angličtinu', array_values(array_diff($as_said, array_keys($as_map), $as_same)), []);
+check('a žádná angličtina nepatří k větě, kterou nikdo neříká', array_values(array_diff(array_keys($as_map), $as_said)), []);
+check('věta s hodnotou je vzor pro bk_say(), ne slepený text', $as_loose, []);
+$as_slots = function (string $text): array {
+    preg_match_all('/%(?!%)./', $text, $m);
+    return $m[0];
+};
+check('hodnoty stojí v obou jazycích ve stejném pořadí', array_keys(array_filter($as_map,
+    fn (string $en, string $cs): bool => $as_slots($en) !== $as_slots($cs), ARRAY_FILTER_USE_BOTH)), []);
+check('angličtina je bez češtiny', array_values(preg_grep($as_czech, $as_map)), []);
+check('věty API jsou v obou jazycích bez středníků', array_values(preg_grep('/;/', [...array_keys($as_map), ...array_values($as_map)])), []);
+check('bk_say: česky beze změny, anglicky ze slovníku a s hodnotami', [bk_say('Monitor nenalezen.'), bk_say('Pole „%s“ musí být celé číslo.', bk_say('Hodina odeslání')),
+    ...bk_with_email_lang('en', fn (): array => [bk_say('Monitor nenalezen.'), bk_say('Pole „%s“ musí být celé číslo.', bk_say('Hodina odeslání')), bk_say('Nepřeložené %s', 'x')])],
+    ['Monitor nenalezen.', 'Pole „Hodina odeslání“ musí být celé číslo.', 'Monitor not found.', 'The field "Hour of the day" must be a whole number.', 'Nepřeložené x']);
+check('hodnota se znakem % větu nerozbije', bk_say('Neznámá akce „%s".', '100%s'), 'Neznámá akce „100%s".');
+// What the helpers of functions.php answer with, in every branch.
+$as_answers = fn (): array => [
+    ...array_map('bk_validate_import_target', ['', '192.168.1.5', 'router.lan', 'localhost', 'a_b.example', 'donald']),
+    bk_page_texts_refused(str_repeat('a', 256), null), bk_page_texts_refused('Blood Kings', 'Kings'),
+    ...array_map(fn (array $plan): mixed => bk_discovered_service_plan(...$plan)['blocked'], [
+        [['type' => 'port', 'port' => 5], ['type' => 'heartbeat'], []], [['type' => 'neco', 'target' => '8.8.8.8'], ['type' => 'web', 'target' => 'https://example.test'], []],
+        [['type' => 'port', 'port' => 5, 'evidence' => ['config']], ['type' => 'vps'], []]]),
+    ...array_map(fn (array $counts): string => bk_digest_result_message('monthly', $counts + ['error' => ''], $counts['total'] === 1 ? 'fallback' : 'smtp')['message'], [
+        ['sent' => 0, 'total' => 0], ['sent' => 0, 'total' => 2, 'error' => 'SMTP'], ['sent' => 1, 'total' => 2, 'error' => 'SMTP'], ['sent' => 1, 'total' => 1], ['sent' => 2, 'total' => 2]]),
+];
+check('pomocníci mluví anglicky ve všech větvích', array_values(array_filter(bk_with_email_lang('en', $as_answers),
+    fn (?string $answer): bool => $answer === null || $answer === '' || preg_match($as_czech, $answer) === 1)), []);
+check('a česky odpoví jinak než anglicky', array_intersect(array_map('strval', $as_answers()), array_map('strval', bk_with_email_lang('en', $as_answers))), []);
 
 // --- find_dead_code.php: what counts as a use -------------------------------
 // The finder runs over a small tree of its own. A PHP function named only in a
@@ -248,6 +332,17 @@ check_true('ani s portem', bk_validate_import_target('turris:53') !== null);
 check('adresa s cestou a bez schématu projde', bk_validate_import_target('example.com/status'), null);
 check('hostitel z cíle monitoru', array_map('bk_target_host', ['https://example.com:8443/x?y=1', 'ts.example.org:8200', '[2a06:98c1::3]:53',
     '2a06:98c1:3120::3', ' example.com ', '']), ['example.com', 'ts.example.org', '2a06:98c1::3', '2a06:98c1:3120::3', 'example.com', '']);
+check('kam se připojit: adresa IPv6 v závorkách a port jen tam, kde opravdu je', array_map('bk_target_address', ['ts.example.org:8200', 'ts.example.org',
+    '[2a06:98c1::3]:53', '[2a06:98c1::3]', '2a06:98c1:3120::3', '::1', 'http://example.com:8080/x', 'https://example.com/a:1', '']),
+    [['ts.example.org', 8200], ['ts.example.org', null], ['[2a06:98c1::3]', 53], ['[2a06:98c1::3]', null], ['[2a06:98c1:3120::3]', null], ['[::1]', null],
+        ['example.com', 8080], ['example.com', null], ['', null]]);
+check('adresa monitoru pro lidi: port jen u typů, které ho mají, a nikdy dvakrát', array_map(fn (array $m): string => bk_monitor_address(...$m), [
+    ['port', 'example.com', 8080], ['port', 'example.com', null], ['minecraft', '2a06:98c1::3', 25570], ['minecraft', 'mc.example.com:25570', 25565],
+    ['teamspeak', 'ts.example.org:9988', 10011], ['web', 'https://example.com', 443], ['openwrt', '192.168.1.1', 80], ['agent_service', 'sshd', 22],
+    ['agent_service', '', 51820], ['port', 'http://example.com:8080/x', 80], ['port', 'https://example.com/a:1', 8443], ['minecraft', '[2a06:98c1::3]', 25570],
+    ['teamspeak', 'ts.example.org', 10011]]),
+    ['example.com:8080', 'example.com', '[2a06:98c1::3]:25570', 'mc.example.com:25570', 'ts.example.org:9988', 'https://example.com', '192.168.1.1', 'sshd:22',
+        'port 51820', 'http://example.com:8080/x', 'example.com:8443', '[2a06:98c1::3]:25570', 'ts.example.org']);
 
 check('agenta má server a router podle typu, ostatní podle hlášení', [bk_monitor_has_agent('VPS', []), bk_monitor_has_agent('openwrt', []),
     bk_monitor_has_agent('teamspeak', ['agent_last_seen' => 1798300000]), bk_monitor_has_agent('teamspeak', ['borrowed_agent_last_seen' => 1798300000]),
@@ -657,6 +752,12 @@ check('web není vidět a nikdo se neozval: od poslední dobré kontroly', bk_we
 check('kdo se dostal těsně po ní, posune začátek', bk_web_deaf_since($st_failed('2026-08-10T12:00:00+02:00'), $st_ok + 240), $st_ok + 240);
 check('kontrola selhává, ale agent se dostane: web slyší', bk_web_deaf_since($st_failed('2026-08-10T12:00:00+02:00'), $st_ok + 301), null);
 check('kontrola, která nikdy neprošla, nic nedokazuje', bk_web_deaf_since($st_failed(null), 0), null);
+$st_said = fn (int $code, string $body, int $errno = 0): ?int => bk_web_deaf_since(
+    $st_failed('2026-08-10T12:00:00+02:00') + ['reason' => bk_self_check_verdict($code, $body, $errno, 'Connection refused')['reason']], $st_ok - 30);
+check('web, který kontrolu odmítl nebo poslal pokažený JSON, běží: kdo mlčí, mlčí sám',
+    [$st_said(403, '<title>Forbidden</title>'), $st_said(429, ''), $st_said(200, 'Ah{"status":"healthy"}'), $st_said(200, '{"status":"healthy"}')], [null, null, null, null]);
+check('web, který neodpověděl, spadl, nestíhá nebo ukázal cizí stránku, neslyší nikoho',
+    [$st_said(0, '', 7), $st_said(500, ''), $st_said(503, ''), $st_said(408, ''), $st_said(200, '<title>Suspended</title>'), $st_said(200, '')], array_fill(0, 6, $st_ok));
 
 check('bez zapsané pauzy je ticho celé', [bk_rhythm(), bk_listened_secs(1000, 4700)],
     [['at' => null, 'step' => null, 'standstills' => []], 3700]);
@@ -718,6 +819,19 @@ check('selhání, které je ještě v limitu, platí dál',
     $st_job(1300, ['last_details' => json_encode(['restored_at' => 1200]), 'heartbeat_last_result' => 'fail'])['status'], 'down');
 check('hlášení po návratu rozhoduje samo', array_map(fn (int $now): string => $st_job($now, $st_back + ['last_heartbeat' => date('Y-m-d H:i:s', 90100)])['status'],
     [90520, 90521]), ['up', 'down']);
+// A run left out because of planned work. Its monitor used to fall the minute
+// the window ended, and a nightly job stayed down until the next night.
+$st_work = ['maintained' => [[900, 4700]]];
+$st_r = $st_job(4701, $st_work);
+check('úloha, která měla hlásit při údržbě, po jejím konci nespadne', [$st_r['status'], $st_r['overdue_secs'], $st_r['error']],
+    ['unknown', null, 'Když se měla úloha ozvat, probíhala na monitoru údržba. Další hlášení čeká do ' . date('j. n. Y H:i', 5020) . '.']);
+check('a když se neozve ani příště, je dole', [$st_job(5020, $st_work)['status'], $st_job(5021, $st_work)['status'], $st_job(5021, $st_work)['overdue_secs']],
+    ['unknown', 'down', 1]);
+check('úloha, která mlčela už před údržbou, je dole', $st_job(4701, $st_work + ['last_heartbeat' => date('Y-m-d H:i:s', 400)])['status'], 'down');
+check('údržba po jejím hlášení nic nemění', $st_job(1400, ['maintained' => [[1100, 1150]]])['status'], 'up');
+$GLOBALS['system_settings']['collection_rhythm'] = '{"at":8060,"step":60,"standstills":[[4850,8000]]}';
+check('po údržbě hned stál monitoring: omluví ji obojí, jak šlo po sobě', [$st_job(8320, $st_work)['status'], $st_job(8321, $st_work)['status']], ['unknown', 'down']);
+unset($GLOBALS['system_settings']);
 
 check('doba v sekundach', bk_format_duration_secs(45), '45 s');
 check('doba v minutach', bk_format_duration_secs(300), '5 min');
@@ -1276,30 +1390,36 @@ check_true('pole, null a "maybe" = null', bk_agent_bool(['a' => []], 'a') === nu
 // --- Web check verdict (bk_http_verdict) -----------------------------------
 // The body keyword used to be measured and ignored: a suspended-hosting page
 // served with 200 stayed green, although the form promises an outage.
-check('200 bez klíčového slova je up', bk_http_verdict(200, true, null)['status'], 'up');
-check('200 s nalezeným textem je up', bk_http_verdict(200, true, 'Blood Kings')['status'], 'up');
-$v = bk_http_verdict(200, false, 'Blood Kings');
-check('200 bez očekávaného textu je výpadek', $v['status'], 'down');
-check_true('chyba jmenuje hledaný text', str_contains((string)$v['error'], 'Blood Kings'));
-check('prázdné nebo mezerové slovo se nekontroluje', bk_http_verdict(200, false, '  ')['status'], 'up');
-check('3xx s nalezeným textem je up', bk_http_verdict(301, true, 'Blood Kings')['status'], 'up');
-$v = bk_http_verdict(503, true, 'Blood Kings');
-check('503 je výpadek i s nalezeným textem', $v['status'], 'down');
-check('503 hlásí HTTP kód, ne chybějící text', $v['error'], 'HTTP status kód: 503');
-check('žádná odpověď je výpadek', bk_http_verdict(0, true, null)['status'], 'down');
+/** The verdict over a page of one piece, with the text it must hold and the one it must not. */
+$hv = function (int $code, ?string $expected = null, ?string $forbidden = null): array {
+    $page = bk_page_to_read($expected, $forbidden);
+    bk_page_piece($page, '<h1>Blood Kings</h1>');
+    return array_values(bk_http_verdict($code, $page));
+};
+check('200 bez hledaného textu je up', $hv(200), ['up', null]);
+check('200 s nalezeným textem je up', $hv(200, 'Blood Kings'), ['up', null]);
+check('200 bez očekávaného textu je výpadek a chyba ho jmenuje', $hv(200, 'Blood Queens'), ['down', 'Stránka odpověděla HTTP 200, ale neobsahuje očekávaný text „Blood Queens“']);
+check('prázdný nebo mezerový text se nehledá', [$hv(200, '  ', '  '), $hv(200, '', '')], [['up', null], ['up', null]]);
+check('3xx s nalezeným textem je up', $hv(301, 'Blood Kings'), ['up', null]);
+check('503 je výpadek i s nalezeným textem a hlásí HTTP kód', $hv(503, 'Blood Kings'), ['down', 'HTTP status kód: 503']);
+check('503 hlásí HTTP kód, ne chybějící ani nežádoucí text', [$hv(503, 'Blood Queens'), $hv(503, null, 'Blood Kings')], array_fill(0, 2, ['down', 'HTTP status kód: 503']));
+check('žádná odpověď je výpadek', $hv(0)[0], 'down');
+check('200 s nežádoucím textem je výpadek a chyba ho jmenuje', $hv(200, null, 'Blood Kings'), ['down', 'Stránka odpověděla HTTP 200, ale obsahuje nežádoucí text „Blood Kings“']);
+check('i když na stránce je očekávaný text, nebo když tam chybí', [$hv(200, 'Blood', 'Kings')[1], $hv(200, 'Queens', 'Kings')[1]], array_fill(0, 2, 'Stránka odpověděla HTTP 200, ale obsahuje nežádoucí text „Kings“'));
+check('stránka bez nežádoucího textu je up, i s očekávaným', [$hv(200, null, 'Account Suspended'), $hv(200, 'Kings', 'Account Suspended')], [['up', null], ['up', null]]);
 
 // --- A page is read in pieces and not kept (bk_page_piece) -----------------
 // One endless page used to fill PHP's memory, and every monitor after it in
 // the run went unchecked.
-$pg_read = function (string $text, array $pieces): array {
-    $page = ['text' => $text, 'found' => $text === '', 'read' => 0, 'tail' => ''];
+$pg_read = function (string $text, array $pieces, string $unwanted = ''): array {
+    $page = bk_page_to_read($text, $unwanted);
     $on = [];
     $kept = 0;
     foreach ($pieces as $piece) {
         $on[] = bk_page_piece($page, $piece);
         $kept = max($kept, strlen($page['tail']));
     }
-    return [$page['found'], $on, $kept];
+    return [$page['found'], $on, $kept, $page['spoiled']];
 };
 check('text v jednom kusu', $pg_read('Blood Kings', ['<h1>Blood Kings</h1>'])[0], true);
 check('text přes hranici dvou i tří kusů',
@@ -1309,10 +1429,25 @@ check('text se porovnává přesně, jak ho admin zadal', $pg_read('Blood Kings'
 check('kusy, které na sebe nenavazují, text neudělají', $pg_read('Blood Kings', ['Blood', 'x', 'Kings'])[0], false);
 $pg_mb = str_repeat('x', 1048576);
 check('bez hledaného textu se po dvou MB přestane číst', $pg_read('', [$pg_mb, $pg_mb, $pg_mb])[1], [true, false, false]);
-check('nenalezený text se hledá až do konce stránky, ze které se nic nedrží', $pg_read('Kings', [$pg_mb, $pg_mb, $pg_mb]), [false, [true, true, true], 4]);
+check('nenalezený text se hledá až do konce stránky, ze které se nic nedrží', $pg_read('Kings', [$pg_mb, $pg_mb, $pg_mb]), [false, [true, true, true], 4, false]);
 check('nalezený text čtení ukončí, jakmile jsou dva MB pryč',
     $pg_read('Kings', ['Kings', $pg_mb, $pg_mb, $pg_mb])[1], [true, true, false, false]);
-check('a text až za dvěma MB se najde', $pg_read('Kings', [$pg_mb, $pg_mb, $pg_mb, 'Blood Kings']), [true, [true, true, true, false], 4]);
+check('a text až za dvěma MB se najde', $pg_read('Kings', [$pg_mb, $pg_mb, $pg_mb, 'Blood Kings']), [true, [true, true, true, false], 4, false]);
+$pg_bad = 'Account Suspended';
+check('nežádoucí text v jednom kusu i přes hranici dvou a tří', [$pg_read('', ["<h1>{$pg_bad}</h1>"], $pg_bad)[3], $pg_read('', ['Account Sus', 'pended'], $pg_bad)[3], $pg_read('', ['Acc', 'ount Suspend', 'ed'], $pg_bad)[3]], [true, true, true]);
+check('konec kusu se drží podle delšího z obou textů', [$pg_read('Kings', ['Kings Account Suspende', 'd'], $pg_bad)[3], $pg_read($pg_bad, ['Account Suspende', 'd'], 'K')[0]], [true, true]);
+check('nežádoucí text se porovnává přesně a z kusů, které nenavazují, nevznikne', [$pg_read('', ['account suspended'], $pg_bad)[3], $pg_read('', ['Account ', 'x', 'Suspended'], $pg_bad)[3]], [false, false]);
+check('jakmile se najde, dál se nečte, ani když očekávaný ještě chybí', [$pg_read('', ['x', $pg_bad], $pg_bad)[1], $pg_read('Kings', ['x', $pg_bad], $pg_bad)[1]], [[true, false], [true, false]]);
+check('hledá se, i když se očekávaný už našel, a ten zůstane nalezený', $pg_read('Kings', ['Kings', $pg_bad], $pg_bad), [true, [true, false], 16, true]);
+check('bez očekávaného textu se hledá v prvních dvou MB', $pg_read('', [$pg_mb, $pg_mb], $pg_bad)[1], [true, false]);
+
+// What the form refuses: with these two texts the page could never be up.
+$pt_clash = 'Text, který na stránce být nesmí, je částí toho, který na ní být musí. Stránka by byla pořád ve výpadku.';
+check('nežádoucí text, který je v očekávaném, se odmítne', [bk_page_texts_refused('Blood Kings', 'Blood Kings'), bk_page_texts_refused('Blood Kings', 'Kings')], [$pt_clash, $pt_clash]);
+check('naopak to jde, a jde i jen jeden nebo žádný', [bk_page_texts_refused('Blood', 'Blood Kings je v údržbě'), bk_page_texts_refused('Blood', 'Error'), bk_page_texts_refused('Blood', null),
+    bk_page_texts_refused(null, 'Error'), bk_page_texts_refused(null, null)], array_fill(0, 5, null));
+$pt_long = 'Text hledaný na stránce může mít nejvýš 255 znaků.';
+check('délka se počítá ve znacích, u obou stejně', array_map(fn (int $n): array => [bk_page_texts_refused(str_repeat('ž', $n), null), bk_page_texts_refused(null, str_repeat('ž', $n))], [255, 256]), [[null, null], [$pt_long, $pt_long]]);
 
 // --- A failed check measured no response time (check_socket) ---------------
 // Every failed check returned response_time 0 and cron logged it: each outage
@@ -1328,12 +1463,25 @@ check_true('volný port pro test se našel', $rt_port > 0);
 $rt_up = check_socket('127.0.0.1', $rt_port, 1);
 check('otevřený port na tomtéž stroji má naměřenou odezvu aspoň 1 ms, ne 0',
     [$rt_up['status'], is_int($rt_up['response_time']) && $rt_up['response_time'] >= 1], ['up', true]);
+check('port napsaný v cíli platí, i když sloupec říká jiný', check_socket("127.0.0.1:{$rt_port}", 1, 1)['status'], 'up');
 if ($rt_srv) {
     fclose($rt_srv);
 }
 $rt_down = check_socket('127.0.0.1', $rt_port, 1);
 check('zavřený port je výpadek bez naměřené odezvy, ne 0 ms',
     [$rt_down['status'], array_key_exists('response_time', $rt_down) ? $rt_down['response_time'] : 'chybí'], ['down', null]);
+check_true('a chyba jmenuje port, na který se šlo', str_starts_with((string)check_socket("127.0.0.1:{$rt_port}", 1, 1)['error'], "Port {$rt_port} "));
+// The address stood in front of the port without brackets, so everything after
+// its first colon was taken for the port and it was down from the start.
+$rt_six = @stream_socket_server('tcp://[::1]:0');
+if ($rt_six) {
+    $rt_six_port = (int)substr(strrchr((string)stream_socket_get_name($rt_six, false), ':'), 1);
+    check('port na adrese IPv6, bez závorek, v závorkách i s portem v cíli', [check_socket('::1', $rt_six_port, 1)['status'],
+        check_socket('[::1]', $rt_six_port, 1)['status'], check_socket("[::1]:{$rt_six_port}", 1, 1)['status']], ['up', 'up', 'up']);
+    fclose($rt_six);
+} else {
+    echo "  (na tomhle stroji není IPv6, připojení na ni se nezkouší)\n";
+}
 check('odezva do monitor_logs: kladná pod 1 ms je 1 ms, jinak celé ms',
     [bk_response_ms(0.3), bk_response_ms('0.3'), bk_response_ms(0.5), bk_response_ms(1.4), bk_response_ms('18.6'), bk_response_ms(212)],
     [1, 1, 1, 1, 19, 212]);
@@ -1431,6 +1579,8 @@ check_true('Minecraft s portem v čerstvém hlášení je up',
     bk_agent_backup_says_up('minecraft', ['agent_last_seen' => $now - 30, 'ports' => ['25565']], ['port' => 25565], $now));
 check_false('cizí port Minecraft nezachrání',
     bk_agent_backup_says_up('minecraft', ['agent_last_seen' => $now - 30, 'ports' => [80]], ['port' => 25565], $now));
+check('minecraft: port napsaný v cíli platí místo toho ve sloupci', array_map(fn (int $open): bool => bk_agent_backup_says_up('minecraft',
+    ['agent_last_seen' => $now - 30, 'ports' => [$open]], ['target' => 'mc.x.cz:25570', 'port' => 25565], $now), [25570, 25565]), [true, false]);
 check_true('běžící ts3server v čerstvém hlášení je up',
     bk_agent_backup_says_up('teamspeak', ['agent_last_seen' => $now - 60, 'ports' => [], 'missing_processes' => []], ['target' => 'ts.x.cz', 'monitored_processes' => 'ts3server, nginx'], $now));
 check_false('chybějící ts3server není up',
@@ -1518,9 +1668,9 @@ check_true('podvržený název sloupce se odmítne', $threw);
 // without a row was shown as 0 to an administrator who got its e-mails.
 $se_mon = ['email_notifications' => 1, 'sms_notifications' => null];
 $se_user = ['sms_notifications' => 1, 'whatsapp_notifications' => 1];
-check('admin bez řádku dostává podle monitoru a profilu', bk_subscription_effective(true, null, $se_mon, $se_user), ['email' => 1, 'sms' => 1, 'whatsapp' => 1]);
-check('uživatel bez řádku nedostává nic', bk_subscription_effective(false, null, $se_mon, $se_user), ['email' => 0, 'sms' => 0, 'whatsapp' => 0]);
-check('řádek má přednost, jeho NULL padá na výchozí', bk_subscription_effective(false, ['email_notifications' => 0, 'sms_notifications' => null, 'whatsapp_notifications' => '0'], $se_mon, $se_user), ['email' => 0, 'sms' => 1, 'whatsapp' => 0]);
+check('admin bez řádku dostává podle monitoru a profilu', bk_subscription_effective(true, null, $se_mon, $se_user), ['email' => 1, 'sms' => 1, 'whatsapp' => 1, 'telegram' => 1]);
+check('uživatel bez řádku nedostává nic', bk_subscription_effective(false, null, $se_mon, $se_user), ['email' => 0, 'sms' => 0, 'whatsapp' => 0, 'telegram' => 0]);
+check('řádek má přednost, jeho NULL padá na výchozí', bk_subscription_effective(false, ['email_notifications' => 0, 'sms_notifications' => null, 'whatsapp_notifications' => '0'], $se_mon, $se_user), ['email' => 0, 'sms' => 1, 'whatsapp' => 0, 'telegram' => 1]);
 
 // A save stores only the boxes the account changed against what the form
 // showed. Comparing with the no-row values at save time pinned every monitor
@@ -1533,22 +1683,52 @@ check('admin s nedotčeným řádkem nic neuloží, i když mezitím vypnul What
     bk_subscription_row_to_store(true, null, $sr_shown, $sr_shown, $sr_mon, $sr_off), null);
 check('zaškrtnutá SMS se uloží sama, nedotčené kanály zůstanou NULL',
     bk_subscription_row_to_store(true, null, ['sms' => 1] + $sr_shown, $sr_shown, $sr_mon, $sr_off),
-    ['email_notifications' => null, 'sms_notifications' => 1, 'whatsapp_notifications' => null]);
+    ['email_notifications' => null, 'sms_notifications' => 1, 'whatsapp_notifications' => null, 'telegram_notifications' => null]);
 check('a WhatsApp zapnutý v profilu po načtení formuláře opravdu chodí',
     bk_subscription_effective(true, bk_subscription_row_to_store(true, null, ['sms' => 1, 'whatsapp' => 0] + $sr_shown, ['whatsapp' => 0] + $sr_shown, $sr_mon, $sr_on), $sr_mon, $sr_on),
-    ['email' => 1, 'sms' => 1, 'whatsapp' => 1]);
+    ['email' => 1, 'sms' => 1, 'whatsapp' => 1, 'telegram' => 1]);
 $sr_pinned = ['email_notifications' => 0, 'sms_notifications' => null, 'whatsapp_notifications' => 1];
 check('nedotčený kanál si drží, co bylo uloženo',
     bk_subscription_row_to_store(true, $sr_pinned, ['email' => 0, 'sms' => 1] + $sr_shown, ['email' => 0] + $sr_shown, $sr_mon, $sr_off),
-    ['email_notifications' => 0, 'sms_notifications' => 1, 'whatsapp_notifications' => 1]);
+    ['email_notifications' => 0, 'sms_notifications' => 1, 'whatsapp_notifications' => 1, 'telegram_notifications' => null]);
 check('návrat na výchozí hodnotu kanál uvolní a prázdný řádek zmizí',
     bk_subscription_row_to_store(true, ['email_notifications' => null, 'sms_notifications' => 1, 'whatsapp_notifications' => null], $sr_shown, ['sms' => 1] + $sr_shown, $sr_mon, $sr_on), null);
 $sr_user_none = ['email' => 0, 'sms' => 0, 'whatsapp' => 0];
 check('uživateli se nedotčený kanál zapíše jako 0, NULL by e-mail zapnul přes monitor',
     bk_subscription_row_to_store(false, null, ['sms' => 1] + $sr_user_none, $sr_user_none, $sr_mon, $sr_on),
-    ['email_notifications' => 0, 'sms_notifications' => 1, 'whatsapp_notifications' => 0]);
+    ['email_notifications' => 0, 'sms_notifications' => 1, 'whatsapp_notifications' => 0, 'telegram_notifications' => null]);
 check('uživatel, který vše odškrtne, řádek nemá',
     bk_subscription_row_to_store(false, ['email_notifications' => 1, 'sms_notifications' => 0, 'whatsapp_notifications' => 0], $sr_user_none, ['email' => 1] + $sr_user_none, $sr_mon, $sr_on), null);
+
+// The own chat in Telegram came later than the rows, so their column says
+// nothing about it. It is on then: whoever switches the e-mail off because
+// Telegram has taken over must go on hearing about the monitor.
+foreach ([[false, 'uživatel'], [true, 'správce']] as [$st_admin, $st_who]) {
+    $st_old = ['email_notifications' => 1, 'sms_notifications' => 0, 'whatsapp_notifications' => 0, 'telegram_notifications' => null];
+    /** What the account hears after a save that changed $changes against the form, which had these boxes. */
+    $st_after = function (?array $stored, array $changes, bool $chat = true) use ($st_admin, $sr_mon, $sr_off): array {
+        $shown = array_diff_key(bk_subscription_effective($st_admin, $stored, $sr_mon, $sr_off), $chat ? [] : ['telegram' => 1]);
+        $row = bk_subscription_row_to_store($st_admin, $stored, $changes + $shown, $shown, $sr_mon, $sr_off);
+        return array_keys(array_filter(bk_subscription_effective($st_admin, $row, $sr_mon, $sr_off)));
+    };
+    check("Telegram převezme e-mail: {$st_who} odškrtne e-mail a Telegram píše dál", $st_after($st_old, ['email' => 0]), ['telegram']);
+    check("{$st_who} odškrtne Telegram a e-mail zůstane", $st_after($st_old, ['telegram' => 0]), ['email']);
+    check("{$st_who} odškrtne obojí", $st_after($st_old, ['email' => 0, 'telegram' => 0]), []);
+    // Without a chat the form has no such box. Silence chosen there stays one
+    // when a chat is linked later, anything else gets it on top.
+    check("bez chatu: {$st_who} odškrtne poslední kanál a později propojený Telegram mlčí", $st_after($st_old, ['email' => 0], false), []);
+    check("bez chatu: {$st_who} přidá SMS a později propojený Telegram píše", $st_after($st_old, ['sms' => 1], false), ['email', 'sms', 'telegram']);
+    check("bez chatu: {$st_who} s vypnutým Telegramem ho uložením formuláře nezapne",
+        $st_after(['telegram_notifications' => 0] + $st_old, ['sms' => 1], false), ['email', 'sms']);
+}
+check('uživatel bez odběru si zapne jen Telegram', bk_subscription_row_to_store(false, null, ['telegram' => 1] + $sr_user_none, ['telegram' => 0] + $sr_user_none, $sr_mon, $sr_off),
+    ['email_notifications' => 0, 'sms_notifications' => 0, 'whatsapp_notifications' => 0, 'telegram_notifications' => 1]);
+check('uložení nedotčeného formuláře nezaloží řádek ani s Telegramem, ani bez něj', [
+    bk_subscription_row_to_store(false, null, $sr_user_none, $sr_user_none, $sr_mon, $sr_off),
+    bk_subscription_row_to_store(false, null, ['telegram' => 0] + $sr_user_none, ['telegram' => 0] + $sr_user_none, $sr_mon, $sr_off),
+    bk_subscription_row_to_store(true, null, $sr_user_none, $sr_user_none, ['email_notifications' => 0], $sr_off),
+    bk_subscription_row_to_store(true, null, ['telegram' => 1] + $sr_shown, ['telegram' => 1] + $sr_shown, $sr_mon, $sr_off),
+], [null, null, null, null]);
 
 $pub = bk_public_monitor_details([
     'version' => '3.13.7', 'players_online' => 4, 'cpanel_stats' => ['disk' => ['percent' => 40]],
@@ -1579,10 +1759,43 @@ check('DNS chyba neprozradí jméno hostitele', bk_public_reason('cURL chyba: Co
 check('neúspěšné spojení neprozradí hostitele ani port', bk_public_reason("cURL chyba: Failed to connect to 10.0.0.5 port 8443 after 3 ms: Couldn't connect to server", 'web'), 'Spojení selhalo');
 check('vypršený čas se pozná', bk_public_reason('cURL chyba: Operation timed out after 10001 milliseconds with 0 bytes received', 'web'), 'Vypršel časový limit spojení');
 check('hledaný text stránky se neprozradí', bk_public_reason('Stránka odpověděla HTTP 200, ale neobsahuje očekávaný text „tajne-slovo“', 'web'), 'Stránka odpověděla HTTP 200, ale neobsahuje očekávaný obsah');
+check('ani ten, který na ní být nesmí', bk_public_reason('Stránka odpověděla HTTP 200, ale obsahuje nežádoucí text „tajne-slovo“', 'web'), 'Stránka odpověděla HTTP 200, ale s nesprávným obsahem');
 check('zavřený port nenese číslo portu', bk_public_reason('Port 2222 je zavřený nebo nedostupný: Connection refused (111)', 'port'), 'Port je zavřený nebo nedostupný');
 check('chyba TS3 neprozradí IP hostingu', bk_public_reason('TS3 Query port (10011) nedostupný: Connection timed out (110). Tip: Ujistěte se, že váš VPS neblokuje IP adresu webhostingu (203.0.113.7) ve svém firewallu.', 'teamspeak'), 'TeamSpeak ServerQuery neodpovídá');
 check('pevná hláška Minecraftu zůstane', bk_public_reason('Minecraft server je podle API vypnutý.', 'minecraft'), 'Minecraft server je podle API vypnutý.');
 check('neznámý text se veřejně neřekne', bk_public_reason('Cíl 10.0.0.1 vrátil něco nečekaného', 'web'), null);
+// The checks store Czech sentences. The page around them was English for an
+// English visitor and the reason of an outage was not.
+check('důvod má jazyk návštěvníka', bk_with_email_lang('en', fn () => array_map(fn (array $said) => bk_public_reason($said[0], $said[1]), [
+    ['HTTP status kód: 503 | Mlčí i agent na stejném stroji.', 'web'],
+    ['Stránka odpověděla HTTP 200, ale neobsahuje očekávaný text „tajne-slovo“', 'web'],
+    ['Stránka odpověděla HTTP 200, ale obsahuje nežádoucí text „tajne-slovo“', 'web'],
+    ['cURL chyba: Operation timed out after 10001 milliseconds with 0 bytes received', 'web'],
+    ['cURL chyba: Could not resolve host: interni.example', 'web'],
+    ['cURL chyba: SSL certificate problem: certificate has expired', 'web'],
+    ['Spojení selhalo', 'web'],
+    ['Port 2222 je zavřený nebo nedostupný: Connection refused (111)', 'port'],
+    ['TS3 Query port (10011) nedostupný: Connection timed out (110).', 'teamspeak'],
+    ['Discord API neodpovídá nebo server neexistuje (kód 503).', 'discord'],
+    ['Discord API neodpovídá.', 'discord'],
+    ['Discord API vrátilo chybu (kód 502).', 'discord'],
+    ['Když se měla úloha ozvat, monitoring sám nebyl dostupný. Další hlášení čeká do 1. 1. 2026 10:00.', 'heartbeat'],
+    ['Minecraft server je podle API vypnutý.', 'minecraft'],
+    ['Prázdná odpověď od MC serveru (timeout nebo nepodporovaný protokol), i po opakovaném pokusu.', 'minecraft'],
+    ['Neočekávané ID paketu od MC serveru', 'minecraft'],
+    ['Nelze dekódovat JSON stav Minecraft serveru', 'minecraft'],
+    ['Heartbeat monitor nemá nastavený interval, takže není podle čeho poznat zpoždění.', 'heartbeat'],
+    ['Zatím nepřišel žádný signál - úloha se ještě ani jednou neohlásila.', 'heartbeat'],
+])), [
+    'HTTP status code: 503', 'The page answered HTTP 200, but without the expected content', 'The page answered HTTP 200, but with the wrong content',
+    'The connection timed out', 'The address could not be resolved (DNS)', 'The secure connection (TLS) failed', 'The connection failed',
+    'The port is closed or unreachable', 'TeamSpeak ServerQuery is not responding',
+    'The Discord API is not responding or the server does not exist', 'The Discord API is not responding', 'The Discord API returned an error (code 502)',
+    'The monitoring itself was unavailable when the job was due to report', 'The API says the Minecraft server is switched off.',
+    'The Minecraft server sent an empty answer (a timeout or an unsupported protocol), also when asked again.',
+    'The Minecraft server answered with an unexpected packet ID', 'The status of the Minecraft server could not be read',
+    'The heartbeat monitor has no interval set, so there is nothing to tell a delay by.', 'No signal has arrived yet, the job has never reported.',
+]);
 
 check('automatický důvod výpadku zůstane interní', bk_public_incident_update('Automaticky detekován výpadek. Důvod: Chybí běžící proces: nginx'), 'Automaticky detekován výpadek.');
 check('převzetí nejmenuje operátora', bk_public_incident_update('Incident převzal: pepe'), 'Incident převzat.');
@@ -2485,6 +2698,10 @@ check('přetečení čítače bez restartu nepřičte nic a den je neúplný',
     bk_disk_host_write_delta($hw_row, 500, 103600, $hw_now), [null, 1]);
 check('2 GiB/s není zápis routeru',
     bk_disk_host_write_delta($hw_row, 1000 + 20000000000, 103600, $hw_now), [null, 1]);
+$hw_after = fn (int $elapsed, int $uptime): array => bk_disk_host_write_delta(['last_sample_ts' => $hw_now - $elapsed] + $hw_row, 3048, $uptime, $hw_now);
+check('zápisy za víc než den nepatří dni, kdy se router ozval, ani po restartu před dvěma dny',
+    [$hw_after(3 * 86400, 100000 + 3 * 86400), $hw_after(3 * 86400, 2 * 86400)], [[null, 1], [null, 1]]);
+check('od restartu před hodinou se počítají a za jeden den taky', [$hw_after(3 * 86400, 3600), $hw_after(86400, 100000 + 86400)], [[1560576, 1], [1048576, 0]]);
 
 // --- bk_fs_alert_eval: a partition that is filling up (CORE 3.5) ----------------
 //
@@ -2881,6 +3098,36 @@ $ma_o = $ma_oom(3, ['virtualization' => 'lxc']);
 check('kontejner vidí i procesy sousedů, tak se nikdo neplaší', [$ma_said($ma_o), $ma_text($ma_o), $ma_o['state']['oom_kill_at']],
     [['oom_kill_host'], 'Jádro hostitele ukončilo 2 procesy pro nedostatek paměti. Tento server je kontejner, mohlo jít i o jiný.', null]);
 check('virtuální stroj má jádro svoje', $ma_said($ma_oom(3, ['virtualization' => 'kvm'])), ['oom_kill -> oom_kill']);
+// Why reports are missing: the agent says it once, in the first report after the gap.
+$rl_day = fn (?array $lost): ?array => $lost['day'] ?? null;
+$rl_gap = bk_runs_lost(null, 0, 180, 0, $ma_now - 10800, $ma_now);
+$rl_later = fn (?array $lost, int $secs): ?array => bk_runs_lost($lost, 0, 0, 0, $ma_now + $secs - 60, $ma_now + $secs);
+check('důvod chybějících hlášení trvá, dokud chybějí: hned, za minutu, za 22,5 h a za den', [
+    $rl_day($rl_gap), $rl_day($rl_later($rl_gap, 60)), $rl_day($rl_later($rl_gap, 81000)), $rl_later($rl_gap, 86400),
+], [
+    ['lock' => 0, 'post' => 180, 'killed' => 0], ['lock' => 0, 'post' => 180, 'killed' => 0], ['lock' => 0, 'post' => 90, 'killed' => 0],
+    ['day' => ['lock' => 0, 'post' => 0, 'killed' => 0], 'rows' => []],
+]);
+$rl_half = null;
+for ($rl_at = $ma_now - 2 * 86400; $rl_at < $ma_now; $rl_at += 120) {
+    $rl_half = bk_runs_lost($rl_half, 1, 0, null, $rl_at - 120, $rl_at);
+}
+check('router, který vynechá každou druhou minutu', [abs($rl_half['day']['lock'] - 720) <= 2, $rl_half['day']['killed'], count($rl_half['rows']) <= 26], [true, null, true]);
+check('stejné počty podruhé, protože se ztratila odpověď serveru', $rl_day(bk_runs_lost($rl_gap, 0, 181, 0, $ma_now, $ma_now + 60)), ['lock' => 0, 'post' => 182, 'killed' => 0]);
+check('po třech dnech bez hlášení chybí jeden den', $rl_day(bk_runs_lost(null, 0, 4320, 0, $ma_now - 3 * 86400, $ma_now)), ['lock' => 0, 'post' => 1440, 'killed' => 0]);
+check('agent, který nic nepočítá, a krátký běh bez počítadel', [bk_runs_lost(null, null, null, null, $ma_now - 60, $ma_now),
+    $rl_day(bk_runs_lost($rl_gap, null, null, null, $ma_now, $ma_now + 60))], [null, ['lock' => 0, 'post' => 180, 'killed' => 0]]);
+
+// Btrfs keeps its count for good, only a change of it is news.
+$ma_btrfs = fn (?int $errors, ?array $seen): ?array => $ma_run(['btrfs_errors' => $errors], ['btrfs_seen' => $seen])['state']['btrfs_seen'];
+check('chyby Btrfs: první číslo, stejné číslo, víc chyb a vynulované počítadlo', [
+    $ma_btrfs(3, null), $ma_btrfs(3, ['errors' => 3, 'at' => 5000]), $ma_btrfs(4, ['errors' => 3, 'at' => 5000]),
+    $ma_btrfs(0, ['errors' => 3, 'at' => 5000]), $ma_btrfs(1, ['errors' => 3, 'at' => 5000]), $ma_btrfs(0, null),
+], [
+    ['errors' => 3, 'at' => $ma_now], ['errors' => 3, 'at' => 5000], ['errors' => 4, 'at' => $ma_now],
+    ['errors' => 0, 'at' => null], ['errors' => 1, 'at' => $ma_now], ['errors' => 0, 'at' => null],
+]);
+check('chyby Btrfs: hlášení bez čísla nic nezmění', [$ma_btrfs(null, ['errors' => 3, 'at' => 5000]), $ma_btrfs(null, null)], [['errors' => 3, 'at' => 5000], null]);
 check('stejný počet a chybějící počet nic neznamenají', [$ma_said($ma_oom(1)), $ma_said($ma_run(['uptime' => 400300, 'oom_kills' => null], ['oom_kills' => 1])),
     $ma_said($ma_run(['oom_kills' => 4]))], [[], [], []]);
 check('po restartu se počítá od nuly', [$ma_said($ma_run($ma_boot + ['oom_kills' => 0], $ma_ran + ['oom_kills' => 5])),
@@ -3101,10 +3348,12 @@ $GLOBALS['system_settings']['collection_rhythm'] = json_encode(['standstills' =>
 check('hlášení z doby, kdy stál monitoring sám, se nečekají',
     bk_reports_24h_expected(['status' => 'up'], null, $rq_now)['expected'], 1440 - 30 - 60);
 unset($GLOBALS['system_settings']);
-check('naplánovaná údržba se z očekávání odečte',
-    bk_reports_24h_expected(['status' => 'up', 'maintenance' => 1,
-        'maintenance_start' => date('Y-m-d H:i:s', $rq_now - 7200),
-        'maintenance_end' => date('Y-m-d H:i:s', $rq_now - 3600)], null, $rq_now)['expected'], 1380);
+check('naplánovaná údržba se z očekávání odečte, nejvýš do nuly',
+    array_map(fn (int $planned): int => bk_reports_24h_expected(['status' => 'up'], null, $rq_now, null, $planned)['expected'], [3600, 90000]), [1380, 0]);
+check('okna údržby ze záznamů cronu: jeden vynechaný běh okno nerozdělí, dva ano', [
+    bk_maintenance_stretches([600, 660, 780, 840], 60), bk_maintenance_stretches([600, 780, 840], 60),
+    bk_maintenance_stretches([600, 1200], 300), bk_maintenance_stretches([], 60),
+], [[[540, 840]], [[540, 600], [720, 840]], [[300, 1200]], []]);
 
 check('seznam protějšků WireGuardu se do sloupce ukládá jako počet',
     [bk_wireguard_peer_count([['public_key' => 'a'], ['public_key' => 'b']]), bk_wireguard_peer_count([]),
@@ -3710,8 +3959,8 @@ check_true('jen fronta ze starých řádků: "zahozeno (filtr adres…)", nikdy 
     && !str_contains($pe_text('cs', $pe_r_old, 'measured'), 'nestíhal')
     && str_contains($pe_text('en', $pe_r_old, 'action'), 'harmless filtering'));
 check_true('jen fronta s rozpadem: zahozené a ztracené rámce zvlášť, nestíhání jen u naměřeného přetečení',
-    str_contains($pe_text('en', $pe_r_ovr, 'measured'), 'The port discarded 1200 frames (address filter or lack of room). Frames lost to a full receive FIFO: 200; the router could not keep up')
-    && str_contains($pe_text('cs', $pe_r_ovr, 'measured'), 'plné přijímací frontě FIFO: 200; router nestíhal'));
+    str_contains($pe_text('en', $pe_r_ovr, 'measured'), 'The port discarded 1200 frames (address filter or lack of room). Frames lost to a full receive FIFO: 200, the router could not keep up')
+    && str_contains($pe_text('cs', $pe_r_ovr, 'measured'), 'plné přijímací frontě FIFO: 200, router nestíhal'));
 check_true('chyby se starou frontou: zahozené rámce bez tvrzení o přetečení',
     str_contains($pe_text('en', $pe_item($pe_in($pe_120, null, [])), 'measured'), 'logged 120 receive errors on 3 of the last 7 days')
     && !str_contains($pe_text('en', $pe_item($pe_in($pe_120, null)), 'measured'), 'dropped packets'));
@@ -3732,11 +3981,11 @@ check_true('metalický modul: akce bez optiky, s teplotou modulu proti jeho vlas
     // The port sees its link to the module, so the module comes first.
     && str_contains($pe_text('en', $pe_copper, 'action'), 'reseat the module and watch its temperature first, then replace the patch cable')
     && str_contains($pe_text('cs', $pe_copper, 'action'), 'nejdřív znovu zasuňte modul')
-    && str_contains($pe_text('en', $pe_copper, 'measured'), 'The SFP module reads 49 °C; its own warning limit is 70 °C.')
+    && str_contains($pe_text('en', $pe_copper, 'measured'), 'The SFP module reads 49 °C, its own warning limit is 70 °C.')
     && !str_contains($pe_text('en', $pe_copper, 'measured'), 'dBm'));
 check('modul bez PHY: výkon v dBm proti vlastní spodní mezi, optika se netvrdí',
     [$pe_optic['params']['module'], $pe_optic['params']['sfp_rx_dbm'], $pe_optic['params']['sfp_rx_min_dbm'],
-        str_contains($pe_text('en', $pe_optic, 'measured'), 'The module receives -4.6 dBm; its own low warning is -13.0 dBm.')],
+        str_contains($pe_text('en', $pe_optic, 'measured'), 'The module receives -4.6 dBm, its own low warning is -13.0 dBm.')],
     [null, -4.6, -13.0, true]);
 check_true('nesoulad MTU a zátěž: vlastní akce, žádná výměna hardwaru',
     str_contains($pe_text('en', $pe_item($pe_in($pe_120, ['oversize' => 30])), 'action'), 'MTU')
@@ -3762,8 +4011,8 @@ $pe_cap = fn (?array $minutes): ?array => $pe_item($pe_in($pe_120, ['overrun' =>
 $pe_cap_st = $pe_cap(['errors' => 120, 'during' => 90, 'unknown' => 0]);
 $pe_cap_none = $pe_cap(['errors' => 120, 'during' => 0, 'unknown' => 0]);
 check('zátěž: rada o testech rychlosti jen s chybami v minutách testu, jinak a u fronty bez ní',
-    [str_contains($pe_text('en', $pe_cap_st, 'action'), 'fewer or shorter speed tests lower the part counted in speed-test minutes'),
-        str_contains($pe_text('cs', $pe_cap_st, 'action'), 'méně nebo kratší testy'),
+    [str_contains($pe_text('en', $pe_cap_st, 'action'), 'Fewer or shorter speed tests lower the part counted in speed-test minutes'),
+        str_contains($pe_text('cs', $pe_cap_st, 'action'), 'Méně časté nebo kratší testy'),
         (bool)preg_match('/speed.test/i', $pe_text('en', $pe_cap_none, 'action')), str_contains($pe_text('cs', $pe_cap_none, 'action'), 'test'),
         (bool)preg_match('/speed.test/i', $pe_text('en', $pe_cap(null), 'action')),
         (bool)preg_match('/speed.test/i', $pe_text('en', $pe_r_ovr, 'action')), str_contains($pe_text('cs', $pe_r_ovr, 'action'), 'test'),
@@ -3778,7 +4027,7 @@ $pe_no_flag = fn (string $lang): string => (string)bk_with_email_lang($lang, fn 
     ['name' => 'eth2', 'branch' => 'errors', 'cause' => 'unknown', 'errors' => 120.0, 'days' => 3], 'eth2'))[1];
 check('neznámá příčina: slib o ztlumení jen s počítadly, bez nich varování, bez příznaku nic',
     [$pe_unknown_split['params']['line_counters'] ?? null, $pe_unknown['params']['line_counters'] ?? null,
-        str_contains($pe_text('en', $pe_unknown_split, 'action'), "Once the port's counters cover the whole week, a line fault they show clearly is reported as its own item even if you mute this one; a weaker one stays under this item."),
+        str_contains($pe_text('en', $pe_unknown_split, 'action'), "Once the port's counters cover the whole week, a line fault they show clearly is reported as its own item even if you mute this one. A weaker one stays under this item."),
         str_contains($pe_text('en', $pe_unknown_split, 'action'), 'has not sent'),
         str_contains($pe_text('en', $pe_unknown, 'action'), 'has not sent the counters that tell a line fault apart'),
         str_contains($pe_text('en', $pe_unknown, 'action'), 'its own item'),
@@ -4350,6 +4599,18 @@ check('tři shodné sondy dají vysokou důvěru',
     [$agg['class'], $agg['reason'], $agg['confidence']], ['line_limited', 'below_plan', 'high']);
 check('agregace jmenuje všechny testy, o které se opírá', $agg['basis'], [1, 2, 3]);
 
+// The plan is reached, and one core gave everything it had for it. The card
+// says so from the newest of the three.
+$pinned = ['diagnostics' => $wdiag($wphase(['core_busy_pct' => 96.0, 'core_irq_softirq_pct' => 80.0]))];
+$headroom = [];
+foreach ([[$pinned, $pinned], [[], $pinned]] as [$newest, $older]) {
+    $agg = bk_wan_bottleneck([$wrow(1, 1, 1900.0, 'Praha A', $newest), $wrow(2, 3, 1900.0, 'Praha B', $older),
+        $wrow(3, 5, 1900.0, 'Praha A', $older)], $wc)['dl'];
+    $headroom[] = [$agg['reason'], $agg['numbers']['no_cpu_headroom']];
+}
+check('i ze tří měření je vidět, že router při dosaženém tarifu neměl volné jádro',
+    $headroom, [['plan_reached', true], ['plan_reached', false]]);
+
 // Dvě ze tří: střední důvěra.
 $mixed = [$wrow(1, 1, 700.0, 'Praha A'), $wrow(2, 3, 710.0, 'Praha B'),
     $wrow(3, 5, 1900.0, 'Praha A')];
@@ -4503,6 +4764,11 @@ check('uživatel s monitorem 1: jen jeho výpadek a incident, nic bez monitoru',
     [array_column($ds_one['outages'], 'id'), $ds_one['silent'], array_column($ds_one['incidents'], 'id'), $ds_one['problem_count']],
     [[1], [], [7], 2]);
 check('bez monitorů nic', bk_daily_reminder_scoped($ds_report, [])['problem_count'], 0);
+$ds_told = ['kind' => 'runs', 'type' => 'port', 'serverId' => 2, 'serverType' => 'vps', 'server' => 'Server'];
+$ds_known = ['outages' => [$ds_report['outages'][0] + ['advice' => $ds_told], $ds_report['outages'][1] + ['advice' => null]]] + $ds_report;
+$ds_names = fn (?array $scope): array => array_map(fn (array $item): mixed => $item['advice']['server'] ?? null, bk_daily_reminder_scoped($ds_known, $scope)['outages']);
+check('radu o serveru dostane každý, jeho jméno jen ten, kdo se o serveru dozvídá', [$ds_names(null), $ds_names([1, 2]), $ds_names([1]), bk_daily_reminder_scoped($ds_known, [1])['outages'][0]['advice']['kind']],
+    [['Server', null], ['Server', null], [null], 'runs']);
 $ds_quiet = bk_daily_reminder_scoped($ds_report, [1, 2], false);
 check('bez tichého sběru zůstanou výpadky a incidenty',
     [count($ds_quiet['outages']), $ds_quiet['silent'], count($ds_quiet['incidents']), $ds_quiet['problem_count']],
@@ -5049,6 +5315,48 @@ if (is_readable(__DIR__ . '/fixtures/omnia_router.php')) {
     check('úsek přes půlnoc: 600 s do prvního dne, 1 200 s do druhého', [$ut_days['2026-09-09']['silent'] ?? null, $ut_days['2026-09-10']['silent'] ?? null], [600, 1200]);
 }
 
+// --- The days a report is about ------------------------------------------------
+// Months are counted from their first day: "a month back" from the 31st is the
+// 1st of the same month. The days summer time begins and ends stay whole days.
+{
+    $rp_zone = date_default_timezone_get();
+    date_default_timezone_set('Europe/Prague');
+    $rp = function (int $days, ?string $month, string $now): ?array {
+        $p = bk_report_period($days, $month, (int)strtotime($now));
+        return $p === null ? null : [$p['from'], $p['to'], $p['days'], $p['closed'], date('Y-m-d H:i:s', $p['start']), date('Y-m-d H:i:s', $p['end'])];
+    };
+    check('výkaz: posledních 30 dní končí dneškem', $rp(30, null, '2026-12-29 13:00:00'), ['2026-11-30', '2026-12-29', 30, false, '2026-11-30 00:00:00', '2026-12-30 00:00:00']);
+    check('výkaz: jeden den je dnešek', $rp(1, null, '2026-12-29 00:00:00'), ['2026-12-29', '2026-12-29', 1, false, '2026-12-29 00:00:00', '2026-12-30 00:00:00']);
+    check('výkaz: běžící měsíc končí dneškem', $rp(30, '2026-12', '2026-12-29 13:00:00'), ['2026-12-01', '2026-12-29', 29, false, '2026-12-01 00:00:00', '2026-12-30 00:00:00']);
+    check('výkaz: poslední den ještě běží', $rp(30, '2026-12', '2026-12-31 23:59:59'), ['2026-12-01', '2026-12-31', 31, false, '2026-12-01 00:00:00', '2027-01-01 00:00:00']);
+    check('výkaz: o půlnoci je měsíc uzavřený', $rp(30, '2026-12', '2027-01-01 00:00:00'), ['2026-12-01', '2026-12-31', 31, true, '2026-12-01 00:00:00', '2027-01-01 00:00:00']);
+    check('výkaz: a začíná nový', $rp(30, '2027-01', '2027-01-01 00:00:00'), ['2027-01-01', '2027-01-01', 1, false, '2027-01-01 00:00:00', '2027-01-02 00:00:00']);
+    check('výkaz: přestupný únor', $rp(30, '2028-02', '2028-03-31 12:00:00'), ['2028-02-01', '2028-02-29', 29, true, '2028-02-01 00:00:00', '2028-03-01 00:00:00']);
+    check('výkaz: měsíc se začátkem a koncem letního času', [$rp(30, '2026-03', '2026-12-29 12:00:00')[2], $rp(30, '2026-10', '2026-12-29 12:00:00')[2], $rp(7, null, '2026-03-30 12:00:00')[0]], [31, 31, '2026-03-24']);
+    check('výkaz: co není měsíc nebo ještě nezačal', array_map(fn (string $m) => $rp(30, $m, '2026-12-29 12:00:00'), ['2027-01', '2026-13', '2026-00', '2026-1', '1999-12', 'prosinec', '', "2026-12\n", '2026-12-01']), array_fill(0, 9, null));
+
+    // The digest is of the last whole week or month, whichever day it is built.
+    // One of the last seven days, sent on Monday at eight, never told what
+    // happened on a Monday later than that.
+    $ds = function (string $period, ?string $since, string $now): array {
+        $span = bk_digest_span($period, $since === null ? null : (int)strtotime($since), (int)strtotime($now));
+        return [date('Y-m-d H:i:s', $span['from']), date('Y-m-d H:i:s', $span['to'])];
+    };
+    check('souhrn: týden od pondělí do neděle, ať se sestaví kdykoli v tom dalším', array_map(fn (string $now): array => $ds('weekly', '2020-01-01', $now),
+        ['2026-12-28 00:00:00', '2026-12-28 08:00:00', '2026-12-30 17:00:00', '2027-01-03 23:59:59']), array_fill(0, 4, ['2026-12-21 00:00:00', '2026-12-28 00:00:00']));
+    check('souhrn: týden, ve kterém se mění čas i rok', array_map(fn (string $now): array => $ds('weekly', '2020-01-01', $now),
+        ['2026-03-30 08:00:00', '2026-10-26 08:00:00', '2027-01-04 08:00:00']),
+        [['2026-03-23 00:00:00', '2026-03-30 00:00:00'], ['2026-10-19 00:00:00', '2026-10-26 00:00:00'], ['2026-12-28 00:00:00', '2027-01-04 00:00:00']]);
+    check('souhrn: měsíc od prvního do posledního, ať má dní kolik chce', array_map(fn (string $now): array => $ds('monthly', '2020-01-01', $now),
+        ['2027-01-01 08:00:00', '2026-12-31 23:59:59', '2027-03-31 12:00:00', '2028-03-01 00:00:00']),
+        [['2026-12-01 00:00:00', '2027-01-01 00:00:00'], ['2026-11-01 00:00:00', '2026-12-01 00:00:00'], ['2027-02-01 00:00:00', '2027-03-01 00:00:00'], ['2028-02-01 00:00:00', '2028-03-01 00:00:00']]);
+    check('souhrn: co ještě předtím nikdo nehlídal, z toho je ten běžící', [$ds('weekly', '2026-12-28 00:00:00', '2026-12-30 17:00:00'), $ds('weekly', '2026-12-27 23:59:59', '2026-12-30 17:00:00'),
+        $ds('monthly', '2026-12-28 09:00:00', '2026-12-30 17:00:00'), $ds('monthly', '2026-12-28 09:00:00', '2027-01-01 08:00:00'), $ds('weekly', null, '2026-12-30 17:00:00')],
+        [['2026-12-28 00:00:00', '2026-12-30 17:00:01'], ['2026-12-21 00:00:00', '2026-12-28 00:00:00'],
+         ['2026-12-01 00:00:00', '2026-12-30 17:00:01'], ['2026-12-01 00:00:00', '2027-01-01 00:00:00'], ['2026-12-28 00:00:00', '2026-12-30 17:00:01']]);
+    date_default_timezone_set($rp_zone);
+}
+
 // --- Zaokrouhlení výpadek neschová ---------------------------------------------
 // Den s výpadkem kratším než 43 s (0,05 % dne) se zaokrouhlil na 100,0 a pás
 // ukázal červený den s popiskem „100 % dostupnost". Totéž tři desetinná místa
@@ -5149,6 +5457,8 @@ if (!defined('BK_PRIVATE_BY_DEFAULT_TYPES')
     check('úloha, která čeká na hlášení, verdikt nekazí, i když ji cron zkontroloval',
         bk_overall_verdict([$vd('up'), ['type' => 'heartbeat'] + $vd('unknown')], true),
         ['verdict' => 'healthy', 'counts' => ['up' => 1, 'down' => 0, 'warning' => 0, 'maintenance' => 0, 'unknown' => 0, 'unmeasured' => 1]]);
+    check('typ, který nikdo nekontroluje, verdikt nekazí, i když ho cron orazítkoval',
+        bk_overall_verdict([$vd('up'), ['type' => 'dns'] + $vd('unknown')], true)['verdict'], 'healthy');
     check('počty podle stavů',
         bk_overall_verdict([$vd('up'), $vd('down'), $vd('warning'), $vd('unknown'), $vd('unknown', null), $vd('maintenance')], true)['counts'],
         ['up' => 1, 'down' => 1, 'warning' => 1, 'maintenance' => 1, 'unknown' => 1, 'unmeasured' => 1]);
@@ -5344,6 +5654,11 @@ check('heartbeat se signálem hlásil', bk_monitor_has_reported(['type' => 'hear
 check('a ve stavu, kdy čeká na další, také čeká na data',
     bk_monitor_has_reported(['type' => 'heartbeat', 'status' => 'unknown', 'last_checked' => '2026-09-24 08:00:00', 'last_heartbeat' => '2026-09-24 07:59:00'], []), false);
 check('ostatní typy dál podle poslední kontroly', bk_monitor_has_reported(['type' => 'web', 'last_checked' => '2026-09-24 08:00:00'], []), true);
+// An old import of services left types that nobody checks. Cron stamps
+// last_checked on them all the same, and they read as a silent agent.
+check('typ, který nikdo nekontroluje, čeká na data, dokud do něj nehlásí agent',
+    [bk_monitor_has_reported(['type' => 'dns', 'last_checked' => '2026-09-24 08:00:00'], []),
+        bk_monitor_has_reported(['type' => 'DNS', 'last_checked' => '2026-09-24 08:00:00'], ['agent_last_seen' => 1790000000])], [false, true]);
 
 // charts-06/15: counters as increments, nothing across a reset or a gap in time.
 $cp = [[1000, 100], [1060, 110], [1120, 125], [1180, 5], [1240, 20], [5000, 900], [5060, 910]];
@@ -5649,6 +5964,11 @@ $in_step = preg_match('~uses: SamKirkland/FTP-Deploy-Action@.*?(?=\n      - |\z)
 check('krok: CI nahrává apps/status přes FTP-Deploy-Action do public_html/status/, bez state-name',
     [(bool)preg_match('~^\s*local-dir: \./apps/status/$~m', $in_step), (bool)preg_match('~^\s*server-dir: public_html/status/$~m', $in_step),
         (bool)preg_match('~^\s*state-name\s*:~m', $in_wf)], [true, true, false]);
+// An upload that broke off leaves new files among old ones. The pages are
+// asked then too, only not when nothing was uploaded.
+check('krok: stránky se po nahrání zkusí, i když nahrávání skončilo v půlce',
+    [preg_match('~\n        id: upload\n        uses: SamKirkland/FTP-Deploy-Action@~', $in_wf),
+        preg_match("~\n        if: \\$\{\{ !cancelled\(\) && steps\.upload\.outcome != 'skipped' \}\}\n        run: \|\n(?:          .*\n)*?          php apps/status/tests/run_page_smoke\.php\n~", $in_wf)], [1, 1]);
 
 check('chyba připojení 1045 = access_denied', bk_install_connect_error(new PDOException("SQLSTATE[HY000] [1045] Access denied for user 'u'@'h' (using password: YES)")), ['error' => 'access_denied', 'driverCode' => 1045]);
 check('chyba připojení 1049 = unknown_database', bk_install_connect_error(new PDOException('SQLSTATE[HY000] [1049] Unknown database')), ['error' => 'unknown_database', 'driverCode' => 1049]);
@@ -5735,7 +6055,6 @@ check('JSON instalátoru: <, >, &, apostrof a uvozovky jako \\u, diakritika a lo
     bk_install_json(['t' => "<b>&'\"č/"]), '{"t":"\u003Cb\u003E\u0026\u0027\u0022č/"}');
 
 // Every error code has its own sentence, in both languages.
-require_once __DIR__ . '/../lang.php';
 $in_src = (string)file_get_contents(__DIR__ . '/../installer.php');
 preg_match_all("/^\\s*'([a-z_]+)' => '(install_(?:err_[a-z_]+|config_unwritable))',$/m", $in_src, $in_map);
 $in_messages = array_map('bk_install_message', $in_map[1]);
@@ -5749,6 +6068,14 @@ check('klíče instalátoru jsou v češtině i v angličtině', [array_values(a
     array_values(array_diff($in_map[2], array_keys($in_en)))], [[], []]);
 // A text that English lacks came in Czech and nobody was told.
 check('server má každou větu v obou jazycích', [array_keys(array_diff_key($in_cs, $in_en)), array_keys(array_diff_key($in_en, $in_cs))], [[], []]);
+// House style: two sentences, or a comma with a conjunction.
+check('věty serveru jsou v obou jazycích bez středníků', array_values(preg_grep('/;/', [...array_values($in_cs), ...array_values($in_en)])), []);
+$in_unit = '\s?(?:%|GHz|MHz|[kKMGT]B|[kMG]bit|ms|°C|dBm?|V|W)(?![A-Za-z])/u';
+$in_metrics = array_column(bk_metric_column_map(), 'label');
+check('desetinné místo píší česky čárkou a anglicky tečkou', [count($in_metrics) > 80,
+    array_values(preg_grep('/\d\.\d+' . $in_unit, [...array_values($in_cs), ...$in_metrics])),
+    array_values(preg_grep('/\d,\d{1,2}' . $in_unit, [...array_values($in_en), ...array_values(bk_metric_labels_en())])),
+], [true, [], []]);
 
 // CSRF: the session's token, sent as the header or the form field.
 $in_saved = [$_SESSION ?? null, $_POST, $_SERVER['HTTP_X_CSRF_TOKEN'] ?? null];
@@ -5866,6 +6193,17 @@ $in_denied->fail = ['FROM settings' => ['42000', 1142], 'FROM users' => ['42000'
 $in_seen = bk_install_inspect($in_denied);
 check('databáze: SELECT zakázán (ne chybějící tabulka) = nic nevíme a instalátor se zamkne', [$in_seen, bk_install_step(true, false, $in_seen)],
     [['tables' => null, 'schema' => null, 'users' => null], 'installed']);
+
+// A table without our columns is another application's. One that is missing is ours to make.
+check('databáze: cizí je tabulka bez našich sloupců, ne ta, která chybí nebo se nedá číst', array_map(function (array $fail): ?string {
+    $db = new BkInstallFakePdo();
+    $db->fail = $fail;
+    return bk_install_foreign_table($db);
+}, [
+    ['FROM users' => ['42S02', 1146], 'FROM settings' => ['42S02', 1146], 'FROM monitors' => ['42S22', 1054]],
+    ['FROM users' => ['42S22', 1054]], ['FROM settings' => ['42S22', 1054]],
+    ['FROM users' => ['42S02', 1146], 'FROM settings' => ['42S02', 1146], 'FROM monitors' => ['42S02', 1146]], ['FROM users' => ['42000', 1142]],
+]), ['monitors', 'users', 'settings', null, null]);
 
 // An administrator is whoever the users table says, not the session.
 $_SESSION = ['admin_logged_in' => true, 'admin_id' => 1, 'admin_password_mark' => bk_password_mark('jeho heslo')];
@@ -6045,6 +6383,15 @@ $df_list['lte-cell-id-forgotten']($df_lte);
 check('oprava LTE: číslo buňky zmizí a zbytek hlášení zůstane, jak byl', $df_lte->query('SELECT last_details FROM monitors ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
     ['{"lte_pci":123,"ssid":"Kůň","load1":0.1}', '{"lte_pci":7}', '{"lte_cell_id":', null]);
 
+// Whoever switched every channel of a monitor off must not start hearing
+// about it from a chat linked later. Everybody else will.
+$df_tg = new BkInstallFakePdo();
+$df_tg->exec('CREATE TABLE user_subscriptions (monitor_id INTEGER, email_notifications INTEGER, sms_notifications INTEGER, whatsapp_notifications INTEGER, telegram_notifications INTEGER)');
+$df_tg->exec('INSERT INTO user_subscriptions VALUES (1, 0, 0, 0, NULL), (2, 1, 0, 0, NULL), (3, NULL, 0, 0, NULL), (4, 0, 0, 0, 1)');
+$df_list['telegram-quiet-where-all-is-off']($df_tg);
+check('oprava odběrů: kde je vypnuté všechno, mlčí i Telegram, jinde o něm nic neříkají',
+    $df_tg->query('SELECT telegram_notifications FROM user_subscriptions ORDER BY monitor_id')->fetchAll(PDO::FETCH_COLUMN), [0, null, null, 1]);
+
 // The Cloudflare relabel only rewrites data. Like the named foreign key, its
 // error is logged and fails nothing: counted as a failed step, a checked_from
 // that is not utf8mb4 (1253 on the COLLATE) kept the version behind for good,
@@ -6079,15 +6426,27 @@ check('migrace: záznam pro jinou verzi, nečitelný, s časem jako text nebo ž
 ], [null, null, null, null, true]);
 
 check('cron: pod CLI je PHP binárka ta, která běží', bk_install_php_cli(), ['path' => PHP_BINARY, 'found' => true]);
-$in_req = bk_install_requirements();
+$in_req = bk_install_requirements(dirname(__DIR__));
 check('požadavky: verze PHP testů vyhoví, formulář dostane čtyři rozšíření jako ano/ne',
     [$in_req['php'], $in_req['phpOk'], array_keys($in_req['extensions']), array_filter($in_req['extensions'], 'is_bool') === $in_req['extensions']],
     [PHP_VERSION, true, ['pdo_mysql', 'curl', 'mbstring', 'openssl'], true]);
+// FTP programs leave out what they do not show, and everything works without it.
+$in_hidden = [];
+foreach (['', 'uploads/'] as $in_sub) {
+    foreach (glob(__DIR__ . '/../' . $in_sub . '.?*') ?: [] as $in_file) {
+        if (is_file($in_file) && !in_array(basename($in_file), ['.gitignore', '.DS_Store', '.ftp-deploy-sync-state.json'], true)) {
+            $in_hidden[] = $in_sub . basename($in_file);
+        }
+    }
+}
+check('skryté soubory: hlídá se každý, který v balíčku je', BK_INSTALL_HIDDEN_FILES, $in_hidden);
+check('požadavky: v úplné složce žádný nechybí', $in_req['missingFiles'], []);
 
 // Putting config.php in place: one rename, never over a real config.
 $in_dir = sys_get_temp_dir() . '/bk_install_dir_' . bin2hex(random_bytes(4));
 mkdir($in_dir, 0755);
 $in_path = $in_dir . '/config.php';
+check('požadavky: prázdné složce chybí skryté soubory všechny', bk_install_requirements($in_dir)['missingFiles'], BK_INSTALL_HIDDEN_FILES);
 check_true('zápis: do zapisovatelné složky jde', bk_install_can_write($in_dir));
 $in_new = "<?php // new\n";
 $in_res = bk_install_write_config($in_dir, $in_new);
@@ -6278,7 +6637,8 @@ foreach (['BK_HEALTH_COMPONENTS', 'BK_HEALTH_ROUTER_LATCHES', 'BK_HEALTH_MACHINE
     // availability 100, alerts 100, freshness 0: (3000 + 1500) / 55 = 81.8.
     check('zdraví: web s poslední kontrolou před dvěma hodinami nedostane 100 (čerstvost 0)',
         [bk_health_score($hs_in)['score'], array_map(fn ($d) => [$d['kind'], $d['points']], bk_health_score($hs_in)['deductions'])], [82, [['stale', 18.2]]]);
-    $hs_in = bk_health_inputs(['status' => 'down'] + $hs_router, ['ssl_days_remaining' => 3] + $hs_det, 99.0, null, $hs_lim, 14, $hs_now, false);
+    // The last check that reached it counted nine days, and it has been down for six.
+    $hs_in = bk_health_inputs(['status' => 'down'] + $hs_router, ['ssl_days_remaining' => 9, 'ssl_valid_to' => date('c', $hs_now + 3 * 86400 + 60)] + $hs_det, 99.0, null, $hs_lim, 14, $hs_now, false);
     check('zdraví/vstupy: výpadek je kritický, certifikát za 3 dny varování (se dny)',
         array_map(fn ($a) => [$a['kind'], $a['severity'], $a['params']], $hs_in['alerts']), [['status_down', 'critical', []], ['ssl_expiring', 'warning', [3]]]);
     $hs_in = bk_health_inputs($hs_router, $hs_det, 99.0, null, $hs_lim, 14, $hs_now, false, 2);
@@ -6409,6 +6769,10 @@ foreach (['BK_HEALTH_COMPONENTS', 'BK_HEALTH_ROUTER_LATCHES', 'BK_HEALTH_MACHINE
         array_column($tf, 'kind'), ['knowledge_tip_ram_high', 'knowledge_tip_process_missing', 'knowledge_tip_process_missing-' . substr(md5('Chybí proces mysqld'), 0, 8)]);
     check('tipy: warn je varování, critical kritický', array_column($tf, 'severity'), ['warning', 'critical', 'critical']);
     check('tipy: bez důvodu zůstanou všechny s klíčem', count(bk_tip_findings($tf_tips, [])), 5);
+    $tf_down = [['severity' => 'critical', 'text' => 'TeamSpeak neodpovídá', 'kind' => 'knowledge_tip_ts3_availability'],
+        ['severity' => 'critical', 'text' => 'Proces neběží', 'kind' => 'knowledge_tip_ts3_process']];
+    check('tipy: výpadek TeamSpeaku se neřekne dvakrát, jeho příčina zůstane',
+        array_column(bk_tip_findings($tf_down, [['kind' => 'status_down', 'severity' => 'critical', 'params' => []]]), 'kind'), ['knowledge_tip_ts3_process']);
 
     // Flags from location labels.
     check('vlajka: země z regionálních písmen', bk_location_country('🇩🇪 Frankfurt, DE (AS13335 Cloudflare)'), 'DE');
@@ -6477,18 +6841,6 @@ check('úryvek: krátká a obyčejná slova zůstanou čitelná', array_map('bk_
     'Ah', 'Warning', "Ahoj\n", 'pw=hunter hunter',
 ]), ['Ah', 'Warning', 'Ahoj\\n', '••• hunter']);
 
-// --- Outages, not rows (R151, R256) --------------------------------------------
-$or_segs = [[0, 60, 'up'], [60, 120, 'down'], [120, 180, 'down'], [180, 200, 'unmeasured'], [200, 260, 'down'],
-    [260, 300, 'up'], [300, 360, 'silent'], [360, 400, 'maintenance'], [400, 460, 'down']];
-check('výpadky: běh dole i s mezerou v měření je jeden, ticho agenta a další výpadek po údržbě dva další',
-    bk_outage_runs([7 => ['from' => 0, 'segments' => $or_segs]]),
-    [['monitor_id' => 7, 'started' => 60, 'secs' => 180, 'first_down' => 60, 'ongoing' => false],
-     ['monitor_id' => 7, 'started' => 300, 'secs' => 60, 'first_down' => null, 'ongoing' => false],
-     ['monitor_id' => 7, 'started' => 400, 'secs' => 60, 'first_down' => 400, 'ongoing' => true]]);
-check('výpadek, který běžel už na začátku okna, nemá začátek', bk_outage_runs([3 => ['from' => 60, 'segments' => [[60, 120, 'down'], [120, 180, 'up']]]]),
-    [['monitor_id' => 3, 'started' => null, 'secs' => 60, 'first_down' => 60, 'ongoing' => false]]);
-check('bez výpadku žádný', bk_outage_runs([1 => ['from' => 0, 'segments' => [[0, 60, 'up'], [60, 90, 'warning']]]]), []);
-
 // --- The tile catalogue: a failed count is no count (R237) ---------------------
 // It became 0 and the editor marked a measured metric "nesbírá data"; the
 // failure now reaches the action's catch, which answers 500.
@@ -6521,9 +6873,42 @@ array_map('unlink', glob($lg_dir . '/*') ?: []);
 check('cPanel bez cURL i s ním předá CPU z exportéru',
     [bk_cpanel_up_result(['status' => 'ok', 'cpu' => ['percent' => 12.5]], 80)['cpu'], bk_cpanel_up_result(['status' => 'ok'], 80)['cpu']],
     [['percent' => 12.5], null]);
+// cPanel says 0 % of what has no limit, and an exporter on somebody's hosting is not updated with us.
+check('cPanel: co nemá limit, nemá ani procento', array_map(fn (array $part): mixed => bk_cpanel_up_result(['status' => 'ok', 'disk' => $part], 80)['disk']['percent'], [
+    ['limit' => -1, 'percent' => 0.0], ['limit' => 0, 'percent' => 0.0], ['limit' => 10, 'percent' => 50.0], ['limit' => 10, 'percent' => 0.0], ['percent' => 12.5],
+]), [null, null, 50.0, 0.0, 12.5]);
 $cp_src = (string)file_get_contents(__DIR__ . '/../functions.php');
 $cp_fn = substr($cp_src, (int)strpos($cp_src, 'function check_cpanel('), 6000);
 check('obě cesty check_cpanel skládají odpověď stejně', substr_count($cp_fn, 'return bk_cpanel_up_result($data, $duration);'), 2);
+
+// --- The address a sign-in provider returns to ----------------------------------
+// It knows the registered one only. Behind a proxy that ends TLS ours said http.
+$ou_server = $_SERVER;
+check('OAuth: návratová adresa je https i za proxy, která ukončí TLS', array_map(function (array $server): string {
+    $_SERVER = $server + ['HTTP_HOST' => 'bk.example.test', 'SCRIPT_NAME' => '/status/api.php'];
+    return bk_oauth_redirect_uri();
+}, [['HTTPS' => 'on'], ['HTTPS' => '1'], ['HTTP_X_FORWARDED_PROTO' => 'https'], [], ['HTTPS' => 'off'], ['HTTP_X_FORWARDED_PROTO' => 'http']]),
+    [...array_fill(0, 3, 'https://bk.example.test/status/admin.php'), ...array_fill(0, 3, 'http://bk.example.test/status/admin.php')]);
+$_SERVER = $ou_server;
+
+// --- The last second of a day, also of one on which the clock changes ----------
+$de_zone = date_default_timezone_get();
+date_default_timezone_set('Europe/Prague');
+check('den končí vteřinu před dalším, i když má 23 nebo 25 hodin', array_map(
+    fn (string $day): array => [date('Y-m-d H:i:s', bk_day_end($day)), (bk_day_end($day) + 1 - strtotime($day)) / 3600], ['2026-03-29', '2026-10-25', '2026-12-31']),
+    [['2026-03-29 23:59:59', 23], ['2026-10-25 23:59:59', 25], ['2026-12-31 23:59:59', 24]]);
+date_default_timezone_set($de_zone);
+
+// --- What XML has no way to write ------------------------------------------------
+bk_test_load_functions(__DIR__ . '/../rss.php', ['bk_xml']);
+check('RSS: řídicí znak a rozbité UTF-8 text nesmažou a kanál nerozbijí', bk_xml("a\x1Bb\xC3 <&>"), "a\u{FFFD}b\u{FFFD} &lt;&amp;&gt;");
+
+// --- What a settings form sends in place of a stored secret ---------------------
+check('tečky: beze změny, prázdné a nové pole projde, připsané a cizí tečky ne', bk_settings_dotted_secrets(
+    ['stejne' => '••••••1234', 'mezery' => '••••••1234 ', 'prazdne' => '', 'nove' => 'uplne-nove', 'pripsane' => ' ••••••1234x', 'cizi' => '••••••9999', 'nikdy' => '••••••1234', 'pole' => ['••••••x']],
+    ['stejne' => 'heslo-1234', 'mezery' => 'heslo-1234', 'prazdne' => 'heslo-1234', 'nove' => 'heslo-1234', 'pripsane' => 'heslo-1234', 'cizi' => 'heslo-1234', 'nikdy' => '', 'pole' => 'heslo-1234', 'neposlane' => 'heslo-1234']
+), ['pripsane', 'cizi', 'nikdy']);
+check('tečky krátké hodnoty a žádné', [bk_secret_mask('abc'), bk_secret_mask('')], ['••••••abc', '']);
 
 // --- A 2FA code typed with a space is the same code (R226) ---------------------
 // The secret of RFC 6238's own examples, so no code of these steps repeats.
@@ -6559,7 +6944,7 @@ foreach (glob(__DIR__ . '/../*.php') as $au_file) {
     }
 }
 $au_spa = (string)file_get_contents(__DIR__ . '/../../monitor/src/components/user-audit-log.tsx');
-$au_missing = array_values(array_filter(array_keys($au_actions), fn (string $a): bool => !str_contains($au_spa, "    {$a}: t('uaudit.")));
+$au_missing = array_values(array_filter(array_keys($au_actions), fn (string $a): bool => !str_contains($au_spa, "    {$a}: t('")));
 sort($au_missing);
 check_true('auditní akce se v testu najdou', count($au_actions) > 40);
 check('každá auditní akce má v aplikaci popisek', $au_missing, []);
@@ -6606,8 +6991,19 @@ check_false('soubor v adresáři, který neexistuje, ne', bk_error_log_writable(
 check('průměr CPU vynechá agenta, který CPU neměří (60 a nic je 60, ne 30)',
     bk_digest_avg([['cpu_usage' => 60], ['cpu_usage' => null], ['cpu_usage' => '20.0']], 'cpu_usage'), 40.0);
 check('nikdo neměří: průměr není', bk_digest_avg([['cpu_usage' => null], []], 'cpu_usage'), null);
-check('buňka tabulky: číslo s %, nic jako pomlčka', [bk_digest_pct_cell(42.5), bk_digest_pct_cell('7'), bk_digest_pct_cell(null)],
-    ['42.5%', '7%', '—']);
+$dp_lang = $GLOBALS['BK_LANG'] ?? null;
+$dp_said = [];
+foreach (['cs', 'en'] as $GLOBALS['BK_LANG']) {
+    $dp_said[] = [bk_digest_pct(42.5), bk_digest_pct('7'), bk_digest_pct(100.0), bk_digest_pct(99.9, 3), bk_digest_pct(null)];
+}
+if ($dp_lang === null) {
+    unset($GLOBALS['BK_LANG']);
+} else {
+    $GLOBALS['BK_LANG'] = $dp_lang;
+}
+check('procenta v souhrnu: česky s čárkou, anglicky s tečkou, nic jako pomlčka', $dp_said,
+    [['42,5 %', '7 %', '100 %', '99,900 %', '—'], ['42.5 %', '7 %', '100 %', '99.900 %', '—']]);
+check('a co není číslo, je pomlčka, ne naměřená nula', [bk_plain_num(null), bk_plain_num('n/a'), bk_plain_num('0')], ['—', '—', '0']);
 
 // --- Digest trend without a comparison (R17) -----------------------------------
 check('trend bez srovnání není „beze změny“', strip_tags(bk_trend_glyph(null)), '—');
@@ -6688,6 +7084,30 @@ check('widget vrátil chybu: taky neznámý', bk_discord_widget_result(200, '{"c
 check('widget bez presence_count: taky', bk_discord_widget_result(200, '{"name":"BK","members":[]}', 120)['presence_count'], null);
 check('změřený počet zůstane, i nula', [bk_discord_widget_result(200, '{"presence_count":7}', 120)['presence_count'],
     bk_discord_widget_result(200, '{"presence_count":0}', 120)['presence_count']], [7, 0]);
+// One sentence stood for every failure: "neodpovídá nebo server neexistuje",
+// with advice about the widget, also when Discord itself was down.
+$dc_said = array_map(function (array $answer): array {
+    $said = bk_discord_widget_result($answer[0], $answer[1], 90);
+    return [$said['status'], $said['error'], $said['error'] === null ? null : bk_public_reason($said['error'], 'discord'), $said['response_time']];
+}, [
+    'mlčí' => [0, false], 'spadl' => [502, '<html>Bad Gateway</html>'], 'nezná ho' => [404, '{"message":"Unknown Guild","code":10004}'],
+    'widget je vypnutý' => [403, '{"message":"Widget Disabled","code":50004}'], 'i s kódem 200' => [200, '{"message":"Widget Disabled","code":50004}'],
+    'nepustil nás' => [403, '<html>Access denied</html>'], 'už se neptejte' => [429, '{"message":"You are being rate limited.","retry_after":12.5}'], 'nesmysl' => [200, 'Ahoj'], 'prázdno' => [200, '{}'],
+    'v pořádku' => [200, '{"name":"BK","presence_count":7}'],
+]);
+$dc_off = 'Discord API o serveru nic neřekne, má vypnutý widget. Zapíná se v nastavení serveru na Discordu, v části Widget.';
+check('Discord: každá odpověď má svůj důvod a na veřejnou stránku jde jen ten, který jí něco říká', $dc_said, [
+    'mlčí' => ['down', 'Discord API neodpovídá.', 'Discord API neodpovídá', null],
+    'spadl' => ['down', 'Discord API vrátilo chybu (kód 502).', 'Discord API vrátilo chybu (kód 502)', null],
+    'nezná ho' => ['down', 'Discord API takový server nezná. Zkontrolujte jeho ID.', null, null],
+    'widget je vypnutý' => ['down', $dc_off, null, null], 'i s kódem 200' => ['down', $dc_off, null, null],
+    'nepustil nás' => ['down', 'Discord API vrátilo chybu (kód 403).', 'Discord API vrátilo chybu (kód 403)', null],
+    'už se neptejte' => ['unknown', 'Discord API teď z adresy monitoringu další dotazy nebere (kód 429).', null, null],
+    'nesmysl' => ['down', 'Discord API odpovědělo něčím, co se nedá přečíst.', null, null], 'prázdno' => ['down', 'Discord API odpovědělo něčím, co se nedá přečíst.', null, null],
+    'v pořádku' => ['up', null, null, 90],
+]);
+check('důvod uložený do verze 0.1.5 se veřejně řekne dál', bk_public_reason(
+    'Discord API neodpovídá nebo server neexistuje (kód 503). Ujistěte se, že máte v nastavení Discord serveru zapnutý Widget.', 'discord'), 'Discord API neodpovídá nebo server neexistuje');
 
 // --- The certificate is read where the request ended (R200) --------------------
 // curl follows redirects and reports the last URL's scheme, but the certificate
@@ -6723,6 +7143,12 @@ check('a ještě neplatný jen ten, kterému nezačaly', [
 check('ostatních stavů se dny netýkají a bez certifikátu platí, co řekl curl', [
     bk_cert_own_state('name', ['valid_to' => $co_day('-1 day')]), bk_cert_own_state('ok', ['valid_to' => $co_day('+1 day')]),
     bk_cert_own_state('expired', null), bk_cert_own_state(null, null)], ['name', 'ok', 'expired', null]);
+
+// --- The days it has left while nobody can ask it --------------------------------
+check('dny certifikátu běží, i když web neodpovídá', array_map(fn (array $d): ?int => bk_cert_days($d, 1_800_000_000), [
+    ['ssl_days_remaining' => 30, 'ssl_valid_to' => date('c', 1_800_000_000 + 4 * 86400 - 1)], ['ssl_days_remaining' => 2, 'ssl_valid_to' => date('c', 1_800_000_000 - 1)],
+    ['ssl_days_remaining' => 7], ['ssl_days_remaining' => 7, 'ssl_valid_to' => 'nikdy'], ['ssl_days_remaining' => null, 'ssl_valid_to' => null], [],
+]), [3, -1, 7, 7, null, null]);
 
 // --- When to tell about it (bk_cert_notice) ------------------------------------
 $cn_day = 86400;
@@ -6898,6 +7324,7 @@ $ms_says = function (array $rows, ?int $offline = 3000) use ($ms_now): ?array {
 };
 $ms_ts = fn (string $status, int $changed = 9999): array => $ms_row(2, 'teamspeak', $status, $changed);
 $ms_svc = fn (string $status, int $changed, float $checked): array => $ms_row(3, 'agent_service', $status, $changed, null, $checked);
+$ms_ts3 = ['ts3_process' => ['pid' => 812, 'cpu' => 1.5, 'ram_mb' => 90]];
 foreach ([
     'všechno běží' => [[$ms_row(1, 'vps', 'up', 9999, 1), $ms_ts('up'), $ms_svc('up', 9999, 1)],
         [1, 'up', null, 1, [1 => '- ', 2 => '', 3 => '']]],
@@ -6960,6 +7387,20 @@ foreach ([
     'zařízení bez agenta' => [[$ms_row(1, 'teamspeak', 'up'), $ms_row(2, 'port', 'down', 5)], null],
     'proces sám, server je v archivu' => [[$ms_svc('unknown', 10, 60)], null],
     'agent s klíčem hlídaného procesu z něj server nedělá' => [[$ms_row(3, 'agent_service', 'up', 9999, 1)], null],
+    // The machine's own name for an address: every check from the hosting fails there, whatever the service does.
+    'na adresu služby se hosting nikdy nedostane' => [[$ms_row(1, 'vps', 'up', 9999, 1, 0, [], $ms_ts3), $ms_row(2, 'teamspeak', 'down', 5, null, 0, ['target' => 'donald']),
+        $ms_row(4, 'web', 'down', 5, null, 0, ['target' => 'http://192.168.1.5/']), $ms_row(3, 'agent_service', 'down', 5, null, 1, ['target' => 'ts3server'])],
+        [1, 'up', null, 1, [1 => '- ', 2 => 'reach', 4 => 'reach', 3 => 'runs']]],
+    'a nic se nezmění, když se server od té doby ještě neozval' => [[$ms_row(1, 'vps', 'up', 9999, 4), $ms_row(2, 'teamspeak', 'down', 1, null, 0, ['target' => 'donald'])],
+        [1, 'up', null, 4, [1 => '- ', 2 => 'reach']]],
+    'dole je celý server, na adrese už nesejde' => [[$ms_row(1, 'vps', 'down', 10, 60), $ms_row(2, 'teamspeak', 'down', 58, null, 0, ['target' => 'donald'])],
+        [1, 'down', 10, 60, [1 => '- silent', 2 => 'out']]],
+    'agent TeamSpeak na serveru vidí, jen zvenku neodpovídá' => [[$ms_row(1, 'vps', 'up', 9999, 1, 0, [], $ms_ts3), $ms_ts('down', 5), $ms_row(6, 'port', 'down', 5)],
+        [1, 'up', null, 1, [1 => '- ', 2 => 'closed', 6 => 'runs']]],
+    'to hlášení je z doby před výpadkem, nic neříká' => [[$ms_row(1, 'vps', 'up', 9999, 4, 0, [], $ms_ts3), $ms_ts('down', 1), $ms_row(4, 'web', 'up')],
+        [1, 'up', null, 4, [1 => '- ', 2 => 'likely', 4 => '']]],
+    'agent je u TeamSpeaku, vidí ho a zvenku neodpovídá' => [[$ms_row(1, 'teamspeak', 'down', 5, 2, 0, [], $ms_ts3), $ms_svc('up', 9999, 2)], [1, 'up', null, 2, [1 => '- closed', 3 => '']]],
+    'agent hlásí, že TeamSpeak neběží' => [[$ms_row(1, 'vps', 'up', 9999, 1, 0, [], ['ts3_process' => null]), $ms_ts('down', 5)], [1, 'up', null, 1, [1 => '- ', 2 => 'runs']]],
 ] as $ms_what => [$ms_rows, $ms_expected]) {
     check("služba a její server: {$ms_what}", $ms_says($ms_rows), $ms_expected);
 }
@@ -6984,6 +7425,15 @@ foreach ([
 }
 $ms_lang = [$GLOBALS['BK_LANG'] ?? null, $GLOBALS['BK_STRINGS'] ?? null, $GLOBALS['BK_STRINGS_CS_FALLBACK'] ?? null];
 $ms_text = fn (string $lang, mixed ...$args): string => bk_with_email_lang($lang, fn (): string => bk_server_advice_text(...$args));
+$ms_gone = new class extends PDO {
+    public function __construct() {}
+    public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false {
+        throw new PDOException('MySQL server has gone away');
+    }
+};
+$ms_log = ini_set('error_log', '/dev/null');
+check('rada, která se nedá zjistit, zprávu nezastaví', [bk_server_advice($ms_gone, [1]), bk_server_advice($ms_gone, [])], [[], []]);
+ini_set('error_log', (string)$ms_log);
 check('rada se jménem serveru, routeru a beze jména', [$ms_text('cs', 'out', 'vps', 'web01', 'port'), $ms_text('cs', 'runs', 'openwrt', 'Turris', 'agent_service'), $ms_text('cs', 'runs', 'teamspeak', null, 'teamspeak')],
     ['Server web01 má výpadek, a s ním i tahle služba. Nejdřív je potřeba zprovoznit server.',
         'Router Turris běží, ale tahle služba ne. Je potřeba ji restartovat přímo na routeru.',
@@ -6995,18 +7445,97 @@ check('mlčí agent: serveru samotnému rada o agentovi, službě na něm o ní'
     ['Server nejspíš běží, něco na něm pořád odpovídá. Přestal z něj hlásit agent, je potřeba ho zkontrolovat přímo na serveru.',
         'Router Turris nejspíš běží, něco na něm pořád odpovídá. Na tuhle službu je potřeba se podívat přímo na routeru.',
         'Server nejspíš běží, něco na něm pořád odpovídá. Na tuhle službu je potřeba se podívat přímo na serveru.']);
-foreach (['out', 'runs', 'likely', 'process', 'agent', 'silent', 'unheard'] as $ms_kind) {
+check('špatná adresa a zavřená cesta zvenku: rada není restart', [$ms_text('cs', 'reach', 'vps', 'Donald', 'teamspeak'), $ms_text('cs', 'closed', 'vps', 'Donald', 'teamspeak'), $ms_text('en', 'closed', 'openwrt', null, 'teamspeak')],
+    ['Hosting se na adresu téhle služby nedostane, takže neví, jestli běží. Restart nepomůže, zadejte veřejnou adresu, nebo ať ji hlídá agent na serveru.',
+        'Server Donald běží a agent na něm tuhle službu vidí, jen neodpovídá zvenku. Nejdřív je potřeba zkontrolovat její port a firewall na serveru, restart až potom.',
+        "Router is running and its agent sees this service there, it only isn't answering from outside. Check its port and the firewall on the router first, restart it only then."]);
+foreach (['out', 'reach', 'runs', 'closed', 'likely', 'process', 'agent', 'silent', 'unheard'] as $ms_kind) {
     $ms_both = array_map(fn (string $ms_l): string => $ms_text($ms_l, $ms_kind, 'vps', 'web01', 'agent_service'), ['cs', 'en']);
     // A text that English lacks comes in Czech, so they have to differ.
-    check("rada {$ms_kind} má v obou jazycích svá slova", [count(array_unique($ms_both)), preg_grep('/^(Server|Router) (?!.*server_advice).{20,}\.$/Du', $ms_both)], [2, $ms_both]);
+    check("rada {$ms_kind} má v obou jazycích svá slova", [count(array_unique($ms_both)), preg_grep('/^(Server|Router|Hosting|The hosting) (?!.*server_advice).{20,}\.$/Du', $ms_both)], [2, $ms_both]);
 }
 [$GLOBALS['BK_LANG'], $GLOBALS['BK_STRINGS'], $GLOBALS['BK_STRINGS_CS_FALLBACK']] = $ms_lang;
 $ms_tips = array_map(fn (string $kind): array => ['icon' => '', 'severity' => 'warn', 'text' => $kind, 'kind' => "knowledge_tip_{$kind}"],
     ['ts3_availability', 'ts3_process', 'ts3_version', 'web_tcp_fail', 'web_dns_fail', 'ssl_expiring', 'agent_old', 'cpu_high']);
 $ms_left = fn (?string $advice): array => array_column(bk_tips_beside_advice($ms_tips, $advice), 'text');
-check('vedle rady nezůstane tip, který říká totéž', [count($ms_left(null)), $ms_left('runs'), $ms_left('unheard') === $ms_left('runs'), $ms_left('out')],
-    [8, ['ts3_process', 'ts3_version', 'web_tcp_fail', 'web_dns_fail', 'ssl_expiring', 'agent_old', 'cpu_high'], true, ['ts3_version', 'web_dns_fail', 'ssl_expiring', 'cpu_high']]);
+check('vedle rady nezůstane tip, který říká totéž', [count($ms_left(null)), $ms_left('runs'), $ms_left('unheard') === $ms_left('runs'), $ms_left('out'), $ms_left('reach')],
+    [8, ['ts3_process', 'ts3_version', 'web_tcp_fail', 'web_dns_fail', 'ssl_expiring', 'agent_old', 'cpu_high'], true, ['ts3_version', 'web_dns_fail', 'ssl_expiring', 'cpu_high'],
+        ['ts3_process', 'ts3_version', 'web_dns_fail', 'ssl_expiring', 'agent_old', 'cpu_high']]);
 $GLOBALS['system_settings'] = $ms_settings;
+
+// --- Telegram: the chat of an account (telegram.php) ------------------------
+// Should anything here call it after all, it ends at a closed port of this machine.
+define('BK_TELEGRAM_API', 'https://127.0.0.1:1');
+require_once __DIR__ . '/../telegram.php';
+require_once __DIR__ . '/../alerts.php';
+$tg_code = str_repeat('0a', 16);
+$tg_update = fn (array $message = [], array $chat = []): array => ['update_id' => 5, 'message' => $message + ['message_id' => 1, 'date' => 1_800_000_000,
+    'chat' => $chat + ['id' => 777000111, 'type' => 'private', 'first_name' => 'Jana', 'last_name' => 'Nováková', 'username' => 'jana_n'], 'text' => "/start {$tg_code}"]];
+check('Start s kódem: kód, chat, kdo a kdy', bk_telegram_start_of($tg_update()),
+    ['code' => $tg_code, 'chat' => 777000111, 'name' => 'Jana Nováková (@jana_n)', 'at' => 1_800_000_000]);
+$tg_name = fn (array $chat): ?string => bk_telegram_start_of(['message' => ['text' => "/start {$tg_code}", 'chat' => $chat + ['id' => 1, 'type' => 'private']]])['name'] ?? null;
+check('jméno: jen křestní, jen přezdívka, žádné, dlouhé', [$tg_name(['first_name' => 'Jana']), $tg_name(['username' => 'jana_n']), $tg_name(['first_name' => ['x']]),
+    mb_strlen((string)$tg_name(['first_name' => str_repeat('ů', 300)]), 'UTF-8')], ['Jana', '@jana_n', '', 100]);
+check('co stisk Start s kódem není', array_keys(array_filter([
+    'nic' => null, 'text' => 'x', 'prázdno' => [], 'zpráva není pole' => ['message' => 'x'], 'zpráva bez chatu' => ['message' => ['text' => "/start {$tg_code}"]],
+    'skupina' => $tg_update([], ['type' => 'group']), 'velká skupina' => $tg_update([], ['type' => 'supergroup', 'id' => -1001]),
+    'upravená zpráva' => ['edited_message' => $tg_update()['message']], 'příspěvek kanálu' => ['channel_post' => $tg_update()['message']],
+    'číslo chatu jako text' => $tg_update([], ['id' => '777000111']), 'obrázek bez textu' => $tg_update(['text' => null]), 'Start bez kódu' => $tg_update(['text' => '/start']),
+    'jiná zpráva' => $tg_update(['text' => 'Ahoj']), 'kód velkými písmeny' => $tg_update(['text' => '/start ' . strtoupper($tg_code)]),
+    'delší kód' => $tg_update(['text' => "/start {$tg_code}a"]), 'řádek navíc' => $tg_update(['text' => "/start {$tg_code}\n"]), 'slovo navíc' => $tg_update(['text' => "/start {$tg_code} a"]),
+], fn (mixed $update): bool => bk_telegram_start_of($update) !== null)), []);
+check('proč bot nejde použít', array_map('bk_telegram_problem', [401, 404, 409, 0, 502]), ['token', 'token', 'taken', 'no_answer', 'no_answer']);
+$tg_settings = $GLOBALS['system_settings'] ?? [];
+$GLOBALS['system_settings'] = ['telegram_chat_id' => '-1001'];
+check('kam účtu psát: propojeno, vypnuto, nepropojeno, a i když je to společný chat', array_map('bk_telegram_chat', [
+    ['telegram_chat_id' => 777, 'telegram_notifications' => 1], ['telegram_chat_id' => 777, 'telegram_notifications' => 0],
+    ['telegram_chat_id' => null, 'telegram_notifications' => 1], ['telegram_chat_id' => -1001, 'telegram_notifications' => 1]]), ['777', '', '', '-1001']);
+
+// The words, in the language of the reader.
+$GLOBALS['system_settings'] = ['site_url' => 'https://status.example.test/status'];
+$tg_lang = [$GLOBALS['BK_LANG'] ?? null, $GLOBALS['BK_STRINGS'] ?? null, $GLOBALS['BK_STRINGS_CS_FALLBACK'] ?? null];
+$tg_alert = fn (int $id, string $name, string $status, string $reason, string $time = '04.03.2027 05:06:07'): array
+    => ['monitor' => ['id' => $id, 'name' => $name], 'status' => $status, 'reason' => $reason, 'time' => $time];
+$tg_text = fn (string $lang, mixed ...$args): string => bk_with_email_lang($lang, fn (): string => bk_alert_own_text(...$args));
+check('výpadek: předmět e-mailu, důvod, čas a odkaz na monitor', [$tg_text('cs', 'down', [$tg_alert(7, 'web_api <test>', 'down', 'HTTP 503')]),
+    $tg_text('en', 'down', [$tg_alert(7, 'web_api <test>', 'down', 'HTTP 503')])], [
+    "🔴 DOWN (Výpadek): web_api <test>\nHTTP 503\n04.03.2027 05:06:07\nhttps://status.example.test/app/infrastructure/7",
+    "🔴 DOWN (Outage): web_api <test>\nHTTP 503\n04.03.2027 05:06:07\nhttps://status.example.test/app/infrastructure/7"]);
+check('návrat bez důvodu', $tg_text('cs', 'up', [$tg_alert(7, 'E-shop', 'up', '')]),
+    "🟢 ONLINE (Zpět v provozu): E-shop\n04.03.2027 05:06:07\nhttps://status.example.test/app/infrastructure/7");
+// What to do on the server stands on a line of its own, and nothing of it when nobody knows.
+$tg_runs = ['kind' => 'runs', 'type' => 'agent_service', 'serverId' => 1, 'serverType' => 'vps', 'server' => 'web01'];
+$tg_broker = $tg_alert(9, 'Broker', 'down', 'Služba neběží.') + ['advice' => $tg_runs];
+check('výpadek služby: co s tím na serveru, a bez jména, kdo o serveru neví', [$tg_text('cs', 'down', [$tg_broker]), $tg_text('en', 'down', [['advice' => ['server' => null] + $tg_runs, 'reason' => ''] + $tg_broker])], [
+    "🔴 DOWN (Výpadek): Broker\nSlužba neběží.\nServer web01 běží, ale tahle služba ne. Je potřeba ji restartovat přímo na serveru.\n04.03.2027 05:06:07\nhttps://status.example.test/app/infrastructure/9",
+    "🔴 DOWN (Outage): Broker\nServer is running, but this service isn't. It has to be restarted directly on the server.\n04.03.2027 05:06:07\nhttps://status.example.test/app/infrastructure/9"]);
+check('dva výpadky: rada stojí pod svou službou', $tg_text('cs', 'down', [$tg_broker, $tg_alert(8, 'Hlas', 'down', 'Timeout')]),
+    "🔴 DOWN (Výpadek): Broker, Hlas\n• Broker: Služba neběží.\nServer web01 běží, ale tahle služba ne. Je potřeba ji restartovat přímo na serveru.\n• Hlas: Timeout\n04.03.2027 05:06:07\nhttps://status.example.test/app/");
+$tg_two = [$tg_alert(7, 'E-shop', 'up', ''), $tg_alert(8, 'Router', 'up', 'Server opět komunikuje.', '04.03.2027 05:06:17')];
+check('víc monitorů: řádek za každý, co dál nejde a odkaz na přehled', $tg_text('cs', 'up', $tg_two, [9 => 'Herní server']),
+    "🟢 ONLINE (Zpět v provozu): E-shop, Router\n• E-shop\n• Router: Server opět komunikuje.\nDál nejde: Herní server\n04.03.2027 05:06:07\nhttps://status.example.test/app/");
+check('co zadržely tiché hodiny: u každého jeho čas a stav, dole od kdy do kdy', $tg_text('en', 'quiet_hours', [
+    $tg_alert(7, 'E-shop', 'latency_degraded', 'Odezva 2 s', '04.03.2027 22:58:30'), $tg_alert(7, 'E-shop', 'latency_recovered', '', '05.03.2027 05:30:20')]),
+    "🌙 DURING QUIET HOURS: E-shop\n🐢 22:58 E-shop: SLOW RESPONSE. Odezva 2 s\n🟢 05:30 E-shop: RESPONSE BACK TO NORMAL\n04.03.2027 22:58 – 05.03.2027 05:30\nhttps://status.example.test/app/infrastructure/7");
+$GLOBALS['system_settings'] = [];
+check('bez adresy webu není odkaz', $tg_text('cs', 'up', [$tg_alert(7, 'E-shop', 'up', '')]), "🟢 ONLINE (Zpět v provozu): E-shop\n04.03.2027 05:06:07");
+$tg_long = $tg_text('cs', 'down', array_map(fn (int $n): array => $tg_alert($n, "Server {$n} " . str_repeat('ž', 40), 'down', str_repeat('Chyba & <x> ', 50)), range(1, 60)));
+preg_match('/^… a ještě (\d+)$/m', $tg_long, $tg_more);
+check('šedesát monitorů s dlouhým důvodem: vejde se a řekne, kolik jich chybí', [mb_strlen($tg_long, 'UTF-8') < 3500, preg_match_all('/^• /m', $tg_long) + (int)($tg_more[1] ?? 0)], [true, 60]);
+
+$tg_report = ['outages' => [['name' => 'db_main', 'status' => 'down', 'duration_secs' => 7200, 'reason' => 'HTTP 502'], ['name' => 'Web', 'status' => 'down', 'duration_secs' => null]],
+    'silent' => [], 'incidents' => [['title' => 'Únik', 'age_secs' => 3 * 86400]], 'problem_count' => 3];
+$tg_remind = fn (string $lang, array $report): string => bk_with_email_lang($lang, fn (): string => bk_daily_reminder_own_text($report));
+check('denní připomínka: oddíly jako v e-mailu, prázdný se vynechá', $tg_remind('cs', $tg_report), "🔔 Denní připomínka: pořád je něco rozbité"
+    . "\n\nVýpadky a varování:\n• db_main – DOWN, trvá 2 h. HTTP 502\n• Web – DOWN, délka není známá\n\nNepřevzaté incidenty:\n• Únik – nikdo ho nepřevzal 3 d");
+$tg_known = $tg_report['outages'][0] + ['advice' => $tg_runs];
+check('denní připomínka: co s tím stojí celé pod výpadkem, i když se jeho důvod nevejde', $tg_remind('cs', ['outages' => [['reason' => str_repeat('x', 300)] + $tg_known], 'incidents' => []] + $tg_report),
+    "🔔 Denní připomínka: pořád je něco rozbité\n\nVýpadky a varování:\n" . mb_strimwidth('• db_main – DOWN, trvá 2 h. ' . str_repeat('x', 300), 0, 202, '…', 'UTF-8')
+    . "\nServer web01 běží, ale tahle služba ne. Je potřeba ji restartovat přímo na serveru.");
+$tg_many = $tg_remind('en', ['outages' => array_fill(0, 9, $tg_report['outages'][0]), 'incidents' => []] + $tg_report);
+check('devět výpadků: šest řádků a počet zbylých', [preg_match_all('/^• /m', $tg_many), str_ends_with($tg_many, "\n… and 3 more")], [6, true]);
+[$GLOBALS['BK_LANG'], $GLOBALS['BK_STRINGS'], $GLOBALS['BK_STRINGS_CS_FALLBACK']] = $tg_lang;
+$GLOBALS['system_settings'] = $tg_settings;
 
 $failed = bk_test_report('čisté funkce');
 exit($failed > 0 ? 1 : 0);

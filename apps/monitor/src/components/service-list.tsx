@@ -249,9 +249,14 @@ function HistoryFault({
   );
 }
 
-/** The state pill, and under it how long it lasts and what else is wrong. */
+/**
+ * The state pill, and under it how long it lasts and what else is wrong. The
+ * server's findings are whole sentences and a failing machine has several, so
+ * the row tells the worst one and counts the rest. The device page has them all.
+ */
 function ServiceState({ row, className }: { row: ServiceRow; className?: string }) {
   const { t, lang } = useLanguage();
+  const [worst, ...rest] = row.findings;
   const secs = row.monitor.sinceStatusChangeSeconds;
   const lasting = ['down', 'warning', 'unknown_stale'].includes(row.key) && secs != null;
   return (
@@ -260,14 +265,26 @@ function ServiceState({ row, className }: { row: ServiceRow; className?: string 
         {statusLabel(row.key, t)}
       </Pill>
       {lasting && <span className="text-muted-foreground text-xs tabular-nums">{formatDuration(secs, lang)}</span>}
-      {row.findings.map((finding) => (
+      {worst && (
         <span
-          key={finding.key}
-          className={cn('text-xs font-medium', finding.severity === 'down' ? 'text-down' : 'text-warning')}
+          className={cn(
+            'flex items-end gap-1.5 text-xs font-medium xl:max-w-44 min-[90rem]:max-w-64',
+            worst.severity === 'down' ? 'text-down' : 'text-warning'
+          )}
         >
-          {finding.text}
+          <span className="line-clamp-2 min-w-0 break-words" title={worst.text}>
+            {worst.text}
+          </span>
+          {rest.length > 0 && (
+            <span className="shrink-0 tabular-nums" title={rest.map((finding) => finding.text).join('\n')}>
+              <span aria-hidden="true">+{rest.length}</span>
+              <span className="sr-only">
+                {t('overview.more_findings', { n: rest.length }, `a další (${rest.length})`)}
+              </span>
+            </span>
+          )}
         </span>
-      ))}
+      )}
     </div>
   );
 }
@@ -319,14 +336,14 @@ function ServiceTable({
   label: string;
   historyOf: (row: ServiceRow) => ServiceHistory;
 }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   return (
     <Table aria-label={label}>
       <TableHeader>
         <TableRow>
           <TableHead className="pl-5">{t('overview.col_service', 'Služba')}</TableHead>
           <TableHead>{t('common.status', 'Stav')}</TableHead>
-          <TableHead className="print:hidden">{t('reports.col_days', 'Posledních 30 dní')}</TableHead>
+          <TableHead className="print:hidden">{t('public.range_30d', 'Posledních 30 dní')}</TableHead>
           <TableHead className="text-right">{t('avail.title', 'Dostupnost')}</TableHead>
           <TableHead className="text-right">{t('common.response', 'Odezva')}</TableHead>
           <TableHead className="w-10 pr-5 print:hidden">
@@ -371,7 +388,9 @@ function ServiceTable({
               <TableCell className="text-right whitespace-nowrap">
                 <Uptime history={history} />
               </TableCell>
-              <TableCell className="figure text-right whitespace-nowrap">{formatMs(monitor.responseMs)}</TableCell>
+              <TableCell className="figure text-right whitespace-nowrap">
+                {formatMs(monitor.responseMs, lang)}
+              </TableCell>
               <TableCell className="pr-5 print:hidden">
                 {/* The name is the link. This one is the same way for a mouse, so nobody tabs or hears it twice. */}
                 <Link
@@ -396,7 +415,7 @@ function ServiceTable({
  * days are tapped one by one, and a tap inside a link would leave the page.
  */
 function ServiceCard({ row, history }: { row: ServiceRow; history: ServiceHistory }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const { monitor } = row;
   return (
     <li
@@ -429,7 +448,7 @@ function ServiceCard({ row, history }: { row: ServiceRow; history: ServiceHistor
           </div>
           <div className="text-right">
             <dt className="micro-label">{t('common.response', 'Odezva')}</dt>
-            <dd className="figure">{formatMs(monitor.responseMs)}</dd>
+            <dd className="figure">{formatMs(monitor.responseMs, lang)}</dd>
           </div>
         </dl>
       </div>

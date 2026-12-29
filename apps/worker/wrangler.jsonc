@@ -24,6 +24,11 @@
   // with a ping (<url>/fail when an alert would not reach Discord), and
   // healthchecks.io mails you when the pings stop:
   //   npx wrangler secret put WATCHDOG_HEALTHCHECK_URL
+  //
+  // What the watchdog told is kept in the cache of one data centre. With a KV
+  // namespace every run sees it: README.md, section Watchdog. deploy.yml adds
+  // this binding by itself, from the secret WATCHDOG_KV_ID:
+  // "kv_namespaces": [{ "binding": "WATCHDOG_STATE", "id": "..." }],
   "triggers": {
     "crons": ["*/5 * * * *"],
   },
@@ -33,12 +38,6 @@
   // "vars": {
   //   "MY_VAR": "my-variable"
   // },
-  // "kv_namespaces": [
-  //   {
-  //     "binding": "MY_KV_NAMESPACE",
-  //     "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-  //   }
-  // ],
   // "r2_buckets": [
   //   {
   //     "binding": "MY_BUCKET",
